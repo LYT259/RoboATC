@@ -11,12 +11,46 @@ java {
 
 def ROBOT_MAIN_CLASS = "frc.roboatc.Main"
 
+// 单一来源队号：默认读 gradle.properties 的 teamNumber=8810，支持 ./gradlew ... -PteamNumber=XXXX 覆盖
+def configuredTeamNumber = Integer.parseInt(project.property("teamNumber").toString().trim())
+if (configuredTeamNumber <= 0) {
+    throw new GradleException("teamNumber 必须为正整数，当前值: ${configuredTeamNumber}")
+}
+
+// 构建期注入 BuildConfig.TEAM_NUMBER，消除 gradle.properties 与 Constants.java 双写漂移
+def generatedConfigDir = layout.buildDirectory.dir("generated/sources/roboatc/java/main")
+def generateTeamConfig = tasks.register("generateTeamConfig") {
+    inputs.property("teamNumber", configuredTeamNumber)
+    outputs.dir(generatedConfigDir)
+    doLast {
+        def outFile = generatedConfigDir.get().file("frc/roboatc/BuildConfig.java").asFile
+        outFile.parentFile.mkdirs()
+        outFile.text = """package frc.roboatc;
+
+/** 由 build.gradle 依据 teamNumber 属性自动生成，勿手工编辑。 */
+public final class BuildConfig {
+    private BuildConfig() {}
+
+    public static final int TEAM_NUMBER = ${configuredTeamNumber};
+}
+"""
+    }
+}
+
+sourceSets {
+    main {
+        java {
+            srcDir(generateTeamConfig)
+        }
+    }
+}
+
 // 部署目标。GradleRIO 2026 的 DeployExtension 只有 targets/cache 两个多态容器
 //（无全局 artifacts 块）;FRC artifact 类型注册在各 target 自己的 artifacts 容器上——
 // 因此用 target.artifacts.create(name, Class)（2026 线无 roboRIO()/frcJava() 糖方法,
 // 2026.1.1 + Gradle 8.11 下实验验证,EXP 见工程日志 2026.8.21）
 def deployArtifact = deploy.targets.create("roborio", edu.wpi.first.gradlerio.deploy.roborio.RoboRIO) {
-    team = project.property("teamNumber") as int
+    team = configuredTeamNumber
 }.artifacts.create("robotJava", edu.wpi.first.gradlerio.deploy.roborio.FRCJavaArtifact)
 
 // 部署静态文件（src/main/deploy → roboRIO）——Phase 2 放路径文件

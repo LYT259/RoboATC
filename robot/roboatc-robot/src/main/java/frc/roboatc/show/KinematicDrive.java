@@ -47,8 +47,36 @@ public final class KinematicDrive implements ShowCoordinator.DriveInterface {
         this.maxAccel = Constants.MAX_ACCEL_MPSS * s;
     }
 
+    /**
+     * §10.26 叠加安全阶梯、互动区限速与让行速度因子的实时限幅（始终不超过硬件安全上限）。
+     * 当 `maxSpeedMps <= 0`（如进入安全区或停等锁存）时立即归零速度。
+     */
+    @Override
+    public void applySpeedLimit(double maxSpeedMps, double maxAccelMps2) {
+        double clampedV = Double.isFinite(maxSpeedMps)
+            ? Math.max(0.0, Math.min(Constants.MAX_SPEED_MPS, maxSpeedMps)) : 0.0;
+        double clampedA = Double.isFinite(maxAccelMps2)
+            ? Math.max(0.0, Math.min(Constants.MAX_ACCEL_MPSS, maxAccelMps2)) : 0.0;
+        this.maxSpeed = clampedV;
+        this.maxAccel = clampedA;
+        if (clampedV <= 0.0) {
+            this.velocityMps = 0.0;
+        } else if (this.velocityMps > clampedV) {
+            this.velocityMps = clampedV;
+        }
+    }
+
+    /** 当前有效线速度上限（测试/诊断） */
+    public double currentMaxSpeedMps() {
+        return maxSpeed;
+    }
+
     @Override
     public void follow(double targetXM, double targetYM, double targetHeadingRad) {
+        if (maxSpeed <= 0.0) {
+            velocityMps = 0.0;
+            return;
+        }
         double dx = targetXM - xM;
         double dy = targetYM - yM;
         double distance = Math.hypot(dx, dy);

@@ -1,14 +1,77 @@
 package frc.roboatc;
 
+import edu.wpi.first.wpilibj.RobotBase;
 import edu.wpi.first.wpilibj.RobotController;
+import java.io.File;
+import java.util.Locale;
+import java.util.function.IntSupplier;
 
-/** 全局常量——与 packages/show-protocol、field-model 对齐（手工同步,Phase 0 校验）。 */
+/** 全局常量——与 packages/show-protocol、field-model 对齐（队号由 gradle.properties 构建期单一注入）。 */
 public final class Constants {
     private Constants() {}
 
-    /** 队号——部署机器填实际队号（sim 用 9001~9006;gradle.properties 里 teamNumber 同步） */
+    /** 显式覆盖队号的系统属性键（单测与调试优先） */
+    public static final String TEAM_NUMBER_PROPERTY = "roboatc.teamNumber";
+
+    /**
+     * 运行时队号解析（单一来源，无手工双写漂移）：
+     *  1. 显式系统属性 `roboatc.teamNumber`（正整数；便于单测与调试覆盖）；
+     *  2. 真机 `RobotController.getTeamNumber()`（仅实机 roboRIO 运行且返回 > 0 时）；
+     *  3. 构建注入的 `BuildConfig.TEAM_NUMBER`（默认 `gradle.properties` 中的 `8810`，支持 `-PteamNumber=XXXX` 覆盖）。
+     */
     public static int teamNumber() {
-        return TeamNumberProvider.team;
+        return resolveTeamNumber(
+            System.getProperty(TEAM_NUMBER_PROPERTY),
+            isRealRobotSafe(),
+            Constants::rioTeamNumberSafe,
+            BuildConfig.TEAM_NUMBER);
+    }
+
+    /** 纯函数解析逻辑（供单测覆盖各优先级与非法输入回退） */
+    static int resolveTeamNumber(String sysProp, boolean isRealRobot,
+                                 IntSupplier rioTeamSupplier, int buildTeamNumber) {
+        if (sysProp != null && !sysProp.isBlank()) {
+            try {
+                int parsed = Integer.parseInt(sysProp.trim());
+                if (parsed > 0) return parsed;
+            } catch (NumberFormatException ignored) {
+                // 非法系统属性不崩溃，回退下一优先级
+            }
+        }
+        if (isRealRobot && rioTeamSupplier != null) {
+            int rioTeam = rioTeamSupplier.getAsInt();
+            if (rioTeam > 0) return rioTeam;
+        }
+        return buildTeamNumber;
+    }
+
+    /**
+     * 仅在真实 roboRIO（NI Linux RT）环境才调用 WPILib HAL `RobotBase.isReal()`：
+     * 桌面纯 JVM 单测未打包本机 HAL JNI 时，直接触碰 `JNIWrapper` 会引发 WPILib `System.exit(1)`。
+     */
+    private static boolean isRealRobotSafe() {
+        if (!isRoboRioEnvironment()) return false;
+        try {
+            return RobotBase.isReal();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean isRoboRioEnvironment() {
+        String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+        if (!os.contains("linux")) return false;
+        return new File("/etc/natinst/share/scs_image_info.txt").exists()
+            || new File("/etc/natinst/share/ni-rt.ini").exists()
+            || new File("/usr/local/frc").exists();
+    }
+
+    private static int rioTeamNumberSafe() {
+        try {
+            return RobotController.getTeamNumber();
+        } catch (Throwable ignored) {
+            return 0;
+        }
     }
 
     // ---- NT4 topics（与 show-protocol ntTopics 一致;前导斜杠为 NT4 惯例）----
@@ -27,6 +90,18 @@ public final class Constants {
     /** 硬件画像（§10.15:rioModel/rioImage 自动上报;radioModel 档案录入） */
     public static String hardwareTopic() {
         return "/roboatc/" + teamNumber() + "/hardware";
+    }
+    /** 舞台四区多边形与限速/禁入规则下发（§10.26，StageZoneConfig JSON） */
+    public static String stageZonesTopic() {
+        return "/roboatc/stage/zones";
+    }
+    /** 让行/先行/续行/换任务/单机停止下发指令（§10.26，RobotDispatchCommand JSON） */
+    public static String dispatchDirectiveTopic() {
+        return "/roboatc/" + teamNumber() + "/dispatchDirective";
+    }
+    /** 机器人端实时让行/续行状态上报（§10.26，RobotYieldState + RobotDispatchReport 兼容 JSON） */
+    public static String yieldStateTopic() {
+        return "/roboatc/" + teamNumber() + "/yieldState";
     }
 
     // ---- 舞台/围栏（field-model DEFAULT_STAGE,外接圆内缩;Phase 0 用实测尺寸替换）----
@@ -59,9 +134,4 @@ public final class Constants {
     public static double batteryVolts() {
         return RobotController.getBatteryVoltage();
     }
-}
-
-/** 部署时按机器写入队号（build.gradle 的 teamNumber 同源;Phase 0 可改为读 roboRIO 面板） */
-final class TeamNumberProvider {
-    static final int team = 11019; // 2026-08-29 真机部署队号(内部部署配置;发开源模板时可改)
 }

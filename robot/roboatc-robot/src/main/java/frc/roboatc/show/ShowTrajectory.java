@@ -68,9 +68,25 @@ public final class ShowTrajectory {
         return segments.isEmpty() ? 0 : segments.get(segments.size() - 1).tEndS;
     }
 
+    /** 路径首航点时刻（演出时钟秒） */
+    public double startTimeS() {
+        return segments.isEmpty() ? 0 : segments.get(0).tStartS;
+    }
+
     /** 路径起点（就位检查目标） */
     public PathWaypoint startPoint() {
         return segments.get(0).a;
+    }
+
+    /** 原始航点序列（供 yieldState / RobotDispatchReport 上报有效轨迹） */
+    public List<PathWaypoint> waypoints() {
+        if (segments.isEmpty()) return List.of();
+        List<PathWaypoint> wps = new ArrayList<>(segments.size() + 1);
+        wps.add(segments.get(0).a);
+        for (Segment s : segments) {
+            wps.add(s.b);
+        }
+        return wps;
     }
 
     /**

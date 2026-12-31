@@ -1,7 +1,8 @@
 package frc.roboatc.show;
 
-import edu.wpi.first.networktables.NetworkTableInstance;
 import edu.wpi.first.networktables.DoubleSubscriber;
+import edu.wpi.first.networktables.NetworkTableInstance;
+import java.util.function.DoubleSupplier;
 
 /**
  * SafetyLadder —— 首使能安全阶梯（§10.21 v1.24/ADR-0023,机器人端）。
@@ -17,16 +18,22 @@ public final class SafetyLadder {
     public static final double MIN_SCALE = 0.05;
     public static final double MAX_SCALE = 1.0;
 
-    private final DoubleSubscriber sub;
+    private final DoubleSupplier scaleSupplier;
 
     public SafetyLadder(NetworkTableInstance nt) {
         // 缺省值 = P1:未收到演控样本时 get() 返回最保守档
-        sub = nt.getDoubleTopic(TOPIC).subscribe(DEFAULT_SCALE);
+        DoubleSubscriber sub = nt.getDoubleTopic(TOPIC).subscribe(DEFAULT_SCALE);
+        this.scaleSupplier = sub::get;
+    }
+
+    /** 供单测注入模拟档位系数 */
+    SafetyLadder(DoubleSupplier scaleSupplier) {
+        this.scaleSupplier = scaleSupplier;
     }
 
     /** 当前限幅系数（钳制到 [0.05, 1.0]——坏数据不放大性能） */
     public double scale() {
-        return clamp(sub.get());
+        return clamp(scaleSupplier.getAsDouble());
     }
 
     /** 钳制（纯函数,单测锚点） */

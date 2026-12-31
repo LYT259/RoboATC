@@ -1,21 +1,27 @@
 package frc.roboatc.show;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import edu.wpi.first.networktables.NetworkTableInstance;
 import edu.wpi.first.networktables.PubSubOption;
 import edu.wpi.first.networktables.StringSubscriber;
 import frc.roboatc.Constants;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * 演出命令接收端（show-protocol ShowCommand 的机器人侧实现）。
  *
  * 语义（与 sim/fake-robot 一致,经八关探针验证）：
- *  - arm：装载轨迹（当前为占位;Phase 2 接 PathPlannerLib 路径加载）;
+ *  - arm：装载轨迹（支持带空格的标准 JSON 与紧凑 JSON，坏路径整体拒绝）;
  *  - start(tStart)：须已 arm 且未 stop（迟到的 start 不得自动装载——防闲置机器人被唤醒入场）;
  *    hold 后重复 start 视同 resume（frozen 解除,与 sim 一致）;
  *  - stop：演出结束,就地待命;hold/resume 冻结/恢复 NT 层;
  *  - 未 arm 的 start / STOPPED 下的 start 一律拒绝。
  */
 public final class ShowCommandReceiver {
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
     public enum ShowState { IDLE, ARMED, RUNNING, HELD, STOPPED }
 
     /** arm 命令携带的本机路径（极简映射;Phase 2 接 PathPlannerLib 后换正式类型） */
@@ -28,8 +34,8 @@ public final class ShowCommandReceiver {
     }
     public static final class RobotPath {
         public final int robot;
-        public final java.util.List<PathWaypoint> waypoints;
-        RobotPath(int robot, java.util.List<PathWaypoint> waypoints) {
+        public final List<PathWaypoint> waypoints;
+        RobotPath(int robot, List<PathWaypoint> waypoints) {
             this.robot = robot; this.waypoints = waypoints;
         }
     }
@@ -52,7 +58,13 @@ public final class ShowCommandReceiver {
             .subscribe("{}", PubSubOption.periodic(0.02));
     }
 
+    /** 无 NT 构造器（供单测直接注入命令） */
+    ShowCommandReceiver() {
+        sub = null;
+    }
+
     public void tick() {
+        if (sub == null) return;
         for (var msg : sub.readQueue()) {
             String json = msg.value;
             if (json.equals(lastJson)) continue; // 幂等去重
@@ -61,13 +73,27 @@ public final class ShowCommandReceiver {
         }
     }
 
+    /** 供单测直接注入 ShowCommand JSON */
+    void acceptCommand(String json) {
+        if (json == null || json.isBlank()) return;
+        lastJson = json;
+        handle(json);
+    }
+
     private void handle(String json) {
-        String kind = extractString(json, "kind");
-        if (kind == null) return;
+        final JsonNode root;
+        try {
+            root = MAPPER.readTree(json);
+        } catch (Exception e) {
+            return;
+        }
+        if (root == null || !root.isObject()) return;
+        JsonNode kindNode = root.get("kind");
+        if (kindNode == null || !kindNode.isTextual()) return;
+        String kind = kindNode.asText();
         switch (kind) {
             case "arm" -> {
-                // arm.path 携带编辑器路径（JSON;极简解析,Phase 2 换 PathPlannerLib 正式装载）
-                armedPath = parsePath(json);
+                armedPath = parsePath(root);
                 state = ShowState.ARMED;
                 armed = true;
                 fault = "";
@@ -77,8 +103,10 @@ public final class ShowCommandReceiver {
                     fault = "start 被拒绝:未先 arm";
                     return;
                 }
-                double tStart = extractNumber(json, "tStartShowUs");
-                tStartShowS = Double.isNaN(tStart) ? 0 : tStart / 1e6;
+                JsonNode tStartNode = root.get("tStartShowUs");
+                double tStart = (tStartNode != null && tStartNode.isNumber() && Double.isFinite(tStartNode.asDouble()))
+                    ? tStartNode.asDouble() : 0.0;
+                tStartShowS = tStart / 1e6;
                 // 就位检查由 ShowCoordinator 在此回调后做（需要位姿与路径起点）
                 state = ShowState.RUNNING;
                 ntFrozen = false;
@@ -106,57 +134,31 @@ public final class ShowCommandReceiver {
     /** 就位检查失败时由 ShowCoordinator 设置 */
     public void setFault(String f) { fault = f; }
 
-    /** 极简路径解析："waypoints":[{"xM":..,"yM":..,"headingRad":..,"tShowUs":..},..] */
-    private static RobotPath parsePath(String json) {
-        int team = Constants.teamNumber();
-        String wpKey = "\"waypoints\":[";
-        int wi = json.indexOf(wpKey);
-        if (wi < 0) return null;
-        java.util.List<PathWaypoint> wps = new java.util.ArrayList<>();
-        int pos = wi + wpKey.length();
-        while (pos < json.length()) {
-            int objStart = json.indexOf('{', pos);
-            if (objStart < 0) break;
-            int objEnd = json.indexOf('}', objStart);
-            if (objEnd < 0) break;
-            String obj = json.substring(objStart, objEnd + 1);
-            double x = extractNumber(obj, "xM");
-            double y = extractNumber(obj, "yM");
-            double h = extractNumber(obj, "headingRad");
-            double t = extractNumber(obj, "tShowUs");
-            if (Double.isNaN(x) || Double.isNaN(y) || Double.isNaN(h) || Double.isNaN(t)) {
+    /** 解析 arm.path.waypoints（兼容顶层或 path 嵌套） */
+    private static RobotPath parsePath(JsonNode root) {
+        JsonNode pathNode = root.get("path");
+        JsonNode wpsNode = (pathNode != null && pathNode.isObject())
+            ? pathNode.get("waypoints") : root.get("waypoints");
+        if (wpsNode == null || !wpsNode.isArray() || wpsNode.size() < 2) return null;
+
+        List<PathWaypoint> wps = new ArrayList<>(wpsNode.size());
+        for (JsonNode wp : wpsNode) {
+            if (wp == null || !wp.isObject()) return null;
+            Double x = finiteNumber(wp.get("xM"));
+            Double y = finiteNumber(wp.get("yM"));
+            Double h = finiteNumber(wp.get("headingRad"));
+            Double t = finiteNumber(wp.get("tShowUs"));
+            if (x == null || y == null || h == null || t == null) {
                 return null; // 坏数据整体拒绝
             }
-            wps.add(new PathWaypoint(x, y, h, (long) t));
-            pos = objEnd + 1;
+            wps.add(new PathWaypoint(x, y, h, Math.round(t)));
         }
-        if (wps.size() < 2) return null;
-        return new RobotPath(team, wps);
+        return new RobotPath(Constants.teamNumber(), wps);
     }
 
-    private static String extractString(String json, String key) {
-        String pat = "\"" + key + "\":\"";
-        int i = json.indexOf(pat);
-        if (i < 0) return null;
-        int start = i + pat.length();
-        int end = json.indexOf('"', start);
-        return end > start ? json.substring(start, end) : null;
-    }
-
-    private static double extractNumber(String json, String key) {
-        String pat = "\"" + key + "\":";
-        int i = json.indexOf(pat);
-        if (i < 0) return Double.NaN;
-        int start = i + pat.length();
-        int end = start;
-        while (end < json.length()
-            && (Character.isDigit(json.charAt(end)) || "+-.eE".indexOf(json.charAt(end)) >= 0)) {
-            end++;
-        }
-        try {
-            return Double.parseDouble(json.substring(start, end));
-        } catch (NumberFormatException e) {
-            return Double.NaN;
-        }
+    private static Double finiteNumber(JsonNode n) {
+        if (n == null || !n.isNumber()) return null;
+        double v = n.asDouble();
+        return Double.isFinite(v) ? v : null;
     }
 }
