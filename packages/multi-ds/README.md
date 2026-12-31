@@ -54,7 +54,7 @@ The default remains the sim topology (127.0.0.1 + port separation, regression ba
 }] }
 ```
 
-`npm run ds -- --config ds-endpoints.json`. Omitted ports fall back to the FRC defaults (control 1110 / status 1150, see ds-protocol-2026.md). `localAddress` is this machine's address on the robot network (from DHCP or the 10.TE.AM.5 alias set up by `scripts/setup-aliases.sh`).
+`npm run ds -- --config ds-endpoints.json`. Omitted ports fall back to the FRC defaults (control 1110 / status 1150, see ds-protocol-2026.md). `localAddress` is this machine's address on the robot network (from DHCP, the `10.TE.AM.5` alias set up by `scripts/setup-aliases.sh`, or `0.0.0.0` for single-robot auto-IP bench testing — multi-robot configs sharing ports 1110/1150 must use distinct `localAddress` values and are validated at startup). Localhost `5899` master sessions also expose a confirmation-gated `rebootRio` (`{ "type": "rebootRio", "team": <N>, "confirmed": true }`, Request bit `0x08`, bounded 1.5 s pulse cleared on link drop, never enables or allows auto-resume) as a fallback if a roboRIO image requires a reboot to clear an E-Stop latch.
 
 ## Safety checklist (every change to this package must pass item by item and record it in the commit message)
 

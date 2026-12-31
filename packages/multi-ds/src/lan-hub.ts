@@ -1794,6 +1794,33 @@ export class MultiDsHub {
         return;
       }
 
+      case 'rebootRio': {
+        // 安全门控：仅允许本机 5899 主控显式确认后触发，严禁从 5900 局域网/只读通道调用，绝不自动使能或放开自动续行
+        if (session.channel !== 'local' || session.wireProtocol !== 'local') {
+          this.raiseUnauthorizedAlert(session.terminalId, session.role, 'rebootRio');
+          this.sendCmdError(session, 'rebootRio', 'FORBIDDEN', 'rebootRio 仅允许本机 5899 主控执行', undefined, requestId);
+          return;
+        }
+        const confirmed = (msg as { confirmed?: unknown }).confirmed === true;
+        if (!confirmed) {
+          this.sendCmdError(session, 'rebootRio', 'CONFIRM_REQUIRED', 'rebootRio 必须显式传入 confirmed: true', undefined, requestId);
+          return;
+        }
+        const team = msg.team;
+        if (!this.validateKnownTeam(team, 'rebootRio', session, requestId)) return;
+        if (typeof this.backend.rebootRio !== 'function') {
+          this.sendCmdError(session, 'rebootRio', 'FORBIDDEN', '当前 DS 后端不支持 rebootRio', team, requestId);
+          return;
+        }
+        this.estopAutoResumeBlockedTeams.add(team);
+        this.backend.rebootRio(team);
+        this.recomputeGlobalEstopLatch();
+        console.warn(`[multi-ds] team ${team}: 本机主控（${session.terminalId}）触发 rebootRio (Request 0x08)`);
+        this.sendTo(session.ws, { type: 'commandResult', command: 'rebootRio', ok: true, team });
+        this.broadcastImmediate();
+        return;
+      }
+
       case 'clearEstopAll': {
         const confirmed = (msg as { confirmed?: unknown }).confirmed === true;
         const res = this.clearGlobalEstop(confirmed, {

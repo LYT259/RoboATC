@@ -6,8 +6,8 @@
 ## 0. 连车前一键预检（只读，不改系统）
 
 ```bash
-# LAN 模式预检（USB 兜底把 lan 改为 usb；未连车先加 --offline）
-./scripts/bench-8810-preflight.sh lan
+# 自动 DHCP 预检（免 sudo 别名；静态别名改 lan，USB 兜底改 usb；未连车加 --offline）
+./scripts/bench-8810-preflight.sh auto
 ```
 
 开测前逐项确认：
@@ -52,9 +52,11 @@ sudo tcpdump -i <iface> -s 0 -w "bench-8810-$(date +%Y%m%d-%H%M%S).pcap" \
 ## 2. 前半段：原车程序下的 `multi-ds` 安全闭环（架空）
 
 ```bash
-# 启动 multi-ds（开启本机 5900 中枢，单 Mac 双窗复用；USB 模式改用 bench-8810-usb.json）
+# 启动 multi-ds（开启本机 5900 中枢，单 Mac 双窗复用）
+# DHCP 已拿到 10.88.10.x 时直接用 bench-8810-auto.json（0.0.0.0，免 sudo 别名）；
+# 已手动加 10.88.10.5 别名用 bench-8810-lan.json；USB 模式用 bench-8810-usb.json
 npm run ds -- \
-  --config scripts/bench-8810-lan.json \
+  --config scripts/bench-8810-auto.json \
   --lan-host 127.0.0.1 \
   --lan-port 5900 \
   --lan-token bench8810 \
@@ -66,7 +68,10 @@ npm run ds -- \
 2. **确认原车 Autonomous 无高风险动作后再使能**（否则跳过原车使能，只测失能与急停，直接进第 3 步）：
    - 核验 **无 TCP 1740、无 `0x0F`/`0x10` 日期 tag 的 6 字节裸 UDP 1110（`mode=2` Autonomous）** 能否在 2026 镜像下正常使能；
    - 核验失能指令立即回到失能态。
-3. **急停闩锁与解锁**：触发急停确认立即锁存、重复点击不复位；实测 `clearEstop`（发 `restartCode 0x04`）在 2026 镜像能否解除急停，若不能则记清需 `rebootRoboRIO`（`0x08`）或下电重启。
+3. **急停闩锁与解锁**：触发急停确认立即锁存、重复点击不复位；实测 `clearEstop`（发 `restartCode 0x04`）在 2026 镜像能否解除急停。若 `restartCode` 无法解除，可直接经本机 `5899` 主控触发已内建的受控 `rebootRio`（`Request 0x08`，只回 `disabled` 绝不自启）并记录结论：
+   ```bash
+   node -e 'const ws=new WebSocket("ws://127.0.0.1:5899");ws.onopen=()=>{ws.send(JSON.stringify({type:"rebootRio",team:8810,confirmed:true}));setTimeout(()=>ws.close(),500)};ws.onmessage=e=>console.log(e.data);'
+   ```
 4. **`kill -9` 看门狗**：短暂使能后执行 `kill -9 <multi-ds-pid>`，核实 NI NetComm 看门狗约 **1 秒内**自动切断输出。
 
 ## 3. 后半段：零电机 `robot/roboatc-robot`（8810）单 Mac 全闭环

@@ -51,6 +51,8 @@ export interface DsStatusEvent {
 
 const DEFAULT_HEARTBEAT_MS = 20;
 const DEFAULT_LINK_TIMEOUT_MS = 500;
+/** rebootRio (Request 0x08) 有界发送窗口（ms）：足够 50Hz 下发数十帧触发重启，且链路断开即立即清零，防重启循环 */
+const REBOOT_RIO_PULSE_MS = 1500;
 
 export class LogicalDs extends EventEmitter {
   private state: DsControlState = 'disabled';
@@ -66,6 +68,8 @@ export class LogicalDs extends EventEmitter {
   private lastRobotStatus: StatusPacket | null = null;
   private pendingRestartCode = false;
   private restartCodeSinceMs = 0;
+  private pendingRebootRio = false;
+  private rebootRioSinceMs = 0;
   /** robotAddress 解析后的数字 IP（rinfo.address 只会是数字 IP，直接比配置字符串必失配） */
   private resolvedRobotIp = '';
   private warnedBadStatus = false;
@@ -123,6 +127,10 @@ export class LogicalDs extends EventEmitter {
 
   get robotEstopEcho(): boolean {
     return this.lastRobotStatus?.estop === true;
+  }
+
+  get isRebootRioPending(): boolean {
+    return this.pendingRebootRio;
   }
 
   async start(): Promise<void> {
@@ -215,6 +223,8 @@ export class LogicalDs extends EventEmitter {
       this.linked = false;
       this.hasReceivedStatus = false;
       this.lastRobotStatus = null;
+      // 链路已断（例如 rebootRio 生效导致 roboRIO 正在重启）：立刻清零重启脉冲，防重连后反复重启
+      this.pendingRebootRio = false;
       // 链路超时即降级使能：机器人不在线期间下的 enable 不得在其恢复瞬间自动生效
       // （真 DS 同样不保持断连期间的使能状态）
       if (this.state === 'enabled') this.state = 'disabled';
@@ -225,6 +235,10 @@ export class LogicalDs extends EventEmitter {
 
   enableAutonomous(): void {
     if (this.state === 'estopped') return; // 急停态必须先显式 clearEstop
+    if (this.pendingRebootRio) {
+      console.warn(`[multi-ds] team ${this.team}: 正在执行 rebootRio 脉冲，拒绝使能（fail-closed）`);
+      return;
+    }
     if (!this.checkLinkFreshness()) {
       // 传输层 fail-closed：未连不发使能，防止机器人稍后上线瞬间突然动作
       console.warn(`[multi-ds] team ${this.team}: 链路未在线，拒绝使能（fail-closed）`);
@@ -251,22 +265,36 @@ export class LogicalDs extends EventEmitter {
   }
 
   estop(): void {
-    // 急停绝对优先：立刻撤掉任何尚未结束的 restartCode 复位位，绝不同包发送
+    // 急停绝对优先：立刻撤掉任何尚未结束的 restartCode / rebootRio 复位脉冲，绝不同包发送
     this.pendingRestartCode = false;
+    this.pendingRebootRio = false;
     const changed = this.state !== 'estopped';
     this.state = 'estopped';
     if (changed) this.emitStatus();
     this.sendHeartbeat();
   }
 
-  /** 唯一解除急停的途径：补发 restartCode 请求位（真机的恢复路径），随后回到 disabled。
+  /** 唯一解除急停的常规途径：补发 restartCode 请求位（真机的恢复路径），随后回到 disabled。
    *  restartCode 位持续到机器人回声 estop=false 或 3s 上限——单包易丢，不确认不撒手。 */
   clearEstop(): void {
     if (this.state !== 'estopped' && !this.lastRobotStatus?.estop) return;
+    this.pendingRebootRio = false;
     const changed = this.state !== 'disabled';
     this.state = 'disabled';
     this.pendingRestartCode = true;
     this.restartCodeSinceMs = performance.now();
+    if (changed) this.emitStatus();
+    this.sendHeartbeat();
+  }
+
+  /** 兜底路径：显式发送有界 Request bit3 (0x08 rebootRio) 脉冲重启 roboRIO（适用于 restartCode 无法解除急停的镜像）。
+   *  强制降为 disabled，脉冲最长 1500ms 且链路断开即清零，期间硬拒绝使能，急停可随时抢占。 */
+  rebootRio(): void {
+    this.pendingRestartCode = false;
+    const changed = this.state !== 'disabled';
+    this.state = 'disabled';
+    this.pendingRebootRio = true;
+    this.rebootRioSinceMs = performance.now();
     if (changed) this.emitStatus();
     this.sendHeartbeat();
   }
@@ -276,6 +304,8 @@ export class LogicalDs extends EventEmitter {
     if (this.linkCheckTimer) clearInterval(this.linkCheckTimer);
     this.heartbeatTimer = null;
     this.linkCheckTimer = null;
+    this.pendingRebootRio = false;
+    this.pendingRestartCode = false;
     // 停止前若为 enabled 则降为 disabled；若已 estopped 则保留 estop 标志再发出最后一个包
     if (this.state === 'enabled') this.state = 'disabled';
     if (this.controlSocket) {
@@ -298,15 +328,21 @@ export class LogicalDs extends EventEmitter {
     if (this.pendingRestartCode && performance.now() - this.restartCodeSinceMs > 3000) {
       this.pendingRestartCode = false;
     }
+    // rebootRio 保持置位上限 1.5s（链路断开时已在 checkLinkFreshness 清零）
+    if (this.pendingRebootRio && performance.now() - this.rebootRioSinceMs > REBOOT_RIO_PULSE_MS) {
+      this.pendingRebootRio = false;
+    }
     const estop = this.state === 'estopped';
-    const restartCode = !estop && this.pendingRestartCode;
-    const enabled = !estop && this.state === 'enabled' && this.linked && !this.lastRobotStatus?.estop;
+    const rebootRio = !estop && this.pendingRebootRio;
+    const restartCode = !estop && !rebootRio && this.pendingRestartCode;
+    const enabled =
+      !estop && !rebootRio && this.state === 'enabled' && this.linked && !this.lastRobotStatus?.estop;
     const pkt = encodeControlPacket({
       seq: this.seq,
       enabled,
       mode: 2, // Autonomous（表演全自动驾驶）
       estop,
-      rebootRio: false,
+      rebootRio,
       restartCode,
     });
     this.controlSocket.send(pkt, this.robotPort, this.config.robotAddress, (err) => {
@@ -359,10 +395,32 @@ export class RoboRioDsBackend implements DsBackend {
 
   constructor(configs: LogicalDsConfig[]) {
     this.instances = new Map();
+    // 校验多机本地绑定端口冲突：允许单机使用 0.0.0.0 自动适配本机 IP，但禁止多机在同一端口碰撞或与 0.0.0.0 重叠
+    const portOwners = new Map<number, Array<{ team: number; addr: string; kind: 'control' | 'status' }>>();
+    const registerBind = (team: number, addr: string, port: number | null | undefined, kind: 'control' | 'status') => {
+      if (port === null || port === undefined || port === 0) return;
+      const list = portOwners.get(port) ?? [];
+      for (const prev of list) {
+        if (prev.team === team && prev.addr === addr && prev.kind !== kind) continue; // 同机共享端口
+        if (prev.addr === addr || prev.addr === '0.0.0.0' || addr === '0.0.0.0') {
+          throw new Error(
+            `DS 端点本地绑定端口冲突：队号 ${prev.team} (${prev.addr}:${port}) 与队号 ${team} (${addr}:${port}) 重叠；` +
+              `0.0.0.0 仅适用于单机自动绑定，多机同用 1110/1150 时每台必须指定不同的 localAddress`,
+          );
+        }
+      }
+      list.push({ team, addr, kind });
+      portOwners.set(port, list);
+    };
+
     for (const config of configs) {
       if (this.instances.has(config.team)) {
         throw new Error(`DS 端点清单队号重复：${config.team}`);
       }
+      const ctrlPort = config.controlPort ?? 1110;
+      const statPort = config.statusPort === undefined ? 1150 : config.statusPort;
+      registerBind(config.team, config.localAddress, ctrlPort, 'control');
+      if (statPort !== null) registerBind(config.team, config.localAddress, statPort, 'status');
       const ds = new LogicalDs(config);
       ds.on('status', (ev: DsStatusEvent) => {
         const snap: DsStatusSnapshot = {
@@ -372,6 +430,7 @@ export class RoboRioDsBackend implements DsBackend {
           batteryVolts: ds.batteryVolts,
           lastStatusAgeMs: ev.lastStatusAgeMs,
           robotEstopEcho: ds.robotEstopEcho,
+          rebootRioPending: ds.isRebootRioPending,
           ...(ev.linkTimedOut ? { linkTimedOut: true } : {}),
           ...(ev.wasEnabledBeforeDrop ? { wasEnabledBeforeDrop: true } : {}),
         };
@@ -422,6 +481,10 @@ export class RoboRioDsBackend implements DsBackend {
     this.route(team, 'clearEstop')?.clearEstop();
   }
 
+  rebootRio(team: number): void {
+    this.route(team, 'rebootRio')?.rebootRio();
+  }
+
   snapshot(team: number): DsSnapshot | null {
     const ds = this.instances.get(team);
     if (!ds) return null;
@@ -431,6 +494,7 @@ export class RoboRioDsBackend implements DsBackend {
       batteryVolts: ds.batteryVolts,
       lastStatusAgeMs: ds.lastStatusAgeMs,
       robotEstopEcho: ds.robotEstopEcho,
+      rebootRioPending: ds.isRebootRioPending,
     };
   }
 

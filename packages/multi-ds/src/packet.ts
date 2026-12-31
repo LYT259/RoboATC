@@ -57,15 +57,17 @@ export interface ControlPacketInput {
 
 /** 编码控制包（无标签区，6 字节：seq u16 + commVer + control + request + alliance） */
 export function encodeControlPacket(input: ControlPacketInput): Buffer {
-  // 传输层 fail-closed：estop 置位时强制压低 ENABLED 与 RESTART_CODE 位，绝不同包发送
-  const enabled = input.enabled && !input.estop;
-  const restartCode = input.restartCode && !input.estop;
+  // 传输层 fail-closed：estop 置位时强制压低 ENABLED / RESTART_CODE / REBOOT_RIO；
+  // rebootRio 置位时同样强制压低 ENABLED 与 RESTART_CODE，绝不同包冲突发送
+  const rebootRio = input.rebootRio && !input.estop;
+  const enabled = input.enabled && !input.estop && !rebootRio;
+  const restartCode = input.restartCode && !input.estop && !rebootRio;
   const control =
     (input.estop ? CONTROL_ESTOP : 0) |
     (enabled ? CONTROL_ENABLED : 0) |
     (input.mode & CONTROL_MODE_MASK);
   const request =
-    (input.rebootRio ? REQUEST_REBOOT_RIO : 0) |
+    (rebootRio ? REQUEST_REBOOT_RIO : 0) |
     (restartCode ? REQUEST_RESTART_CODE : 0);
   const buf = Buffer.allocUnsafe(6);
   buf.writeUInt16BE(input.seq & 0xffff, 0);

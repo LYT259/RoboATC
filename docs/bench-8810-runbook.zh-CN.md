@@ -61,13 +61,14 @@ OpenMesh OM5P 的重刷工具仅支持旧版 Windows FRC Radio Configuration Uti
    ping -c 3 172.22.11.2
    ```
 
-## 4. 两套 `multi-ds --config` 配置模板
+## 4. 三套 `multi-ds --config` 配置模板
 
-仓库已预置两套 Team `8810` 编址模板，均遵循 `docs/protocol/ds-protocol-2026.md`（控制端口 UDP `1110`，状态端口 UDP `1150`）：
+仓库已预置三套 Team `8810` 编址模板，均遵循 `docs/protocol/ds-protocol-2026.md`（控制端口 UDP `1110`，状态端口 UDP `1150`）：
 
 | 模板文件 | 适用通路 | 本机绑定地址 | roboRIO 地址 | 启动命令示例 |
 | --- | --- | --- | --- | --- |
-| `scripts/bench-8810-lan.json` | 有线网卡 / 交换机 / OM5P 网段 | `10.88.10.5` | `10.88.10.2` | `npm run ds -- --config scripts/bench-8810-lan.json` |
+| `scripts/bench-8810-auto.json` | 单机有线 / OM5P DHCP 自动适配（免 `sudo` 别名） | `0.0.0.0` | `10.88.10.2` | `npm run ds -- --config scripts/bench-8810-auto.json` |
+| `scripts/bench-8810-lan.json` | 静态别名 / 绕开 OM5P DHCP 卡 `169.254` | `10.88.10.5` | `10.88.10.2` | `npm run ds -- --config scripts/bench-8810-lan.json` |
 | `scripts/bench-8810-usb.json` | roboRIO USB Device 直连 | `172.22.11.1` | `172.22.11.2` | `npm run ds -- --config scripts/bench-8810-usb.json` |
 
 需要连多机位局域网监看与 `5900` 急停中枢时，在启动命令后附加（`<secret>` 替换为当次现场随机口令，网段按实际交换机调整）：
@@ -112,7 +113,7 @@ sudo tcpdump -i <iface> -s 0 -w bench-8810-wire.pcap \
 3. **三态验收（架空）**：
    - **使能**：控制台或本地控制 API 发送使能，观察 roboRIO RSL 指示灯进入稳定闪烁使能态；
    - **停包失能**：发送失能指令，确认立即回到失能态；
-   - **急停闩锁（estop）**：触发全场急停，确认 roboRIO 立即失能并进入急停闩锁；重复触发急停不复位；
+   - **急停闩锁（estop）**：触发全场急停，确认 roboRIO 立即失能并进入急停闩锁；重复触发急停不复位；若 `clearEstop`（`restartCode 0x04`）在 2026 镜像无法解锁，可用本机 `5899` 主控受控兜底命令 `{ "type": "rebootRio", "team": 8810, "confirmed": true }`（发 `Request 0x08`，只回 `disabled` 绝不自启）验证重启解锁并记录实测结论；
    - **`kill -9` 看门狗**：再次短暂使能后直接执行 `kill -9 <multi-ds-pid>`，用秒表或日志时间戳确认 NI NetComm 看门狗在 **约 1 秒内**自动切断输出，绝无延后保持。
 
 ## 6. 后半段：零电机输出 `robot/roboatc-robot`（8810）完整闭环
