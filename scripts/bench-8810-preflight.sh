@@ -49,25 +49,161 @@ info() { printf '[INFO] %s\n' "$1"; }
 
 if [ "$MODE" = "auto" ]; then
   TARGET_IP="10.88.10.2"
+  ALT_TARGET_IP="172.22.11.2"
   LOCAL_BIND_IP="0.0.0.0"
   CONFIG_REL="scripts/bench-8810-auto.json"
 elif [ "$MODE" = "lan" ]; then
   TARGET_IP="10.88.10.2"
+  ALT_TARGET_IP="172.22.11.2"
   LOCAL_BIND_IP="10.88.10.5"
   CONFIG_REL="scripts/bench-8810-lan.json"
 else
   TARGET_IP="172.22.11.2"
+  ALT_TARGET_IP="10.88.10.2"
   LOCAL_BIND_IP="172.22.11.1"
   CONFIG_REL="scripts/bench-8810-usb.json"
 fi
 
-echo "=== RoboATC Team 8810 单 Mac 真机预检（mode=${MODE}, offline=${OFFLINE}）==="
+SUGGEST_IF="${IFACE:-<iface>}"
 
-# 1. 代理检查（Clash-Neo / neo-proxy）
-if pgrep -fl 'neo-proxy' >/dev/null 2>&1; then
-  fail "检测到 neo-proxy（Clash-Neo）仍在运行：请先从菜单栏完整 Quit 后再连真机"
+has_line() {
+  printf '%s\n' "$1" | grep -Fqx -- "$2"
+}
+
+scutil_flag_on() {
+  printf '%s\n' "$1" | awk -v key="$2" '$1 == key && $2 == ":" && $3 == "1" { found=1 } END { exit(found ? 0 : 1) }'
+}
+
+no_proxy_has_token() {
+  printf '%s' "$1" | tr ',' '\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | grep -Fqx -- "$2"
+}
+
+echo "=== RoboATC Team 8810 单 Mac 真机预检（mode=${MODE}, target=${TARGET_IP}, offline=${OFFLINE}）==="
+
+# 1. 代理、系统豁免与终端环境变量检查（支持 Clash-Neo 在线共存）
+NEO_PROXY_RUNNING=0
+if pgrep -f '[n]eo-proxy' >/dev/null 2>&1; then
+  NEO_PROXY_RUNNING=1
+  info "检测到 neo-proxy（Clash-Neo）正在运行：不要求强制退出，改按路由出口与代理私网豁免判定能否在线共存"
 else
-  ok "未检测到 neo-proxy（Clash-Neo 未占用 TUN）"
+  ok "未检测到 neo-proxy（Clash-Neo 未运行）"
+fi
+
+SYS_PROXY_ACTIVE=0
+SYS_PROXY_EXEMPT_OK=1
+if command -v scutil >/dev/null 2>&1; then
+  SCUTIL_PROXY_OUT="$(scutil --proxy 2>/dev/null || true)"
+  if [ -z "$SCUTIL_PROXY_OUT" ]; then
+    SYS_PROXY_EXEMPT_OK=0
+    warn "无法读取 scutil --proxy 输出（请手动核对系统代理私网豁免 10.0.0.0/8 与 172.16.0.0/12）"
+  else
+    ACTIVE_PROXIES=""
+    if scutil_flag_on "$SCUTIL_PROXY_OUT" "HTTPEnable"; then
+      ACTIVE_PROXIES="${ACTIVE_PROXIES:+$ACTIVE_PROXIES/}HTTP"
+    fi
+    if scutil_flag_on "$SCUTIL_PROXY_OUT" "HTTPSEnable"; then
+      ACTIVE_PROXIES="${ACTIVE_PROXIES:+$ACTIVE_PROXIES/}HTTPS"
+    fi
+    if scutil_flag_on "$SCUTIL_PROXY_OUT" "SOCKSEnable"; then
+      ACTIVE_PROXIES="${ACTIVE_PROXIES:+$ACTIVE_PROXIES/}SOCKS"
+    fi
+    PAC_ENABLED=0
+    if scutil_flag_on "$SCUTIL_PROXY_OUT" "ProxyAutoConfigEnable"; then
+      PAC_ENABLED=1
+      ACTIVE_PROXIES="${ACTIVE_PROXIES:+$ACTIVE_PROXIES/}PAC"
+    fi
+
+    if [ -n "$ACTIVE_PROXIES" ]; then
+      SYS_PROXY_ACTIVE=1
+      SCUTIL_EXCEPTIONS="$(printf '%s\n' "$SCUTIL_PROXY_OUT" | awk '
+        /ExceptionsList[[:space:]]*:[[:space:]]*<array>/ { in_list=1; next }
+        in_list && /^[[:space:]]*\}/ { in_list=0; next }
+        in_list {
+          sub(/^[[:space:]]*[0-9]+[[:space:]]*:[[:space:]]*/, "", $0)
+          sub(/[[:space:]]+$/, "", $0)
+          if ($0 != "") print $0
+        }
+      ')"
+      MISSING_EXEMPT=""
+      if ! has_line "$SCUTIL_EXCEPTIONS" "10.0.0.0/8"; then
+        MISSING_EXEMPT="${MISSING_EXEMPT:+$MISSING_EXEMPT, }10.0.0.0/8"
+      fi
+      if ! has_line "$SCUTIL_EXCEPTIONS" "172.16.0.0/12"; then
+        MISSING_EXEMPT="${MISSING_EXEMPT:+$MISSING_EXEMPT, }172.16.0.0/12"
+      fi
+      LOOPBACK_MISSING=""
+      if ! has_line "$SCUTIL_EXCEPTIONS" "127.0.0.1"; then
+        LOOPBACK_MISSING="${LOOPBACK_MISSING:+$LOOPBACK_MISSING, }127.0.0.1"
+      fi
+      if ! has_line "$SCUTIL_EXCEPTIONS" "localhost"; then
+        LOOPBACK_MISSING="${LOOPBACK_MISSING:+$LOOPBACK_MISSING, }localhost"
+      fi
+
+      if [ -z "$MISSING_EXEMPT" ]; then
+        SYS_PROXY_EXEMPT_OK=1
+        if [ -z "$LOOPBACK_MISSING" ]; then
+          ok "scutil --proxy 系统代理（${ACTIVE_PROXIES}）ExceptionsList 已豁免 10.0.0.0/8、172.16.0.0/12 及本机回环（127.0.0.1 / localhost）"
+        else
+          warn "scutil --proxy 系统代理（${ACTIVE_PROXIES}）已豁免 10.0.0.0/8 与 172.16.0.0/12，但 ExceptionsList 缺少本机回环（${LOOPBACK_MISSING}），可能影响 5899/5900 本地通信"
+        fi
+      else
+        SYS_PROXY_EXEMPT_OK=0
+        fail "scutil --proxy 系统代理（${ACTIVE_PROXIES}）已开启，但 ExceptionsList 缺少私网豁免（${MISSING_EXEMPT}）；请在代理忽略列表补充 10.0.0.0/8 与 172.16.0.0/12"
+      fi
+      if [ "$PAC_ENABLED" -eq 1 ]; then
+        info "提示：检测到 PAC 代理开启，请确认 PAC 规则同样放行 10.0.0.0/8 与 172.16.0.0/12"
+      fi
+    else
+      SYS_PROXY_EXEMPT_OK=1
+      ok "macOS 系统代理未开启（scutil --proxy 无活动的 HTTP/HTTPS/SOCKS/PAC 代理）"
+    fi
+  fi
+else
+  info "未找到 scutil 命令（跳过 macOS 系统代理检查）"
+fi
+
+ENV_PROXY_NAMES=""
+for var_name in HTTP_PROXY HTTPS_PROXY http_proxy https_proxy ALL_PROXY all_proxy; do
+  eval "var_val=\${${var_name}:-}"
+  if [ -n "$var_val" ]; then
+    ENV_PROXY_NAMES="${ENV_PROXY_NAMES:+$ENV_PROXY_NAMES, }${var_name}"
+  fi
+done
+
+ENV_PROXY_BLOCKED=0
+ENV_PROXY_WARN=0
+if [ -z "$ENV_PROXY_NAMES" ]; then
+  ok "终端代理环境变量（HTTP_PROXY / HTTPS_PROXY / ALL_PROXY）未设置"
+else
+  NO_PROXY_COMBINED="${NO_PROXY:-}"
+  if [ -n "${no_proxy:-}" ]; then
+    NO_PROXY_COMBINED="${NO_PROXY_COMBINED:+$NO_PROXY_COMBINED,}${no_proxy}"
+  fi
+  ENV_MISSING=""
+  if ! no_proxy_has_token "$NO_PROXY_COMBINED" "*" \
+    && ! no_proxy_has_token "$NO_PROXY_COMBINED" "10.0.0.0/8" \
+    && ! no_proxy_has_token "$NO_PROXY_COMBINED" "10.88.10.0/24" \
+    && ! no_proxy_has_token "$NO_PROXY_COMBINED" "10.88.10.2"; then
+    ENV_MISSING="${ENV_MISSING:+$ENV_MISSING, }10.0.0.0/8"
+  fi
+  if ! no_proxy_has_token "$NO_PROXY_COMBINED" "*" \
+    && ! no_proxy_has_token "$NO_PROXY_COMBINED" "172.16.0.0/12" \
+    && ! no_proxy_has_token "$NO_PROXY_COMBINED" "172.22.11.0/24" \
+    && ! no_proxy_has_token "$NO_PROXY_COMBINED" "172.22.11.2"; then
+    ENV_MISSING="${ENV_MISSING:+$ENV_MISSING, }172.16.0.0/12"
+  fi
+  if ! no_proxy_has_token "$NO_PROXY_COMBINED" "*" \
+    && { ! no_proxy_has_token "$NO_PROXY_COMBINED" "127.0.0.1" || ! no_proxy_has_token "$NO_PROXY_COMBINED" "localhost"; }; then
+    ENV_MISSING="${ENV_MISSING:+$ENV_MISSING, }127.0.0.1/localhost"
+  fi
+
+  if [ -n "$ENV_MISSING" ]; then
+    ENV_PROXY_BLOCKED=1
+    fail "检测到终端代理环境变量（${ENV_PROXY_NAMES}）且 NO_PROXY 缺少豁免（${ENV_MISSING}）；连车或部署前请在当前终端执行：unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy ALL_PROXY all_proxy"
+  else
+    ENV_PROXY_WARN=1
+    warn "检测到终端代理环境变量（${ENV_PROXY_NAMES}），虽已配置 NO_PROXY，但部分 Java/Gradle/Node 客户端对 CIDR 豁免解析不一致；建议当前终端先执行：unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy ALL_PROXY all_proxy"
+  fi
 fi
 
 # 2. Mac Wi-Fi 保持开启检查
@@ -113,7 +249,6 @@ if [ "$MODE" = "auto" ]; then
   elif [ "$OFFLINE" -eq 1 ]; then
     warn "未检测到 10.88.10.x 地址（离线预检正常）；连上 OM5P/网线拿到 DHCP 地址后即可直连，若 DHCP 卡 169.254 再用 setup-aliases.sh"
   else
-    SUGGEST_IF="${IFACE:-<iface>}"
     fail "未检测到 10.88.10.x 地址（可能 OM5P DHCP 未响应）；可改加静态别名：sudo ./scripts/setup-aliases.sh add ${SUGGEST_IF} 8810"
   fi
 else
@@ -122,7 +257,6 @@ else
     ok "本机已持有配置绑定地址 ${LOCAL_BIND_IP}（接口 ${BIND_HIT}）"
   else
     if [ "$MODE" = "lan" ]; then
-      SUGGEST_IF="${IFACE:-<iface>}"
       if [ -n "$LAN_SUBNET_HIT" ]; then
         warn "未检测到 ${LOCAL_BIND_IP}，但已有同网段 DHCP 地址（${LAN_SUBNET_HIT}）；可直接改用 scripts/bench-8810-auto.json（免 sudo），或运行 sudo ./scripts/setup-aliases.sh add ${SUGGEST_IF} 8810"
       elif [ "$OFFLINE" -eq 1 ]; then
@@ -161,21 +295,46 @@ fi
 
 # 路由与连通性检查
 ROUTE_OUT="$(route -n get "$TARGET_IP" 2>/dev/null || true)"
-ROUTE_IF="$(printf '%s\n' "$ROUTE_OUT" | awk '/interface:/{print $2; exit}')"
+ROUTE_IF="$(printf '%s\n' "$ROUTE_OUT" | awk '/^[[:space:]]*interface:/{print $2; exit}')"
+ROUTE_DEST="$(printf '%s\n' "$ROUTE_OUT" | awk '/^[[:space:]]*destination:/{print $2; exit}')"
+ROUTE_MASK="$(printf '%s\n' "$ROUTE_OUT" | awk '/^[[:space:]]*mask:/{print $2; exit}')"
+ROUTE_DESC=""
+if [ -n "$ROUTE_DEST" ] && [ -n "$ROUTE_MASK" ]; then
+  ROUTE_DESC="dest=${ROUTE_DEST} mask=${ROUTE_MASK}"
+elif [ -n "$ROUTE_DEST" ]; then
+  ROUTE_DESC="dest=${ROUTE_DEST}"
+fi
+
+ROUTE_KIND="none"
 if [ -n "$ROUTE_IF" ]; then
   case "$ROUTE_IF" in
     utun*)
-      fail "到 ${TARGET_IP} 的路由命中虚拟隧道接口 ${ROUTE_IF}（检查代理/VPN）"
+      ROUTE_KIND="utun"
+      if [ "$MODE" = "usb" ]; then
+        fail "到 ${TARGET_IP} 的路由命中虚拟隧道接口 ${ROUTE_IF}（${ROUTE_DESC:-TUN}），TCP 会立刻触发假通（FAKE-CONNECTED）。可执行解法（二选一）：① 插入 roboRIO USB Device（USB-B）口获取 172.22.11.0/24（以 /24 覆盖 utun 的 /1；改走有线 LAN 则跑 sudo ./scripts/setup-aliases.sh add ${SUGGEST_IF} 8810 以 /24 覆盖 /5）；② 或在 Clash-Neo 仅关闭 TUN 模式、保留系统代理开启让 AI 继续在线"
+      else
+        fail "到 ${TARGET_IP} 的路由命中虚拟隧道接口 ${ROUTE_IF}（${ROUTE_DESC:-TUN}），TCP 会立刻触发假通（FAKE-CONNECTED）。可执行解法（二选一）：① 插线拿到 10.88.10.0/24 或运行 sudo ./scripts/setup-aliases.sh add ${SUGGEST_IF} 8810（以 /24 覆盖 utun 的 /5）；② 或在 Clash-Neo 仅关闭 TUN 模式、保留系统代理开启让 AI 继续在线"
+      fi
+      ;;
+    tun*|tap*|ppp*|ipsec*)
+      ROUTE_KIND="vpn_other"
+      fail "到 ${TARGET_IP} 的路由命中虚拟隧道接口 ${ROUTE_IF}（${ROUTE_DESC:-VPN}），请插线建立目标 /24 物理路由或关闭对应 VPN 隧道"
+      ;;
+    lo*)
+      ROUTE_KIND="loopback"
+      fail "到 ${TARGET_IP} 的路由落在本机回环 ${ROUTE_IF}，无法到达机器人"
       ;;
     *)
       if [ -n "$WIFI_DEV" ] && [ "$ROUTE_IF" = "$WIFI_DEV" ]; then
+        ROUTE_KIND="wifi"
         if [ "$OFFLINE" -eq 1 ]; then
-          info "到 ${TARGET_IP} 当前默认走 Wi-Fi（${ROUTE_IF}），连车并加静态别名后将切到有线网卡"
+          info "到 ${TARGET_IP} 当前默认走 Wi-Fi（${ROUTE_IF}，未命中 utun），连车拿到同网段地址或加静态别名后将切到物理有线/USB 网卡"
         else
-          warn "到 ${TARGET_IP} 的路由目前走 Wi-Fi（${ROUTE_IF}），未走有线/USB 接口"
+          warn "到 ${TARGET_IP} 的路由目前走 Wi-Fi（${ROUTE_IF}），未走物理有线/USB 接口"
         fi
       else
-        ok "到 ${TARGET_IP} 的路由出口为物理接口 ${ROUTE_IF}"
+        ROUTE_KIND="physical"
+        ok "到 ${TARGET_IP} 的路由出口为物理有线/USB 接口 ${ROUTE_IF}（${ROUTE_DESC:-直连}，已绕过 utun 与 Wi-Fi）"
       fi
       ;;
   esac
@@ -186,6 +345,29 @@ else
     warn "无法解析到 ${TARGET_IP} 的路由"
   fi
 fi
+
+# Clash-Neo 在线共存综合判定
+if [ "$NEO_PROXY_RUNNING" -eq 1 ]; then
+  if [ "$ROUTE_KIND" = "physical" ] && [ "$SYS_PROXY_EXEMPT_OK" -eq 1 ] && [ "$ENV_PROXY_BLOCKED" -eq 0 ]; then
+    if [ "$ENV_PROXY_WARN" -eq 0 ]; then
+      ok "Clash-Neo 在线共存安全（AI 可保持联网，机器人流量已绕过 utun，系统代理已豁免私网）"
+    else
+      info "Clash-Neo 路由与系统代理豁免已满足共存条件（AI 可保持联网，机器人流量已绕过 utun），建议同时在当前终端 unset 代理环境变量"
+    fi
+  elif [ "$ROUTE_KIND" = "wifi" ] && [ "$OFFLINE" -eq 1 ] && [ "$SYS_PROXY_EXEMPT_OK" -eq 1 ] && [ "$ENV_PROXY_BLOCKED" -eq 0 ]; then
+    info "Clash-Neo 系统代理在线且目标路由未命中 utun（可能已关闭 TUN 模式）；连车后请复核路由切至物理有线/USB 接口"
+  elif [ "$ROUTE_KIND" != "utun" ]; then
+    info "Clash-Neo 运行中，尚未同时满足「目标路由走物理口 + 代理已豁免私网」，请先处理上方提示后再连车"
+  fi
+fi
+
+# 备用通路检查：提醒一律使用数字 IP 并在部署时显式锁定单目标
+ALT_ROUTE_IF="$(route -n get "$ALT_TARGET_IP" 2>/dev/null | awk '/^[[:space:]]*interface:/{print $2; exit}' || true)"
+case "$ALT_ROUTE_IF" in
+  utun*)
+    info "备用通路 ${ALT_TARGET_IP} 当前路由仍命中 ${ALT_ROUTE_IF}：控制台/探针一律填数字 IP ${TARGET_IP}（勿用 .local），Gradle 部署务必加 -PdeployHost=${TARGET_IP}"
+    ;;
+esac
 
 if [ "$OFFLINE" -eq 1 ]; then
   info "已指定 --offline，跳过 ping ${TARGET_IP}"
@@ -251,6 +433,7 @@ fi
 echo "=== 汇总：PASS=${PASS_COUNT} WARN=${WARN_COUNT} FAIL=${FAIL_COUNT} ==="
 echo "下一步（确认架空与安全检查后）："
 echo "  npm run ds -- --config ${CONFIG_REL} --lan-host 127.0.0.1 --lan-port 5900 --lan-token bench8810 --lan-cidr 127.0.0.1/32"
+echo "  # 控制台/探针一律使用数字 IP ${TARGET_IP}；获授权部署时附带 -PteamNumber=8810 -PdeployHost=${TARGET_IP}"
 
 if [ "$FAIL_COUNT" -gt 0 ]; then
   exit 1
