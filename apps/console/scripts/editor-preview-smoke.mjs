@@ -45,6 +45,8 @@ ok('实时间距读数存在', /此刻间距/.test(t2 ?? ''), t2);
 
 // ---- 2. 暂停 → 时间停走 ----
 await page.getByRole('button', { name: /暂停/ }).click();
+await page.getByRole('button', { name: /预演/ }).waitFor({ timeout: 2000 });
+await page.waitForTimeout(100);
 const t3 = await readout();
 await page.waitForTimeout(800);
 const t4 = await readout();

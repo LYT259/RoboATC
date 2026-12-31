@@ -9,6 +9,7 @@
  *  4. 独立执行全车身 OBB + 拐角转向扫角校验，任何越入安全区或超速路径一律拒绝（fail-closed）。
  */
 import {
+  LADDER_SCALE,
   createStageZoneRules,
   type LadderLevel,
   type RobotId,
@@ -563,7 +564,7 @@ function findSafeEntryConnector(
   return null;
 }
 
-/** 计算给定点列对应的巡边时间戳与航向（遵循巡边低速上限与互动区更严限速） */
+/** 计算给定点列对应的巡边时间戳与航向（遵循巡边低速上限、互动区更严限速与安全阶梯缩放） */
 function buildTimedPerimeterPath(
   robot: RobotId,
   points: readonly Point2D[],
@@ -571,6 +572,7 @@ function buildTimedPerimeterPath(
   stage: StageConfig,
   footprint: RobotFootprint,
   maxSpeedMps: number,
+  ladderScale: number,
   isTransitSegment: (segIdx: number) => boolean,
 ): RobotShowPath {
   const waypoints: Waypoint[] = [];
@@ -585,7 +587,7 @@ function buildTimedPerimeterPath(
       const mid: Point2D = { xM: (prev.xM + curr.xM) / 2, yM: (prev.yM + curr.yM) / 2 };
       const mode: StageOperationMode = isTransitSegment(i) ? 'entry_exit' : 'perimeter_check';
 
-      // 取起点、中点、终点三处分区限速与巡边限速的最小值（防互动区比巡边更慢时超速）
+      // 取起点、中点、终点三处分区限速与巡边限速的最小值，再按安全阶梯倍率缩放（防互动区或 P1/P2 阶梯超速）
       let segSpeed = maxSpeedMps;
       for (const samplePt of [prev, mid, curr]) {
         const ev = evaluateRobotPoseInZones(
@@ -597,6 +599,7 @@ function buildTimedPerimeterPath(
           segSpeed = Math.min(segSpeed, ev.zoneMaxSpeedMps);
         }
       }
+      segSpeed *= ladderScale;
       if (d > EPS) {
         const nextT = tUs + (d / segSpeed) * 1e6;
         tUs = Math.max(tUs + 1, nextT);
@@ -771,6 +774,12 @@ export function generatePerimeterPaths(
   if (!(maxSpeedMps > 0 && Number.isFinite(maxSpeedMps))) {
     throw new Error(`巡边低速上限非法：${maxSpeedMps}`);
   }
+  const ladderScale =
+    options?.ladderLevel !== undefined ? LADDER_SCALE[options.ladderLevel] : 1;
+  if (!(typeof ladderScale === 'number' && ladderScale > 0 && Number.isFinite(ladderScale))) {
+    throw new Error(`巡边安全阶梯档位非法：${String(options?.ladderLevel)}`);
+  }
+  const effectiveMaxSpeedMps = Number((maxSpeedMps * ladderScale).toFixed(6));
 
   const { outerLoops, holeLoops } = unionDisjointPolygonsBoundary(traversableZones);
   if (outerLoops.length === 0) {
@@ -826,6 +835,7 @@ export function generatePerimeterPaths(
         stage,
         footprint,
         maxSpeedMps,
+        ladderScale,
         (segIdx) => segIdx <= entrySegEnd || segIdx >= exitSegStart,
       );
     }
@@ -851,6 +861,7 @@ export function generatePerimeterPaths(
       stage,
       footprint,
       maxSpeedMps,
+      ladderScale,
       () => false,
     );
   });
@@ -883,7 +894,7 @@ export function generatePerimeterPaths(
     stageZones,
     innerBoundary: ensureOrientation(innerBoundary, 'ccw'),
     centerlineLoop,
-    maxSpeedMps,
+    maxSpeedMps: effectiveMaxSpeedMps,
     insetM,
     verification,
   };
