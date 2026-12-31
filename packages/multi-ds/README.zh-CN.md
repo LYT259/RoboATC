@@ -53,7 +53,7 @@ roboRIO 后端（`RoboRioDsBackend`）不变量：实例在构造期由端点清
 }] }
 ```
 
-`npm run ds -- --config ds-endpoints.json`。端口省略即取 FRC 默认（控制 1110/状态 1150，见 ds-protocol-2026.md）。`localAddress` 用本机在机器人网的地址（DHCP 所得或 `scripts/setup-aliases.sh` 的 10.TE.AM.5 别名）。
+`npm run ds -- --config ds-endpoints.json`。端口省略即取 FRC 默认（控制 1110/状态 1150，见 ds-protocol-2026.md）。`localAddress` 用本机在机器人网的地址（DHCP 所得、`scripts/setup-aliases.sh` 的 `10.TE.AM.5` 别名，或单机台架自动适配的 `0.0.0.0`——多机共用 1110/1150 端口时必须使用不同 `localAddress`，构造期硬校验冲突）。本机 `5899` 主控通道另提供带显式确认的兜底命令 `{ "type": "rebootRio", "team": <队号>, "confirmed": true }`（发送有界 1.5s `Request 0x08` 脉冲且链路断开即清零，严禁局域网/只读调用，绝不自动使能或放开自动续行），供 `restartCode` 无法解除急停闩锁的镜像使用。
 
 ## 安全检查单（改动本包必须逐条过，并写入提交说明）
 

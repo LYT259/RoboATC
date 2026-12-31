@@ -340,6 +340,12 @@ export type HubInboundMessage =
       confirmed: true;
     }
   | {
+      /** 本机 5899 主控显式重启指定 roboRIO（Request 0x08 兜底；仅本机主控且必须 confirmed: true，绝不自动使能） */
+      type: 'rebootRio';
+      team: RobotId;
+      confirmed: true;
+    }
+  | {
       /** 可选的单机停止接口：必须指定明确队号，与全场急停严格隔离 */
       type: 'stopRobot';
       team: RobotId;

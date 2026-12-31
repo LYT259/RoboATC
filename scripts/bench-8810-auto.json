@@ -1,0 +1,13 @@
+{
+  "description": "Team 8810 Stage 1 single-robot bench test with wildcard local bind (0.0.0.0 -> 10.88.10.2, works directly with DHCP without sudo IP alias)",
+  "robots": [
+    {
+      "team": 8810,
+      "localAddress": "0.0.0.0",
+      "robotAddress": "10.88.10.2",
+      "controlPort": 1110,
+      "robotPort": 1110,
+      "statusPort": 1150
+    }
+  ]
+}

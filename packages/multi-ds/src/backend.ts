@@ -26,6 +26,8 @@ export interface DsSnapshot {
   lastStatusAgeMs?: number | null;
   /** 机器人端最近状态包是否仍回报 estop=true（含 clearEstop 等待回声确认期） */
   robotEstopEcho?: boolean;
+  /** 是否正在发送有界 rebootRio（Request 0x08）脉冲 */
+  rebootRioPending?: boolean;
 }
 
 /** 状态变化事件（后端在链路/使能/急停变化时推送,主循环据此刷新状态表） */
@@ -57,6 +59,8 @@ export interface DsBackend {
   estop(team: number): void;
   /** 解除急停（RoboRIO 路径 = 发带 restartCode 的包;Systemcore 按其协议） */
   clearEstop(team: number): void;
+  /** 可选兜底：显式重启指定 roboRIO（Request 0x08，仅本机主控确认后触发，绝不自动使能） */
+  rebootRio?(team: number): void;
 
   /** 状态查询（链路/使能/急停/电量;队号不归本后端管时返回 null） */
   snapshot(team: number): DsSnapshot | null;

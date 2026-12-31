@@ -26,6 +26,7 @@ import {
   CONTROL_ENABLED,
   CONTROL_ESTOP,
   CONTROL_MODE_MASK,
+  REQUEST_REBOOT_RIO,
   REQUEST_RESTART_CODE,
   STATUS_ENABLED,
   STATUS_ESTOP,
@@ -83,7 +84,7 @@ class MockRobotDsEndpoint {
   private estopLatched = false;
   private batteryVoltsVal: number;
   private readonly watchdogMs: number;
-  readonly receivedPackets: Array<{ seq: number; enabled: boolean; estop: boolean; restartCode: boolean }> = [];
+  readonly receivedPackets: Array<{ seq: number; enabled: boolean; estop: boolean; restartCode: boolean; rebootRio: boolean }> = [];
 
   constructor(options?: { batteryVolts?: number; watchdogMs?: number }) {
     this.batteryVoltsVal = options?.batteryVolts ?? 12.4;
@@ -128,12 +129,16 @@ class MockRobotDsEndpoint {
       const estop = (control & CONTROL_ESTOP) !== 0;
       const enabledBit = (control & CONTROL_ENABLED) !== 0;
       const restartCode = (request & REQUEST_RESTART_CODE) !== 0;
+      const rebootRio = (request & REQUEST_REBOOT_RIO) !== 0;
       const mode = (control & CONTROL_MODE_MASK) as 0 | 1 | 2;
-      this.receivedPackets.push({ seq, enabled: enabledBit, estop, restartCode });
+      this.receivedPackets.push({ seq, enabled: enabledBit, estop, restartCode, rebootRio });
       if (this.receivedPackets.length > 500) this.receivedPackets.shift();
 
       if (estop) {
         this.estopLatched = true;
+        this.cmdEnabled = false;
+      } else if (rebootRio) {
+        this.estopLatched = false;
         this.cmdEnabled = false;
       } else {
         if (restartCode) this.estopLatched = false;
@@ -1597,6 +1602,156 @@ describe('multi-ds 安全与局域网多机位中枢最坏工况测试', () => {
       }
       await Promise.all([r1.stop(), r2.stop()]);
       rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('10) 传输层与后端：0.0.0.0 单机绑定兼容、多机绑定冲突硬拒绝、rebootRio 受控兜底安全门控', async () => {
+    // 10.1 报文层 fail-closed：rebootRio 置位时强制压低 enabled 与 restartCode；estop 置位时压低 rebootRio
+    const rebootPkt = encodeControlPacket({
+      seq: 10,
+      enabled: true,
+      mode: 2,
+      estop: false,
+      rebootRio: true,
+      restartCode: true,
+    });
+    assert.equal(rebootPkt.readUInt8(3) & CONTROL_ENABLED, 0, 'rebootRio 包严禁携带 ENABLED 位');
+    assert.equal(rebootPkt.readUInt8(4), REQUEST_REBOOT_RIO, 'rebootRio 包只能置位 REQUEST_REBOOT_RIO');
+
+    const estopWinsPkt = encodeControlPacket({
+      seq: 11,
+      enabled: true,
+      mode: 2,
+      estop: true,
+      rebootRio: true,
+      restartCode: true,
+    });
+    assert.equal(estopWinsPkt.readUInt8(3) & CONTROL_ESTOP, CONTROL_ESTOP, 'estop 必须置位');
+    assert.equal(estopWinsPkt.readUInt8(3) & CONTROL_ENABLED, 0, 'estop 必须压低 ENABLED');
+    assert.equal(estopWinsPkt.readUInt8(4), 0, 'estop 必须压低 restartCode 与 rebootRio');
+
+    // 10.2 多机 0.0.0.0 绑定端口碰撞必须在构造期硬拒绝
+    assert.throws(
+      () =>
+        new RoboRioDsBackend([
+          { team: 8810, localAddress: '0.0.0.0', robotAddress: '127.0.0.1', controlPort: 1110, robotPort: 1110, statusPort: 1150 },
+          { team: 8811, localAddress: '10.88.11.5', robotAddress: '127.0.0.1', controlPort: 1110, robotPort: 1110, statusPort: 1150 },
+        ]),
+      /本地绑定端口冲突/,
+      '0.0.0.0 与另一台机器人共享同一端口必须拒绝',
+    );
+
+    // 10.3 单机 0.0.0.0 通配绑定 + rebootRio 完整安全门控（只允许本机 5899 主控 confirmed:true，绝不自动使能/续行）
+    const robot = new MockRobotDsEndpoint({ watchdogMs: 300 });
+    await robot.start();
+    const backend = new RoboRioDsBackend([
+      {
+        team: 8810,
+        localAddress: '0.0.0.0',
+        robotAddress: '127.0.0.1',
+        controlPort: 0,
+        robotPort: robot.port,
+        statusPort: null,
+        heartbeatMs: 20,
+        linkTimeoutMs: 220,
+      },
+    ]);
+    await backend.start();
+
+    const token = 'bench-8810-reboot-token';
+    const hub = new MultiDsHub(backend, {
+      controlPort: 0,
+      graceMs: 1000,
+      lan: { host: '127.0.0.1', port: 0, token, allowedCidrs: ['127.0.0.0/8'] },
+    });
+    await hub.start();
+
+    let master: TestWsClient | null = null;
+    let director: TestWsClient | null = null;
+    try {
+      await waitUntil(() => backend.snapshot(8810)?.linked === true, 1500);
+
+      master = new TestWsClient(`ws://127.0.0.1:${hub.boundControlPort}`);
+      await master.waitOpen();
+      master.send({ type: 'uiPing' });
+      await master.waitMessage((m): m is Extract<HubOutboundMessage, { type: 'welcome' }> => m.type === 'welcome');
+
+      director = new TestWsClient(
+        `ws://127.0.0.1:${hub.boundLanPort}?role=director&terminalId=dir-reboot&token=${token}`,
+        undefined,
+        true,
+      );
+      await director.waitOpen();
+      await director.waitMessage((m): m is Extract<LanServerMessage, { type: 'lan.welcome' }> => m.type === 'lan.welcome');
+
+      // 导演只读终端尝试发 rebootRio 必须被拒绝
+      director.send({ type: 'rebootRio', team: 8810, confirmed: true });
+      const dirErr = await director.waitMessage((m): m is Extract<LanServerMessage, { type: 'lan.error' }> => m.type === 'lan.error');
+      assert.ok(dirErr.code === 'INVALID_PAYLOAD' || dirErr.code === 'FORBIDDEN');
+
+      // 主控未带 confirmed: true 必须拒绝
+      master.send({ type: 'rebootRio', team: 8810 });
+      const noConfirm = await master.waitMessage(
+        (m): m is Extract<HubOutboundMessage, { type: 'commandResult' }> =>
+          m.type === 'commandResult' && m.command === 'rebootRio',
+      );
+      assert.equal(noConfirm.ok, false);
+      assert.equal(noConfirm.code, 'CONFIRM_REQUIRED');
+
+      // 主控未知队号必须拒绝
+      master.send({ type: 'rebootRio', team: 9999, confirmed: true });
+      const unknownTeam = await master.waitMessage(
+        (m): m is Extract<HubOutboundMessage, { type: 'commandResult' }> =>
+          m.type === 'commandResult' && m.command === 'rebootRio' && m.code === 'UNKNOWN_TEAM',
+      );
+      assert.equal(unknownTeam.ok, false);
+
+      // 先触发全场急停并核实锁存
+      master.send({ type: 'estopAll', reason: 'test-reboot-fallback' });
+      await waitUntil(() => robot.estopped, 1000);
+
+      // 主控显式确认触发 rebootRio：必须发出 Request 0x08、enabled=0，期间拒绝使能、绝不放开自动续行
+      robot.receivedPackets.length = 0;
+      master.send({ type: 'rebootRio', team: 8810, confirmed: true });
+      const okRes = await master.waitMessage(
+        (m): m is Extract<HubOutboundMessage, { type: 'commandResult' }> =>
+          m.type === 'commandResult' && m.command === 'rebootRio' && m.ok === true,
+      );
+      assert.equal(okRes.team, 8810);
+      await waitUntil(() => robot.receivedPackets.some((p) => p.rebootRio && !p.enabled && !p.estop), 1000);
+      assert.equal(backend.snapshot(8810)?.state, 'disabled');
+      assert.equal(backend.snapshot(8810)?.rebootRioPending, true);
+
+      // rebootRio 脉冲期间尝试使能必须被 fail-closed 拒绝
+      backend.setEnabled(8810, true);
+      assert.equal(backend.snapshot(8810)?.state, 'disabled');
+
+      // 急停后即便执行了 rebootRio，未人工重新使能前 resumeAfterYield 仍硬阻断
+      master.send({ type: 'resumeAfterYield', team: 8810 });
+      const yieldBlocked = await master.waitMessage(
+        (m): m is Extract<HubOutboundMessage, { type: 'commandResult' }> =>
+          m.type === 'commandResult' && m.command === 'resumeAfterYield',
+      );
+      assert.equal(yieldBlocked.ok, false);
+      assert.equal(yieldBlocked.code, 'ESTOP_BLOCKS_AUTO_RESUME');
+
+      // 急停可随时抢占未结束的 rebootRio 脉冲
+      master.send({ type: 'estop', team: 8810 });
+      await waitUntil(() => backend.snapshot(8810)?.state === 'estopped', 1000);
+      assert.equal(backend.snapshot(8810)?.rebootRioPending, false);
+
+      // 模拟 reboot 期间链路断开 → pendingRebootRio 立即清零（防重连后重启循环）
+      master.send({ type: 'rebootRio', team: 8810, confirmed: true });
+      await waitUntil(() => backend.snapshot(8810)?.rebootRioPending === true, 1000);
+      await robot.stop();
+      await waitUntil(() => backend.snapshot(8810)?.linked === false, 1000);
+      assert.equal(backend.snapshot(8810)?.rebootRioPending, false);
+    } finally {
+      master?.terminate();
+      director?.terminate();
+      await hub.stop();
+      await backend.stop();
+      await robot.stop();
     }
   });
 });
