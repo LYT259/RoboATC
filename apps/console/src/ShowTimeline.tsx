@@ -9,7 +9,13 @@
  * 取代单机视角的 TimelineBar（其交互语义已并入本组件选中行）。
  */
 import { useRef, useState } from 'react';
-import { cueShowTimeS, type AudioTrack } from '@roboatc/field-model';
+import {
+  cueShowTimeS,
+  videoCueShowEndS,
+  videoCueShowTimeS,
+  type AudioTrack,
+  type VideoTrackConfig,
+} from '@roboatc/field-model';
 import { useI18n } from './i18n';
 import type { PathEditor } from './usePathEditor';
 
@@ -20,6 +26,7 @@ const ROW_H = 2.6;
 const ROW_GAP = 1.2;
 const BAR_Y = ROW_H / 2; // 行内基线
 const AUDIO_ROW_H = 4.2;
+const VIDEO_ROW_H = 3.2;
 const TIME_AXIS_H = 3;
 
 export function ShowTimeline({
@@ -28,6 +35,7 @@ export function ShowTimeline({
   onSeek,
   audioTrack,
   waveformPeaks,
+  videoTrack,
 }: {
   editor: PathEditor;
   playheadTShowUs?: number;
@@ -36,6 +44,8 @@ export function ShowTimeline({
   /** 可选音频轨（§10.11：在公共时间轴底部叠绘波形与卡点大头针） */
   audioTrack?: AudioTrack;
   waveformPeaks?: number[];
+  /** 可选视频轨（§10.11：在公共时间轴底部叠绘视频有效区间与黑屏/字幕/章节卡点） */
+  videoTrack?: VideoTrackConfig;
 }): JSX.Element | null {
   const { S } = useI18n();
   const paths = editor.show.paths;
@@ -46,11 +56,14 @@ export function ShowTimeline({
   const hasAudioRow =
     Boolean(audioTrack && (audioTrack.ref || audioTrack.cues.length > 0)) ||
     Boolean(waveformPeaks && waveformPeaks.length > 0);
+  const hasVideoRow = Boolean(videoTrack && (videoTrack.ref || videoTrack.cues.length > 0));
   // 公共时间刻度:全场最长路径（多机对齐的基准）
   const durationUs = Math.max(...paths.map((p) => p.waypoints[p.waypoints.length - 1]?.tShowUs ?? 1), 1);
   const W = 100;
   const audioTop = paths.length * (ROW_H + ROW_GAP);
-  const totalH = audioTop + (hasAudioRow ? AUDIO_ROW_H + ROW_GAP : 0) + TIME_AXIS_H;
+  const videoTop = audioTop + (hasAudioRow ? AUDIO_ROW_H + ROW_GAP : 0);
+  const totalH =
+    videoTop + (hasVideoRow ? VIDEO_ROW_H + ROW_GAP : 0) + TIME_AXIS_H;
   const xOf = (tUs: number): number => (tUs / durationUs) * W;
 
   /**
@@ -212,6 +225,72 @@ export function ShowTimeline({
                   <line x1={cx} x2={cx} y1={0} y2={audioTop + AUDIO_ROW_H} />
                   <circle cx={cx} cy={audioTop + 0.9} r={0.55}>
                     <title>{`${c.label} @ ${(showUs / 1e6).toFixed(2)}s`}</title>
+                  </circle>
+                </g>
+              );
+            })}
+          </g>
+        )}
+        {/* 可选视频轨区间与视频卡点/黑屏/字幕/章节区段（§10.11） */}
+        {hasVideoRow && videoTrack && (
+          <g
+            className="show-timeline-video-row"
+            onPointerDown={(e) => {
+              if (onSeek) onSeek(Math.round(toFrac(e.clientX) * durationUs));
+            }}
+          >
+            <rect
+              x={0}
+              y={videoTop}
+              width={W}
+              height={VIDEO_ROW_H}
+              className="timeline-video-bg"
+            />
+            <text x={1.2} y={videoTop + VIDEO_ROW_H / 2 + 0.5} className="timeline-label timeline-video-label">
+              ▣
+            </text>
+            {videoTrack.ref && (() => {
+              const videoDurUs = (videoTrack.durationS ?? durationUs / 1e6) * 1e6;
+              const startUs = Math.max(0, videoTrack.offsetS * 1e6);
+              const endUs = Math.min(durationUs, videoTrack.offsetS * 1e6 + videoDurUs);
+              if (endUs <= startUs) return null;
+              return (
+                <rect
+                  x={xOf(startUs)}
+                  y={videoTop + 0.7}
+                  width={Math.max(0.5, xOf(endUs) - xOf(startUs))}
+                  height={VIDEO_ROW_H - 1.4}
+                  rx={0.4}
+                  className="timeline-video-span"
+                >
+                  <title>{`${videoTrack.ref} (${(startUs / 1e6).toFixed(2)}s–${(endUs / 1e6).toFixed(2)}s)`}</title>
+                </rect>
+              );
+            })()}
+            {videoTrack.cues.map((c, idx) => {
+              const showS = videoCueShowTimeS(c, videoTrack.offsetS);
+              const showUs = showS * 1e6;
+              if (showUs < 0 || showUs > durationUs) return null;
+              const cx = xOf(showUs);
+              const endS = videoCueShowEndS(c, videoTrack.offsetS);
+              const spanEndUs = endS !== undefined ? Math.min(durationUs, endS * 1e6) : null;
+              return (
+                <g key={c.id ?? idx} className={`timeline-video-cue kind-${c.kind}`}>
+                  {spanEndUs !== null && spanEndUs > showUs && (
+                    <rect
+                      x={cx}
+                      y={videoTop + 0.35}
+                      width={Math.max(0.4, xOf(spanEndUs) - cx)}
+                      height={VIDEO_ROW_H - 0.7}
+                      rx={0.3}
+                      className={`timeline-video-cue-span kind-${c.kind}`}
+                    >
+                      <title>{`${c.label} (${showS.toFixed(2)}s–${(spanEndUs / 1e6).toFixed(2)}s)`}</title>
+                    </rect>
+                  )}
+                  <line x1={cx} x2={cx} y1={videoTop} y2={videoTop + VIDEO_ROW_H} />
+                  <circle cx={cx} cy={videoTop + 0.8} r={0.5}>
+                    <title>{`${c.label} @ ${showS.toFixed(2)}s`}</title>
                   </circle>
                 </g>
               );

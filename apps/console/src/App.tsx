@@ -4,7 +4,7 @@ import { toChoreoTraj, toPathPlannerPath, toGhostAuto } from './pathExport';
 import { AiPanel } from './AiPanel';
 import { aiUiEnabled } from './aiFeature';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { DEFAULT_FOOTPRINT, upgradeToFourElements, validateFourElements, normalizeAudioTrack, emptyVideoTrack, defaultPerimeterPaths } from '@roboatc/field-model';
+import { DEFAULT_FOOTPRINT, upgradeToFourElements, validateFourElements, normalizeAudioTrack, normalizeVideoTrackConfig, defaultPerimeterPaths } from '@roboatc/field-model';
 import { simTopology, type MultiDsRobotStatus, type RobotDispatchReport, type RobotId } from '@roboatc/show-protocol';
 import { useRobots, type RobotState } from './useRobots';
 import { useMultiDs } from './useMultiDs';
@@ -46,6 +46,8 @@ import { useRadarDispatch } from './useRadarDispatch';
 import { readLanBootstrapParams } from './useLanMonitor';
 import { useAudioSync } from './useAudioSync';
 import { AudioTrackPanel } from './AudioTrackPanel';
+import { useVideoSync } from './useVideoSync';
+import { VideoTrackPanel, videoPanelStringsFromI18n } from './VideoTrackPanel';
 // exportSave 按需动态导入(浏览器模式永不加载 Tauri 插件)
 
 const RAD2DEG = 180 / Math.PI;
@@ -274,7 +276,6 @@ export function App() {
   const [fourIssues, setFourIssues] = useState<string[]>([]);
   /** §菜单连接:File→连接机器 面板 */
   const [connectOpen, setConnectOpen] = useState(false);
-  const [videoRef, setVideoRef] = useState('');
   const [diagNote, setDiagNote] = useState('');
   const [diagMsg, setDiagMsg] = useState<string | null>(null);
   /** §10.13 启动/切通道静默检查 → 自动下载 → 完成即安装（退出也生效）;UI 提示可立即重启。
@@ -529,15 +530,6 @@ export function App() {
     },
   });
 
-  /** §10.24 四要素校验:机队/场地/编排/音频轨变化即重算 */
-  useEffect(() => {
-    const file = upgradeToFourElements(activeShow, activeRobots, fieldMap.map.sizeM, {
-      audio: audioSync.track,
-      video: { ...emptyVideoTrack(), ref: videoRef || null },
-    });
-    setFourIssues(validateFourElements(file, activeRobots));
-  }, [activeShow, activeRobots, fieldMap.map, audioSync.track, videoRef]);
-
   const handleExternalGlobalEstop = useCallback(() => {
     if (showPhaseRef.current !== 'idle') showStopRef.current();
     multiDsSendRef.current({ type: 'estopAll' });
@@ -589,6 +581,31 @@ export function App() {
   radarEstopRef.current = radarDispatch.triggerGlobalEstop;
   const globalEstopLatched = anyEstop || radarDispatch.snapshot.estop.latched;
 
+  const videoSync = useVideoSync({
+    active: audioClockActive,
+    playing: audioClockPlaying && !globalEstopLatched,
+    tShowUs: Math.round(audioClockShowS * 1e6),
+    speedScale: show.speed,
+    estopActive: globalEstopLatched,
+    onCueTriggered: (ev) => {
+      if (recorder.recording) {
+        const tag = `[VCUE:${ev.cue.kind}]`;
+        const extra = ev.cue.text ? ` (${ev.cue.text})` : '';
+        recorder.pushNote(Math.round(ev.showTimeS * 1e6), `${tag} ${ev.cue.label}${extra}`);
+      }
+    },
+  });
+  const videoPanelStrings = useMemo(() => videoPanelStringsFromI18n(S), [S]);
+
+  /** §10.24 四要素校验:机队/场地/编排/音视频轨变化即重算 */
+  useEffect(() => {
+    const file = upgradeToFourElements(activeShow, activeRobots, fieldMap.map.sizeM, {
+      audio: audioSync.track,
+      video: videoSync.track,
+    });
+    setFourIssues(validateFourElements(file, activeRobots));
+  }, [activeShow, activeRobots, fieldMap.map, audioSync.track, videoSync.track]);
+
   const perimeter = usePerimeterVerification({
     showId: activeShow.id || 'stage-show',
     fieldMap: fieldMap.map,
@@ -619,13 +636,14 @@ export function App() {
       perimeter.simulatedPoses,
     );
   }, [perimeter.summary, perimeter.snapshot.state, perimeter.simulatedPoses]);
-  // Fixes #16：任何外部/远程终端（5900 导演/后台或底层 multi-DS）触发全场急停时，主控必须同步停止演出时钟与录制
+  // Fixes #16：任何外部/远程终端（5900 导演/后台或底层 multi-DS）触发全场急停时，主控必须同步停止演出时钟、本地预演与录制（解除急停绝不自动续播）
   useEffect(() => {
     if (!globalEstopLatched) return;
     if (show.phase !== 'idle') {
       show.stop();
       recorder.end();
     }
+    setPreview((p) => (p.playing ? { ...p, playing: false } : p));
     setShowMode(false);
   }, [globalEstopLatched, recorder, show]);
   const removeRobot = (team: number): void => {
@@ -796,7 +814,7 @@ export function App() {
           show: JSON.parse(editor.exportJson()),
           field: fieldMap.map,
           audio: audioSync.track,
-          video: { ...emptyVideoTrack(), ref: videoRef || null },
+          video: videoSync.track,
           perimeter: defaultPerimeterPaths(activeRobots, fieldMap.map.sizeM),
         };
         const a = document.createElement('a');
@@ -1154,10 +1172,10 @@ export function App() {
                     } else {
                       setEditorMsg(err ?? S.edBundleLoaded);
                     }
-                    // §10.24 / §10.11:读四要素槽位（含完整音频轨 offsetS + cues），缺项警告即时可见
-                    const b = v as { audio?: unknown; video?: { ref?: string } };
+                    // §10.24 / §10.11:读四要素槽位（含完整音视频轨 offsetS + cues），缺项警告即时可见
+                    const b = v as { audio?: unknown; video?: unknown };
                     audioSync.replaceTrack(normalizeAudioTrack(b.audio));
-                    setVideoRef(typeof b.video?.ref === 'string' ? b.video.ref : '');
+                    videoSync.replaceTrack(normalizeVideoTrackConfig(b.video));
                     e.target.value = '';
                     return;
                   }
@@ -1172,8 +1190,8 @@ export function App() {
         <ProjectOverview
           fieldName={fieldDisplayName(S, fieldMap.map)} size={`${w.toFixed(1)} × ${d.toFixed(1)} m`}
           robotCount={activeRobots.length} liveCount={liveCount} pathCount={activeShow.paths.length}
-          duration={activeShow.durationShowUs / 1e6} audio={audioSync.track.ref ?? ''} video={videoRef}
-          locked={show.phase !== 'idle'} onAudio={audioSync.setRefText} onVideo={setVideoRef}
+          duration={activeShow.durationShowUs / 1e6} audio={audioSync.track.ref ?? ''} video={videoSync.track.ref ?? ''}
+          locked={show.phase !== 'idle'} onAudio={audioSync.setRefText} onVideo={videoSync.setRefText}
           onMap={() => setMapDlgOpen(true)} onOpen={() => handleMenuFile('file-open')}
           onSave={() => handleMenuFile('file-save-bundle')} onNavigate={navigate} />
         <AudioTrackPanel
@@ -1181,6 +1199,12 @@ export function App() {
           tShowSeconds={audioClockShowS}
           showDurationS={activeShow.durationShowUs / 1e6}
           locked={show.phase !== 'idle'}
+        />
+        <VideoTrackPanel
+          video={videoSync}
+          tShowSeconds={audioClockShowS}
+          locked={show.phase !== 'idle'}
+          strings={videoPanelStrings}
         />
       </>}
       {editorMsg && !editMode && <p className="editor-msg" role="status">{editorMsg}</p>}
@@ -1393,6 +1417,15 @@ export function App() {
           showDurationS={activeShow.durationShowUs / 1e6}
           locked={show.phase !== 'idle'}
           compact
+        />
+      )}
+      {!replayActive && !editMode && view === 'perform' && !showPure && (videoSync.track.ref || videoSync.track.cues.length > 0 || videoSync.stage.open || videoSync.stage.connected) && (
+        <VideoTrackPanel
+          video={videoSync}
+          tShowSeconds={show.tShowSeconds}
+          locked={show.phase !== 'idle'}
+          compact
+          strings={videoPanelStrings}
         />
       )}
       {!replayActive && !editMode && view === 'perform' && performView === 'radar' && (
@@ -1639,12 +1672,19 @@ export function App() {
             locked={show.phase !== 'idle'}
             onSeekShowTime={(tS) => setPreview((p) => ({ ...p, tS }))}
           />
+          <VideoTrackPanel
+            video={videoSync}
+            tShowSeconds={preview.tS}
+            locked={show.phase !== 'idle'}
+            strings={videoPanelStrings}
+          />
           <ShowTimeline
             editor={editor}
             playheadTShowUs={editMode ? preview.tS * 1e6 : undefined}
             onSeek={(tUs) => setPreview((p) => ({ ...p, tS: tUs / 1e6 }))}
             audioTrack={audioSync.track}
             waveformPeaks={audioSync.waveformPeaks}
+            videoTrack={videoSync.track}
           />
             <div className="editor-bar local-preview"><span className="local-preview-label">{S.wsLocalPreview}</span>            {/* 仿真预演（计划书 Phase 3）:本地动画排练——不经 NT/DS/录制 */}
             {preview.playing ? (

@@ -16,8 +16,9 @@ import {
   type StageBlackoutReason,
   type StageVideoFitMode,
   type VideoCueKind,
-} from '@roboatc/field-model/src/videoTrack.ts';
+} from '@roboatc/field-model';
 import type { VideoSyncApi } from './useVideoSync';
+import type { Strings } from './ui-strings';
 
 export interface VideoTrackPanelStrings {
   title: string;
@@ -193,6 +194,73 @@ export const VIDEO_PANEL_STRINGS_EN: VideoTrackPanelStrings = {
   },
   loadErr: (code) => `Video error: ${code}`,
 };
+
+export function videoPanelStringsFromI18n(S: Strings): VideoTrackPanelStrings {
+  return {
+    title: S.vdTitle,
+    empty: S.vdEmpty,
+    loading: S.vdLoading,
+    refOnly: S.vdRefOnly,
+    importBtn: S.vdImport,
+    clearBtn: S.vdClear,
+    offsetLabel: S.vdOffset,
+    mutedLabel: S.vdMuted,
+    unmutedLabel: S.vdUnmuted,
+    volumeLabel: S.vdVolume,
+    blackoutOnEstopLabel: S.vdBlackoutOnEstop,
+    manualBlackoutOn: S.vdManualBlackoutOn,
+    manualBlackoutOff: S.vdManualBlackoutOff,
+    fitModeLabel: S.vdFitMode,
+    fitContain: S.vdFitContain,
+    fitCover: S.vdFitCover,
+    openStageBtn: S.vdOpenStage,
+    focusStageBtn: S.vdFocusStage,
+    closeStageBtn: S.vdCloseStage,
+    stageConnected: S.vdStageConnected,
+    stageDisconnected: S.vdStageDisconnected,
+    stageFullscreen: S.vdStageFullscreen,
+    clockReadout: S.vdClockReadout,
+    syncInfo: S.vdSyncInfo,
+    tapCueBtn: S.vdTapCue,
+    addCueBtn: S.vdAddCue,
+    cueAtLabel: S.vdCueAt,
+    cueEndLabel: S.vdCueEnd,
+    cueLabelPh: S.vdCueLabelPh,
+    cueTextPh: S.vdCueTextPh,
+    cueKindLabel: S.vdCueKind,
+    cueListLabel: S.vdCueList,
+    delCueLabel: S.vdDelCue,
+    cueDefaultLabel: S.vdCueDefault,
+    kindMarker: S.vdKindMarker,
+    kindBlackout: S.vdKindBlackout,
+    kindOverlay: S.vdKindOverlay,
+    kindChapter: S.vdKindChapter,
+    triggeredTitle: S.vdTriggeredTitle,
+    cueFired: S.vdCueFired,
+    blackoutReason: (reason) => {
+      switch (reason) {
+        case 'estop':
+          return S.vdBkEstop;
+        case 'disconnected':
+          return S.vdBkDisconnected;
+        case 'manual-blackout':
+          return S.vdBkManual;
+        case 'cue-blackout':
+          return S.vdBkCue;
+        case 'show-stopped':
+          return S.vdBkStopped;
+        case 'out-of-range':
+          return S.vdBkOutOfRange;
+        case 'no-media':
+          return S.vdBkNoMedia;
+        case 'none':
+        default:
+          return '';
+      }
+    },
+    loadErr: S.vdLoadErr,
+  };
+}
 
 export interface VideoTrackPanelProps {
   video: VideoSyncApi;

@@ -45,7 +45,7 @@ import {
   type VideoContainerKind,
   type VideoCue,
   type VideoTrackConfig,
-} from '@roboatc/field-model/src/videoTrack.ts';
+} from '@roboatc/field-model';
 import { persistedSet } from './appStorage';
 
 const VIDEO_TRACK_STORAGE_KEY = 'roboatc.video.track.v1';

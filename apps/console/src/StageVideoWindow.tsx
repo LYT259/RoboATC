@@ -30,7 +30,8 @@ import {
   type StageVideoGoodbyeMessage,
   type StageVideoHelloMessage,
   type StageVideoSyncMessage,
-} from '@roboatc/field-model/src/videoTrack.ts';
+} from '@roboatc/field-model';
+import type { Strings } from './ui-strings';
 
 export interface StageVideoWindowStrings {
   connected: string;
@@ -76,6 +77,23 @@ export const STAGE_VIDEO_STRINGS_EN: StageVideoWindowStrings = {
   noMedia: 'No video',
   shortcutHint: 'Press F or double-click for fullscreen',
 };
+
+export function stageVideoStringsFromI18n(S: Strings): StageVideoWindowStrings {
+  return {
+    connected: S.svConnected,
+    waiting: S.svWaiting,
+    disconnected: S.svDisconnected,
+    estopBlackout: S.svEstopBlackout,
+    enterFullscreen: S.svEnterFullscreen,
+    exitFullscreen: S.svExitFullscreen,
+    fitContain: S.svFitContain,
+    fitCover: S.svFitCover,
+    muted: S.svMuted,
+    unmuted: S.svUnmuted,
+    noMedia: S.svNoMedia,
+    shortcutHint: S.svShortcutHint,
+  };
+}
 
 /** 判断当前窗口 URL 是否为独立舞台 LED 大屏输出模式（`?stageVideo=1`） */
 export function isStageVideoWindowMode(search?: string): boolean {

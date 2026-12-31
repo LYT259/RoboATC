@@ -16,13 +16,16 @@ import {
   clampVideoPlaybackRate,
   collectTriggeredVideoCues,
   computeVideoTargetTimeS,
+  createDemoShow,
   detectVideoContainerFromBytes,
   emptyVideoTrackConfig,
   evaluateStageOutputSafety,
   formatVideoTimecode,
   isSameOriginBlobUrl,
   isSupportedVideoFilename,
+  normalizeVideoTrack,
   normalizeVideoTrackConfig,
+  parseCompatibleShowFile,
   probeVideoFormat,
   projectVideoTargetTimeS,
   removeVideoCue,
@@ -38,7 +41,7 @@ import {
   videoTimeToFrame,
   type StageVideoSyncMessage,
   type VideoCue,
-} from '../src/videoTrack.ts';
+} from '../src/index.ts';
 
 function makeIsoHeader(boxType: string, brand = 'isom'): Uint8Array {
   const bytes = new Uint8Array(24);
@@ -708,4 +711,39 @@ test('向后兼容旧版 showFile VideoTrack { ref, fps } 与损坏持久化字�
   assert.equal(dirty.cues.length, 1);
   assert.equal(dirty.cues[0]!.kind, 'marker');
   assert.equal(dirty.cues[0]!.endS, undefined);
+
+  // parseCompatibleShowFile 往返：旧版仅 { ref, fps } 无损兼容；新版扩展字段完整保留
+  const show = createDemoShow([9001, 9002]);
+  const legacyParsed = parseCompatibleShowFile(
+    JSON.stringify({
+      type: 'roboatc-show-bundle',
+      v: 2,
+      show,
+      video: { ref: 'legacy.mp4', fps: 24 },
+    }),
+  );
+  assert.deepEqual(legacyParsed.elements.video, { ref: 'legacy.mp4', fps: 24 });
+
+  const extParsed = parseCompatibleShowFile(
+    JSON.stringify({
+      type: 'roboatc-show-bundle',
+      v: 2,
+      show,
+      video: {
+        ref: 'led-wall.mp4',
+        fps: 30,
+        offsetS: 1.5,
+        durationS: 58.5,
+        blackoutOnEstop: true,
+        fitMode: 'cover',
+        cues: [{ id: 'c1', atS: 10, endS: 14, label: '幕间黑屏', kind: 'blackout' }],
+      },
+    }),
+  );
+  assert.equal(extParsed.elements.video.ref, 'led-wall.mp4');
+  assert.equal(extParsed.elements.video.offsetS, 1.5);
+  assert.equal(extParsed.elements.video.durationS, 58.5);
+  assert.equal(extParsed.elements.video.fitMode, 'cover');
+  assert.equal(extParsed.elements.video.cues?.length, 1);
+  assert.equal(normalizeVideoTrack(null).ref, null);
 });
