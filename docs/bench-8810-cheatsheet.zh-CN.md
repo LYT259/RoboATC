@@ -12,8 +12,12 @@
 
 开测前逐项确认：
 - 车体四轮架空、机械活动半径清空、观察员可随时断主断路器。
-- **彻底退出 Clash-Neo**（菜单栏 Quit，`pgrep -fl neo-proxy` 必须为空）。
-- **保持 Mac Wi-Fi 开启**（不要关 Wi-Fi；机器人流量走有线网卡或 USB）。
+- **Clash-Neo（VPN）AI 在线共存模式（三档方案，不再强制退出）**：
+  1. **保留 Clash-Neo + 物理口 `/24` 路由（首选，AI 全程在线）**：确认 `scutil --proxy` 已豁免 `10.0.0.0/8` 与 `172.16.0.0/12`、当前终端未设 `HTTP_PROXY`/`HTTPS_PROXY`；插线拿到物理网卡 `/24`（`10.88.10.0/24` 或 `172.22.11.0/24`，按最长前缀匹配天然优先于 `utun` 的 `8/5` 与 `128.0/1`），再跑预检脚本确认目标路由走物理口。
+  2. **仅关闭 TUN、保留系统代理（次选，AI 仍在线）**：若暂未拿到 `/24` 或希望避免未插线备用网段命中 `utun` 假通，在 Clash-Neo 中只关 TUN 模式、保持系统代理开启。
+  3. **完全 Quit Clash-Neo（仅离线深度排障用）**：遇到路由/抓包异常需要彻底排除变量时再从菜单栏退出（`pgrep -fl neo-proxy` 为空）。
+- **全程一律使用数字 IP**（LAN 用 `10.88.10.2`，USB 用 `172.22.11.2`），不用 `roboRIO-8810-FRC.local`（mDNS 易 `ENOTFOUND` 或超时）。
+- **保持 Mac Wi-Fi 开启**（AI 联网通道，不要关 Wi-Fi；机器人流量走有线网卡或 USB）。
 - **严禁与另一款 Driver Station 同时运行**：切换前先彻底退出前一个 DS，并确认 `lsof -nP -iUDP:1150` 为空（macOS 上双进程抢绑 UDP 1150 会导致单播静默 0 收包）。
 
 ## 1. 建通物理链路（LAN 优先，USB 兜底）
@@ -24,22 +28,24 @@
 # 1) 查有线网卡接口名（例如 en7）
 networksetup -listallhardwareports
 
-# 2) 追加 10.88.10.5/24 别名（同时绕开 OM5P 拔插后 DHCP 卡 169.254）
+# 2) 追加 10.88.10.5/24 别名（绕开 OM5P DHCP 卡 169.254，同时以 /24 覆盖 Clash-Neo utun 的 8/5 路由）
 sudo ./scripts/setup-aliases.sh add <iface> 8810
 ./scripts/setup-aliases.sh status <iface> 8810
 
-# 3) 核对路由走物理网卡（不能是 utun* 或 Wi-Fi）且可 ping 通
+# 3) 核对路由走物理网卡（不能是 utun* 或 Wi-Fi；命中 utun 会 TCP 假通）且可 ping 通
 route -n get 10.88.10.2
 ping -c 3 10.88.10.2
+./scripts/bench-8810-preflight.sh lan <iface>
 ```
 
 ### 方案 B：USB Device 直连兜底
 
-- 线插 roboRIO **USB Device（USB-B）** 口（严禁插 4 个 USB-A Host 口），Mac 端经 Type-C 转接头直插机身口（不经过拓展坞 Hub）。
+- 线插 roboRIO **USB Device（USB-B）** 口（严禁插 4 个 USB-A Host 口），Mac 端经 Type-C 转接头直插机身口（不经过拓展坞 Hub）；插通后会生成 `172.22.11.0/24` 物理路由，覆盖 `utun` 的 `128.0/1`。
 
 ```bash
 route -n get 172.22.11.2
 ping -c 3 172.22.11.2
+./scripts/bench-8810-preflight.sh usb
 ```
 
 ### 可选：同步开启单机抓包留证
@@ -79,16 +85,22 @@ npm run ds -- \
 > 仅在获得现场负责人明确授权并确认原车程序可恢复后执行；`robot/roboatc-robot` 底层为纯数学桩 `KinematicDrive`，零真实电机输出。
 
 ```bash
-# 1) 本机单测 + 部署（默认 teamNumber=8810）
+# 1) 本机离线只读核验部署目标地址（仅打印，不连真机；LAN 用 10.88.10.2，USB 用 172.22.11.2）
 cd robot/roboatc-robot
-JAVA_HOME="$HOME/wpilib/2026/jdk" ./gradlew test deploy -PteamNumber=8810
+JAVA_HOME="$HOME/wpilib/2026/jdk" ./gradlew printDeployLocations --offline -PteamNumber=8810 -PdeployHost=10.88.10.2
+
+# 2) 本机单测 + 单目标部署（务必带 -PdeployHost 锁定数字 IP，避免未插线通路命中 utun 假通；不默认加 --offline 以免缺少 linuxathena 离线缓存）
+# LAN 模式：
+JAVA_HOME="$HOME/wpilib/2026/jdk" ./gradlew test deploy -PteamNumber=8810 -PdeployHost=10.88.10.2
+# USB 模式改用：
+# JAVA_HOME="$HOME/wpilib/2026/jdk" ./gradlew test deploy -PteamNumber=8810 -PdeployHost=172.22.11.2
 cd ../..
 
-# 2) NT4 只读探针首验（USB 模式改 172.22.11.2）
+# 3) NT4 只读探针首验（一律用数字 IP；USB 模式改 172.22.11.2）
 node --experimental-strip-types scripts/hw-nt-probe.mts 8810 10.88.10.2
 ```
 
-3. **单 Mac 双窗口闭环验收**：
+4. **单 Mac 双窗口闭环验收**：
    - 重新启动第 2 步的 `multi-ds`（带 `--lan-host 127.0.0.1 --lan-port 5900 --lan-token bench8810 --lan-cidr 127.0.0.1/32`）；
    - **窗口 1（主控）**：打开 `/Applications/RoboATC.app`（或 `npm run dev` 打开主窗口），连本机 `5899` + NT4 `10.88.10.2:5810`（USB 改 `172.22.11.2:5810`）；
    - **窗口 2（只读监看）**：同机新开浏览器窗口连 `ws://127.0.0.1:5900`（令牌 `bench8810`，切「导演组/后台只读」）；

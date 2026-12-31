@@ -2,7 +2,7 @@
 
 本手册用于 2027-01-06 的 Team `8810`（roboRIO 2.0 + OpenMesh OM5P 无线电）首次真机链路与安全闭环测试。
 
-> 单台 Mac 现场快跑请直接对照一页速查卡 `docs/bench-8810-cheatsheet.zh-CN.md`，并先运行只读预检脚本 `./scripts/bench-8810-preflight.sh lan`（USB 兜底改 `usb`）。
+> 单台 Mac 现场快跑请直接对照一页速查卡 `docs/bench-8810-cheatsheet.zh-CN.md`，并先运行只读预检脚本 `./scripts/bench-8810-preflight.sh auto`（静态别名用 `lan`，USB 兜底用 `usb`，未连车可加 `--offline`）。
 
 核心原则只有一条：**全程架空测试，先验安全链路，未经明确许可不刷机、不下地、不驱动真实电机。**
 
@@ -16,11 +16,18 @@
 上电连车前逐项核对，任一项未确认不继续推进：
 
 - [ ] **车体架空与实体急停**：四轮完全离地、支撑稳固，机械机构活动半径清空，专职观察员手边可直接断开主断路器。
-- [ ] **彻底退出 Clash-Neo 等代理软件**：在菜单栏选择 Quit 完整退出，并在终端确认无残留进程：
+- [ ] **Clash-Neo（VPN）AI 在线共存模式（三档方案，无需一刀切退出）**：实测确认 Clash-Neo TUN（`utun*`）注入 `8/5` 与 `128.0/1` 路由；物理口尚无 `/24` 路由时，访问 `10.88.10.2` 或 `172.22.11.2` 会命中 `utun*` 并立刻触发 TCP 假通（FAKE-CONNECTED）。只要目标路由走物理口 `/24`（最长前缀匹配天然优先于 `utun`）且系统代理已豁免私网，即可在保持 AI 在线的同时安全连车：
+  1. **档位 1（默认推荐，AI 全程在线）**：保留 Clash-Neo 运行；确认 `scutil --proxy` 的 `ExceptionsList` 包含 `10.0.0.0/8` 与 `172.16.0.0/12`，且终端未导出 `HTTP_PROXY`/`HTTPS_PROXY`；插线拿到 `10.88.10.0/24`（或 USB `172.22.11.0/24`）后，跑预检脚本确认目标路由走物理有线/USB 接口并提示在线共存安全。
+  2. **档位 2（低干扰在线，AI 仍在线）**：若暂未拿到 `/24` 路由或希望彻底避免未插线备用网段命中 `utun` 假通，在 Clash-Neo 中**仅关闭 TUN 模式、保留系统代理开启**，AI 保持联网而机器人直连流量不再进入 `utun`。
+  3. **档位 3（仅离线深度排障使用）**：排查异常路由或抓包干扰时，再从菜单栏完整 Quit Clash-Neo，并确认无残留进程：
+     ```bash
+     pgrep -fl neo-proxy || echo "OK: no neo-proxy"
+     ```
+  只读核查命令（未连车可加 `--offline`）：
   ```bash
-  pgrep -fl neo-proxy || echo "OK: no neo-proxy"
+  ./scripts/bench-8810-preflight.sh auto --offline
   ```
-  未退出时，TUN 虚拟网卡会抢先应答 TCP，导致 `10.88.10.2` 或 `172.22.11.2` 出现假通或超时。
+- [ ] **全程一律使用数字 IP（禁用 `.local`）**：LAN 固定使用 `10.88.10.2`，USB 固定使用 `172.22.11.2`。不要填写 `roboRIO-8810-FRC.local`（跨网卡或开启代理时 mDNS 易返回 `ENOTFOUND` 或超时）；Gradle 部署时必须加 `-PdeployHost=<数字IP>` 锁定单一目标，防止未插线的备用通路命中 `utun` 假通。
 - [ ] **保持演控机 Wi-Fi 开启**：不要关闭 Mac 的 Wi-Fi（留作文档与外部协助通道），机器人网段只走独立有线网卡或 USB 通道。
 - [ ] **有线网卡就绪（不依赖固定桌面拓展坞）**：使用随身 USB-C 有线网卡（如绿联 USB-C 千兆网卡）接交换机或直连网口，确认系统已识别接口名：
   ```bash
@@ -33,7 +40,7 @@
   lsof -nP -iUDP:1110 -iUDP:1150 || echo "OK: UDP 1110/1150 free"
   ```
   macOS/BSD 上双进程抢绑 UDP 1150 会导致单播应答静默分流（抓包可见回包但当前 DS 收包为 0）。
-- [ ] **路由出口复核**：连线后核实目标路由走真实物理网卡而非 `utun` 虚拟口：
+- [ ] **路由出口复核**：连线后核实目标路由走真实物理有线/USB 网卡而非 `utun*` 或 Wi-Fi（若仍命中 `utun*`，说明物理口尚未建立 `/24` 路由，先补齐网段地址/别名或切至档位 2 仅关 TUN）：
   ```bash
   route -n get 10.88.10.2
   # USB 模式改为：
@@ -48,17 +55,17 @@ OpenMesh OM5P 的重刷工具仅支持旧版 Windows FRC Radio Configuration Uti
 1. **确认当前模式**：核实 OM5P 是作为独立机载 AP（发射队号热点）还是已刷为 Bridge/Client 接入场边路由器/交换机。
 2. **确认网段与地址**：
    - 标准 LAN 网段：roboRIO `10.88.10.2`，演控机 `10.88.10.5`（掩码 `255.0.0.0` 或 `255.255.255.0`）。
-   - 若演控机通过 DHCP 拿到同网段其他地址（或 OM5P 拔插后 DHCP 卡在 `169.254.x.x`），可用脚本直接追加 `10.88.10.5/24` 静态别名（把 `<iface>` 换成实测有线接口名，如 `en7`），同时满足 `bench-8810-lan.json` 绑定要求并绕开 OM5P DHCP 假死：
+   - 若演控机通过 DHCP 拿到同网段其他地址（或 OM5P 拔插后 DHCP 卡在 `169.254.x.x`），可用脚本直接追加 `10.88.10.5/24` 静态别名（把 `<iface>` 换成实测有线接口名，如 `en7`），同时满足 `bench-8810-lan.json` 绑定要求、绕开 OM5P DHCP 假死，并以物理口 `/24` 路由覆盖 Clash-Neo TUN 的 `8/5`：
      ```bash
      sudo ./scripts/setup-aliases.sh add <iface> 8810
      ./scripts/setup-aliases.sh status <iface> 8810
      ```
-   - 若 OM5P 当前模式不便直连或无交换机，直接切到 roboRIO **USB Device** 口（本机 `172.22.11.1` → roboRIO `172.22.11.2`）或网线直连 roboRIO 以太网口继续测试。
-3. **连通性核查**：
+   - 若 OM5P 当前模式不便直连或无交换机，直接切到 roboRIO **USB Device** 口（本机 `172.22.11.1` → roboRIO `172.22.11.2`，同样形成 `/24` 覆盖 `utun` 的 `128.0/1`）或网线直连 roboRIO 以太网口继续测试。
+3. **路由与连通性核查**（先看 `route -n get` 走物理口再看 `ping`，避免把 `utun` TCP 假通误判为连通）：
    ```bash
-   ping -c 3 10.88.10.2
+   route -n get 10.88.10.2 && ping -c 3 10.88.10.2
    # 或 USB 模式：
-   ping -c 3 172.22.11.2
+   route -n get 172.22.11.2 && ping -c 3 172.22.11.2
    ```
 
 ## 4. 三套 `multi-ds --config` 配置模板
@@ -124,19 +131,24 @@ sudo tcpdump -i <iface> -s 0 -w bench-8810-wire.pcap \
 2. 核对 `robot/roboatc-robot/`：
    - 底层驱动保持纯数学桩 `KinematicDrive`，**不接入任何真实电机控制器或气动输出**；
    - 队号默认在 `robot/roboatc-robot/gradle.properties` 中设为 `teamNumber=8810`，构建期由 `build.gradle` 注入 `BuildConfig.TEAM_NUMBER`（不再手工双写常量）；运行时按 `roboatc.teamNumber` 系统属性 → 真机 `RobotController.getTeamNumber()` → 构建注入值顺序解析；如需临时覆盖队号，直接在 Gradle 命令后附加 `-PteamNumber=8810`（或目标队号）。
-3. 本机先跑单测与编译：
+3. 本机先跑离线单测、编译，并用只读任务核验最终部署地址列表（不接触真机）：
    ```bash
    cd robot/roboatc-robot
-   JAVA_HOME="$HOME/wpilib/2026/jdk" ./gradlew test compileJava -PteamNumber=8810
+   JAVA_HOME="$HOME/wpilib/2026/jdk" ./gradlew test compileJava --offline -PteamNumber=8810
+   # 核对目标地址锁定为单一数字 IP（USB 模式改 172.22.11.2）
+   JAVA_HOME="$HOME/wpilib/2026/jdk" ./gradlew printDeployLocations --offline -PteamNumber=8810 -PdeployHost=10.88.10.2
    ```
-4. 获现场负责人明确授权后执行部署：
+4. 获现场负责人明确授权后，带 `-PdeployHost` 锁定单一数字 IP 执行部署（不传 `-PdeployHost` 时 GradleRIO 会并行探测 `10.88.10.2`、`172.22.11.2` 与 `.local`；在 Clash-Neo TUN 开启且仅插 LAN 时，`172.22.11.2:22` 会命中 `utun` 触发假通，锁定 `-PdeployHost` 可彻底规避；部署命令不默认加 `--offline`，除非已提前预热 `linuxathena` 依赖缓存）：
    ```bash
-   JAVA_HOME="$HOME/wpilib/2026/jdk" ./gradlew deploy -PteamNumber=8810
+   # 有线 LAN 部署
+   JAVA_HOME="$HOME/wpilib/2026/jdk" ./gradlew deploy -PteamNumber=8810 -PdeployHost=10.88.10.2
+   # USB 直连部署
+   JAVA_HOME="$HOME/wpilib/2026/jdk" ./gradlew deploy -PteamNumber=8810 -PdeployHost=172.22.11.2
    ```
 
 ### 6.2 NT4 只读探针首验
 
-先运行只读探针确认 NT4 连通与硬件画像（该脚本不发送任何控制或使能指令）：
+先运行只读探针确认 NT4 连通与硬件画像（该脚本不发送任何控制或使能指令；**一律填数字 IP，不用 `.local`**）：
 
 ```bash
 # LAN 模式
