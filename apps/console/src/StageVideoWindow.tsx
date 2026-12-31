@@ -142,7 +142,19 @@ export function StageVideoWindow({ strings }: StageVideoWindowProps): JSX.Elemen
   const lastMasterAtRef = useRef<number>(0);
   const currentSrcRef = useRef<string | null>(null);
   const latestSyncRef = useRef<StageVideoSyncMessage | null>(null);
+  const forcedBlackoutRef = useRef<{
+    active: boolean;
+    estopActive: boolean;
+    reason: StageBlackoutReason;
+  }>({ active: true, estopActive: false, reason: 'disconnected' });
+  const localMuteOverrideRef = useRef<boolean | null>(localMuteOverride);
+  localMuteOverrideRef.current = localMuteOverride;
   const hudTimerRef = useRef<number | null>(null);
+
+  const updateLocalMuteOverride = useCallback((next: boolean | null) => {
+    localMuteOverrideRef.current = next;
+    setLocalMuteOverride(next);
+  }, []);
 
   const effectiveFitMode: StageVideoFitMode = localFitOverride ?? syncMsg?.fitMode ?? 'contain';
   const effectiveMuted: boolean = localMuteOverride ?? syncMsg?.muted ?? true;
@@ -188,103 +200,113 @@ export function StageVideoWindow({ strings }: StageVideoWindowProps): JSX.Elemen
   const driftMsRef = useRef(driftMs);
   driftMsRef.current = driftMs;
 
-  const applySyncToVideo = useCallback((msg: StageVideoSyncMessage, nowMs: number) => {
-    const el = videoRef.current;
-    if (!el) return;
+  const applySyncToVideo = useCallback(
+    (msg: StageVideoSyncMessage, nowMs: number) => {
+      const el = videoRef.current;
+      if (!el) return;
 
-    // 1) 媒体源切换
-    if (msg.mediaUrl !== currentSrcRef.current) {
-      currentSrcRef.current = msg.mediaUrl;
-      setMediaError(null);
-      setMediaReady(false);
-      el.pause();
-      if (msg.mediaUrl) {
-        el.src = msg.mediaUrl;
-        el.load();
-      } else {
-        el.removeAttribute('src');
-        el.load();
+      // 强制黑屏态（急停/断链/主控指令）下严禁恢复播放
+      if (forcedBlackoutRef.current.active) {
+        if (!el.paused) el.pause();
+        return;
       }
-    }
 
-    // 2) 应用内静音与音量（绝不碰系统音量）
-    const targetMuted = localMuteOverride ?? msg.muted;
-    el.muted = targetMuted;
-    el.volume = Math.max(0, Math.min(1, msg.volume));
-    const rate = clampVideoPlaybackRate(msg.speedScale);
-    if (Math.abs(el.playbackRate - rate) > 1e-3) {
-      el.playbackRate = rate;
-    }
-
-    // 3) 安全判定 + 时钟外推与漂移校时
-    const decision = evaluateStageOutputSafety({
-      estopActive: msg.estopActive,
-      blackoutOnEstop: msg.blackoutOnEstop,
-      showActive: msg.showActive,
-      playing: msg.playing,
-      blackoutWhenStopped: msg.blackoutWhenStopped,
-      hasMedia: msg.mediaUrl !== null && !mediaErrorRef.current,
-      inRange: msg.inRange,
-      cueBlackout: msg.cueBlackout,
-      manualBlackout: msg.manualBlackout,
-      disconnected: false,
-    });
-
-    const elapsedMs = Math.max(0, nowMs - msg.sentAtMs);
-    const projected = projectVideoTargetTimeS(
-      msg.targetTimeS,
-      elapsedMs,
-      rate,
-      msg.playing && !decision.shouldPause,
-      msg.durationS ?? undefined,
-    );
-
-    if (!msg.mediaUrl || decision.shouldPause || !projected.inRange) {
-      if (!el.paused) el.pause();
-      if (msg.mediaUrl && el.readyState >= 1 && Math.abs(el.currentTime - projected.timeS) > 0.05) {
-        try {
-          el.currentTime = projected.timeS;
-        } catch {
-          /* 元数据尚未就绪时忽略 */
+      // 1) 媒体源切换
+      if (msg.mediaUrl !== currentSrcRef.current) {
+        currentSrcRef.current = msg.mediaUrl;
+        setMediaError(null);
+        setMediaReady(false);
+        el.pause();
+        if (msg.mediaUrl) {
+          el.src = msg.mediaUrl;
+          el.load();
+        } else {
+          el.removeAttribute('src');
+          el.load();
         }
       }
-      setDisplayTimeS(projected.timeS);
-      setDriftMs(0);
-      return;
-    }
 
-    if (el.readyState < 1) {
-      setDisplayTimeS(projected.timeS);
-      setDriftMs(0);
-      return;
-    }
+      // 2) 应用内静音与音量（绝不碰系统音量）
+      const targetMuted = localMuteOverrideRef.current ?? msg.muted;
+      el.muted = targetMuted;
+      el.volume = Math.max(0, Math.min(1, msg.volume));
+      const rate = clampVideoPlaybackRate(msg.speedScale);
+      if (Math.abs(el.playbackRate - rate) > 1e-3) {
+        el.playbackRate = rate;
+      }
 
-    const actual = Number.isFinite(el.currentTime) ? el.currentTime : 0;
-    const curDriftS = actual - projected.timeS;
-    if (shouldResyncVideo(actual, projected.timeS)) {
-      try {
-        el.currentTime = projected.timeS;
+      // 3) 安全判定 + 时钟外推与漂移校时
+      const decision = evaluateStageOutputSafety({
+        estopActive: msg.estopActive,
+        blackoutOnEstop: msg.blackoutOnEstop,
+        showActive: msg.showActive,
+        playing: msg.playing,
+        blackoutWhenStopped: msg.blackoutWhenStopped,
+        hasMedia: msg.mediaUrl !== null && !mediaErrorRef.current,
+        inRange: msg.inRange,
+        cueBlackout: msg.cueBlackout,
+        manualBlackout: msg.manualBlackout,
+        disconnected: false,
+      });
+
+      const elapsedMs = Math.max(0, nowMs - msg.sentAtMs);
+      const projected = projectVideoTargetTimeS(
+        msg.targetTimeS,
+        elapsedMs,
+        rate,
+        msg.playing && !decision.shouldPause,
+        msg.durationS ?? undefined,
+      );
+
+      if (!msg.mediaUrl || decision.shouldPause || !projected.inRange) {
+        if (!el.paused) el.pause();
+        if (msg.mediaUrl && el.readyState >= 1 && Math.abs(el.currentTime - projected.timeS) > 0.05) {
+          try {
+            el.currentTime = projected.timeS;
+          } catch {
+            /* 元数据尚未就绪时忽略 */
+          }
+        }
         setDisplayTimeS(projected.timeS);
         setDriftMs(0);
-      } catch {
+        return;
+      }
+
+      if (el.readyState < 1) {
+        setDisplayTimeS(projected.timeS);
+        setDriftMs(0);
+        return;
+      }
+
+      const actual = Number.isFinite(el.currentTime) ? el.currentTime : 0;
+      const curDriftS = actual - projected.timeS;
+      if (shouldResyncVideo(actual, projected.timeS)) {
+        try {
+          el.currentTime = projected.timeS;
+          setDisplayTimeS(projected.timeS);
+          setDriftMs(0);
+        } catch {
+          setDisplayTimeS(actual);
+          setDriftMs(Math.round(curDriftS * 1000));
+        }
+      } else {
         setDisplayTimeS(actual);
         setDriftMs(Math.round(curDriftS * 1000));
       }
-    } else {
-      setDisplayTimeS(actual);
-      setDriftMs(Math.round(curDriftS * 1000));
-    }
 
-    if (el.paused) {
-      void el.play().catch(() => {
-        /* 自动播放受限时尝试静音兜底，不崩溃 */
-        if (!el.muted) {
-          el.muted = true;
-          void el.play().catch(() => {});
-        }
-      });
-    }
-  }, [localMuteOverride]);
+      if (el.paused) {
+        void el.play().catch(() => {
+          /* 自动播放受限时同步落入应用内静音态并重试，避免看门狗切回非静音循环失败 */
+          if (!el.muted) {
+            updateLocalMuteOverride(true);
+            el.muted = true;
+            void el.play().catch(() => {});
+          }
+        });
+      }
+    },
+    [updateLocalMuteOverride],
+  );
 
   const applySyncRef = useRef(applySyncToVideo);
   applySyncRef.current = applySyncToVideo;
@@ -382,7 +404,7 @@ export function StageVideoWindow({ strings }: StageVideoWindowProps): JSX.Elemen
       }
     };
 
-    const postAck = () => {
+    const postAck = (blackoutOverride?: boolean) => {
       const el = videoRef.current;
       const actualTimeS = el && Number.isFinite(el.currentTime) ? Number(el.currentTime.toFixed(3)) : 0;
       const msg: StageVideoAckMessage = {
@@ -395,7 +417,7 @@ export function StageVideoWindow({ strings }: StageVideoWindowProps): JSX.Elemen
         sentAtMs: Date.now(),
         actualTimeS,
         driftMs: driftMsRef.current,
-        blackoutActive: safetyRef.current.shouldBlackout,
+        blackoutActive: blackoutOverride ?? safetyRef.current.shouldBlackout,
         fullscreen: fullscreenRef.current,
         mediaReady: mediaReadyRef.current,
         error: mediaErrorRef.current,
@@ -436,10 +458,12 @@ export function StageVideoWindow({ strings }: StageVideoWindowProps): JSX.Elemen
         case 'stage-sync': {
           lastMasterAtRef.current = nowMs;
           latestSyncRef.current = msg;
+          const nextForced = { active: false, estopActive: msg.estopActive, reason: 'none' as StageBlackoutReason };
+          forcedBlackoutRef.current = nextForced;
           setConnected(true);
           setEverConnected(true);
           setSyncMsg(msg);
-          setForcedBlackout({ active: false, estopActive: msg.estopActive, reason: 'none' });
+          setForcedBlackout(nextForced);
           applySyncRef.current(msg, nowMs);
           break;
         }
@@ -447,15 +471,36 @@ export function StageVideoWindow({ strings }: StageVideoWindowProps): JSX.Elemen
           if (videoRef.current && !videoRef.current.paused) {
             videoRef.current.pause();
           }
-          if (msg.reason !== 'disconnected') {
-            lastMasterAtRef.current = nowMs;
-          }
-          setForcedBlackout({
+          const nextForced = {
             active: true,
             estopActive: msg.estopActive,
             reason: msg.reason,
-          });
-          postAck();
+          };
+          forcedBlackoutRef.current = nextForced;
+          safetyRef.current = {
+            shouldBlackout: true,
+            shouldPause: true,
+            reason: msg.reason,
+          };
+          if (msg.reason === 'disconnected') {
+            latestSyncRef.current = null;
+            lastMasterAtRef.current = 0;
+            setConnected(false);
+            setSyncMsg(null);
+          } else {
+            lastMasterAtRef.current = nowMs;
+            if (latestSyncRef.current) {
+              latestSyncRef.current = {
+                ...latestSyncRef.current,
+                playing: false,
+                estopActive: msg.estopActive || latestSyncRef.current.estopActive,
+              };
+            }
+          }
+          setForcedBlackout(nextForced);
+          if (msg.reason !== 'disconnected') {
+            postAck(true);
+          }
           break;
         }
         case 'stage-goodbye': {
@@ -463,9 +508,22 @@ export function StageVideoWindow({ strings }: StageVideoWindowProps): JSX.Elemen
             if (videoRef.current && !videoRef.current.paused) {
               videoRef.current.pause();
             }
+            const nextForced = {
+              active: true,
+              estopActive: false,
+              reason: 'disconnected' as StageBlackoutReason,
+            };
+            forcedBlackoutRef.current = nextForced;
+            safetyRef.current = {
+              shouldBlackout: true,
+              shouldPause: true,
+              reason: 'disconnected',
+            };
             latestSyncRef.current = null;
+            lastMasterAtRef.current = 0;
             setConnected(false);
-            setForcedBlackout({ active: true, estopActive: false, reason: 'disconnected' });
+            setSyncMsg(null);
+            setForcedBlackout(nextForced);
           }
           break;
         }
@@ -490,18 +548,34 @@ export function StageVideoWindow({ strings }: StageVideoWindowProps): JSX.Elemen
       }
 
       if (nowMs - lastAt > STAGE_VIDEO_TIMEOUT_MS) {
-        // 超时断链：立即强制暂停并切纯黑安全保护
+        // 超时断链：立即强制暂停并切纯黑安全保护，清空旧快照与主控时间戳
         if (videoRef.current && !videoRef.current.paused) {
           videoRef.current.pause();
         }
+        const nextForced = {
+          active: true,
+          estopActive: false,
+          reason: 'disconnected' as StageBlackoutReason,
+        };
+        forcedBlackoutRef.current = nextForced;
+        safetyRef.current = {
+          shouldBlackout: true,
+          shouldPause: true,
+          reason: 'disconnected',
+        };
+        latestSyncRef.current = null;
+        lastMasterAtRef.current = 0;
         setConnected(false);
-        setForcedBlackout({ active: true, estopActive: false, reason: 'disconnected' });
-        if (tickCount % 4 === 0) postHello();
+        setSyncMsg(null);
+        setForcedBlackout(nextForced);
+        postHello();
         return;
       }
 
-      if (latestSyncRef.current) {
+      if (latestSyncRef.current && !forcedBlackoutRef.current.active) {
         applySyncRef.current(latestSyncRef.current, nowMs);
+      } else if (forcedBlackoutRef.current.active && videoRef.current && !videoRef.current.paused) {
+        videoRef.current.pause();
       }
       if (tickCount % 2 === 0) {
         postAck();
@@ -572,7 +646,7 @@ export function StageVideoWindow({ strings }: StageVideoWindowProps): JSX.Elemen
         onLoadedMetadata={() => {
           setMediaReady(true);
           setMediaError(null);
-          if (latestSyncRef.current) {
+          if (latestSyncRef.current && !forcedBlackoutRef.current.active) {
             applySyncRef.current(latestSyncRef.current, Date.now());
           }
         }}
@@ -738,7 +812,7 @@ export function StageVideoWindow({ strings }: StageVideoWindowProps): JSX.Elemen
           type="button"
           className="stage-hud-mute-btn"
           aria-pressed={effectiveMuted}
-          onClick={() => setLocalMuteOverride(!effectiveMuted)}
+          onClick={() => updateLocalMuteOverride(!effectiveMuted)}
           style={{
             padding: '4px 8px',
             borderRadius: '6px',

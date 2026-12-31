@@ -306,6 +306,10 @@ export function useVideoSync(opts: UseVideoSyncOptions): VideoSyncApi {
   const prevShowSRef = useRef<number>(-0.001);
   const cueSeqRef = useRef<number>(1);
   const prevEstopRef = useRef<boolean>(estopActive);
+  const trackRef = useRef<VideoTrackConfig>(track);
+  trackRef.current = track;
+  const loadedRef = useRef<boolean>(loaded);
+  loadedRef.current = loaded;
   const mutedRef = useRef<boolean>(muted);
   mutedRef.current = muted;
   const volumeRef = useRef<number>(volume);
@@ -792,29 +796,37 @@ export function useVideoSync(opts: UseVideoSyncOptions): VideoSyncApi {
     [],
   );
 
+  const resetLoadedMedia = useCallback(
+    (nextDurationS = 0) => {
+      importGenRef.current++;
+      const el = previewVideoRef.current;
+      if (el) {
+        el.pause();
+        el.removeAttribute('src');
+        el.load();
+      }
+      if (objectUrlRef.current) {
+        URL.revokeObjectURL(objectUrlRef.current);
+        objectUrlRef.current = null;
+      }
+      setMediaUrl(null);
+      setContainer('unknown');
+      setLoaded(false);
+      setLoading(false);
+      setVideoPlaying(false);
+      setDurationS(nextDurationS);
+      setVideoTimeS(0);
+      setDriftMs(0);
+      setResyncCount(0);
+      setWarning(null);
+      setError(null);
+      postBlackoutCommand(false, 'no-media');
+    },
+    [postBlackoutCommand],
+  );
+
   const clearVideo = useCallback(() => {
-    importGenRef.current++;
-    const el = previewVideoRef.current;
-    if (el) {
-      el.pause();
-      el.removeAttribute('src');
-      el.load();
-    }
-    if (objectUrlRef.current) {
-      URL.revokeObjectURL(objectUrlRef.current);
-      objectUrlRef.current = null;
-    }
-    setMediaUrl(null);
-    setContainer('unknown');
-    setLoaded(false);
-    setLoading(false);
-    setVideoPlaying(false);
-    setDurationS(0);
-    setVideoTimeS(0);
-    setDriftMs(0);
-    setResyncCount(0);
-    setWarning(null);
-    setError(null);
+    resetLoadedMedia(0);
     setTrack((prev) => ({
       ...prev,
       ref: null,
@@ -822,13 +834,23 @@ export function useVideoSync(opts: UseVideoSyncOptions): VideoSyncApi {
       widthPx: undefined,
       heightPx: undefined,
     }));
-    postBlackoutCommand(false, 'no-media');
-  }, [postBlackoutCommand]);
+  }, [resetLoadedMedia]);
 
-  const setRefText = useCallback((ref: string) => {
-    const trimmed = ref.trim();
-    setTrack((prev) => ({ ...prev, ref: trimmed ? trimmed : null }));
-  }, []);
+  const setRefText = useCallback(
+    (ref: string) => {
+      const trimmed = ref.trim();
+      const nextRef = trimmed ? trimmed : null;
+      if (nextRef !== trackRef.current.ref && (loadedRef.current || objectUrlRef.current !== null)) {
+        resetLoadedMedia(0);
+      }
+      setTrack((prev) => ({
+        ...prev,
+        ref: nextRef,
+        ...(nextRef !== prev.ref ? { durationS: undefined, widthPx: undefined, heightPx: undefined } : {}),
+      }));
+    },
+    [resetLoadedMedia],
+  );
 
   const setOffsetS = useCallback((offsetS: number) => {
     if (!Number.isFinite(offsetS)) return;
@@ -878,11 +900,22 @@ export function useVideoSync(opts: UseVideoSyncOptions): VideoSyncApi {
     setTrack((prev) => removeVideoCue(prev, indexOrId));
   }, []);
 
-  const replaceTrack = useCallback((next: unknown) => {
-    const clean = normalizeVideoTrackConfig(next);
-    setTrack(clean);
-    if (clean.durationS !== undefined) setDurationS(clean.durationS);
-  }, []);
+  const replaceTrack = useCallback(
+    (next: unknown) => {
+      const clean = normalizeVideoTrackConfig(next);
+      const refChanged = clean.ref !== trackRef.current.ref || clean.ref === null;
+      if (refChanged) {
+        // 切换演出工程或清空视频槽位时，立即释放旧 ObjectURL 与媒体态，防止串播上一场旧视频
+        resetLoadedMedia(clean.durationS ?? 0);
+      } else if (clean.durationS !== undefined) {
+        setDurationS(clean.durationS);
+      } else if (!loadedRef.current) {
+        setDurationS(0);
+      }
+      setTrack(clean);
+    },
+    [resetLoadedMedia],
+  );
 
   const clearTriggerLog = useCallback(() => {
     setRecentTriggers([]);

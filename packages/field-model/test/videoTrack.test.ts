@@ -412,6 +412,31 @@ test('急停/停演/断链强制黑屏决策（evaluateStageOutputSafety fail-cl
   });
   assert.deepEqual(estopFreeze, { shouldBlackout: false, shouldPause: true, reason: 'none' });
 
+  // 回归：停演待机黑屏态下关闭 blackoutOnEstop 后触发急停，绝不可反解除黑屏闪出画面
+  const estopWhileStopped = evaluateStageOutputSafety({
+    estopActive: true,
+    blackoutOnEstop: false,
+    showActive: false,
+    playing: false,
+    blackoutWhenStopped: true,
+    hasMedia: true,
+    inRange: true,
+    cueBlackout: false,
+  });
+  assert.deepEqual(estopWhileStopped, { shouldBlackout: true, shouldPause: true, reason: 'show-stopped' });
+
+  // 回归：急停 + blackoutOnEstop=false 叠加卡点黑屏/手动黑屏时，保持黑屏且强制暂停
+  const estopDuringCueBlackout = evaluateStageOutputSafety({
+    estopActive: true,
+    blackoutOnEstop: false,
+    showActive: true,
+    playing: true,
+    hasMedia: true,
+    inRange: true,
+    cueBlackout: true,
+  });
+  assert.deepEqual(estopDuringCueBlackout, { shouldBlackout: true, shouldPause: true, reason: 'cue-blackout' });
+
   // 主控断链 → 强制暂停并安全黑屏
   const disc = evaluateStageOutputSafety({
     estopActive: false,

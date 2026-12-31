@@ -33,6 +33,7 @@ export interface VideoTrackPanelStrings {
   blackoutOnEstopLabel: string;
   manualBlackoutOn: string;
   manualBlackoutOff: string;
+  fitModeLabel: string;
   fitContain: string;
   fitCover: string;
   openStageBtn: string;
@@ -77,6 +78,7 @@ export const VIDEO_PANEL_STRINGS_ZH: VideoTrackPanelStrings = {
   blackoutOnEstopLabel: '急停自动黑屏',
   manualBlackoutOn: '解除黑屏',
   manualBlackoutOff: '舞台黑屏',
+  fitModeLabel: '画面适配模式',
   fitContain: '完整适配',
   fitCover: '铺满裁剪',
   openStageBtn: '弹出舞台 LED 大屏',
@@ -141,6 +143,7 @@ export const VIDEO_PANEL_STRINGS_EN: VideoTrackPanelStrings = {
   blackoutOnEstopLabel: 'Blackout on E-Stop',
   manualBlackoutOn: 'Exit Blackout',
   manualBlackoutOff: 'Stage Blackout',
+  fitModeLabel: 'Fit Mode',
   fitContain: 'Contain',
   fitCover: 'Cover',
   openStageBtn: 'Open Stage LED Screen',
@@ -579,7 +582,7 @@ export function VideoTrackPanel({
               style={{
                 position: 'absolute',
                 top: '6px',
-                left: '6px',
+                insetInlineStart: '6px',
                 fontSize: '10.5px',
                 padding: '2px 6px',
                 borderRadius: '4px',
@@ -709,7 +712,7 @@ export function VideoTrackPanel({
 
             <select
               className="video-fit-select"
-              aria-label="Fit Mode"
+              aria-label={S.fitModeLabel}
               value={track.fitMode}
               onChange={(e) => video.setFitMode(e.target.value as StageVideoFitMode)}
             >

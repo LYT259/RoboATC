@@ -949,24 +949,18 @@ export interface StageOutputSafetyDecision {
  *  7. 越界 `inRange=false`（未到 offsetS 或已播完）：暂停并切纯黑（避免定格首尾帧）。
  */
 export function evaluateStageOutputSafety(input: StageSafetyInput): StageOutputSafetyDecision {
-  if (input.estopActive) {
-    if (input.blackoutOnEstop) {
-      return { shouldBlackout: true, shouldPause: true, reason: 'estop' };
-    }
-    // 关闭急停黑屏选项时，急停仍强制暂停视频，并继续检查其他黑屏门禁
-    if (input.disconnected) return { shouldBlackout: true, shouldPause: true, reason: 'disconnected' };
-    if (input.manualBlackout) return { shouldBlackout: true, shouldPause: true, reason: 'manual-blackout' };
-    if (!input.hasMedia) return { shouldBlackout: true, shouldPause: true, reason: 'no-media' };
-    if (input.cueBlackout) return { shouldBlackout: true, shouldPause: true, reason: 'cue-blackout' };
-    if (!input.inRange) return { shouldBlackout: true, shouldPause: true, reason: 'out-of-range' };
-    return { shouldBlackout: false, shouldPause: true, reason: 'none' };
+  if (input.estopActive && input.blackoutOnEstop) {
+    return { shouldBlackout: true, shouldPause: true, reason: 'estop' };
   }
+
+  // 急停关闭 blackoutOnEstop 时仍强制暂停，且绝不弱化停演/断链/手动/卡点/越界等既有黑屏门禁
+  const forcePause = input.estopActive;
 
   if (input.disconnected) {
     return { shouldBlackout: true, shouldPause: true, reason: 'disconnected' };
   }
   if (input.manualBlackout) {
-    return { shouldBlackout: true, shouldPause: !input.playing, reason: 'manual-blackout' };
+    return { shouldBlackout: true, shouldPause: forcePause || !input.playing, reason: 'manual-blackout' };
   }
   if (!input.hasMedia) {
     return { shouldBlackout: true, shouldPause: true, reason: 'no-media' };
@@ -975,14 +969,14 @@ export function evaluateStageOutputSafety(input: StageSafetyInput): StageOutputS
     return { shouldBlackout: true, shouldPause: true, reason: 'show-stopped' };
   }
   if (input.cueBlackout) {
-    return { shouldBlackout: true, shouldPause: !input.playing, reason: 'cue-blackout' };
+    return { shouldBlackout: true, shouldPause: forcePause || !input.playing, reason: 'cue-blackout' };
   }
   if (!input.inRange) {
     return { shouldBlackout: true, shouldPause: true, reason: 'out-of-range' };
   }
   return {
     shouldBlackout: false,
-    shouldPause: !input.playing,
+    shouldPause: forcePause || !input.playing,
     reason: 'none',
   };
 }
