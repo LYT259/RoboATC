@@ -52,7 +52,14 @@ ok('路径导出模块可达(菜单接管导出)', pathExportOk === true);
 // ---- 3. AI 助手界面开关（2026-09-23 用户指令:入口撤下;AiPanel 等实现保留,只关界面） ----
 ok('侧栏无「智能体」入口', (await page.locator('.workspace-sidebar .ai-entry').count()) === 0);
 const toolTexts = (await page.locator('.workspace-sidebar .sidebar-tool').allTextContents()).map((t) => t.trim());
-ok(`侧栏工具区只剩偏好设置（${toolTexts.join('/')}）`, toolTexts.length === 1 && /偏好设置/.test(toolTexts[0] ?? ''), JSON.stringify(toolTexts));
+ok(
+  `侧栏工具区无 AI 入口且含刷 Radio 与偏好设置（${toolTexts.join('/')}）`,
+  toolTexts.length === 2 &&
+    !toolTexts.some((t) => /智能体|AI/.test(t)) &&
+    toolTexts.some((t) => /刷 Radio/.test(t)) &&
+    toolTexts.some((t) => /偏好设置/.test(t)),
+  JSON.stringify(toolTexts),
+);
 await page.keyboard.press('Meta+,'); // 偏好设置已迁入原生菜单(⌘,)
 await page.locator('.settings-window').waitFor();
 const navTexts = (await page.locator('.settings-nav-item').allTextContents()).join('/');

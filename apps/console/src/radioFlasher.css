@@ -661,3 +661,9 @@
   background: var(--bg-deep);
   color: var(--text-dim);
 }
+
+.sidebar-tool.radio-entry.on {
+  background: var(--accent-bg);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}

@@ -17,6 +17,8 @@
     "typecheck": "npm run typecheck --workspaces --if-present",
     "sim": "npm run start -w @roboatc/fake-robot",
     "ds": "npm run start -w @roboatc/multi-ds",
+    "radio": "npm run start -w @roboatc/radio-flasher",
+    "radio:mock": "npm run start:mock -w @roboatc/radio-flasher",
     "probe": "npm run probe -w @roboatc/fake-robot",
     "probe:ds": "npm run probe:ds -w @roboatc/multi-ds",
     "tauri": "npm run tauri -w @roboatc/console",

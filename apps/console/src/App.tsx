@@ -79,6 +79,8 @@ import { AudioTrackPanel } from './AudioTrackPanel';
 import { useVideoSync } from './useVideoSync';
 import { VideoTrackPanel, videoPanelStringsFromI18n } from './VideoTrackPanel';
 import { ExternalImportPanel, externalImportStringsFromI18n } from './ExternalImportPanel';
+import { RadioFlasherPanel } from './RadioFlasherPanel';
+import { loadRadioProfiles, type SavedRadioRecord } from './radioProfile';
 // exportSave 按需动态导入(浏览器模式永不加载 Tauri 插件)
 
 const RAD2DEG = 180 / Math.PI;
@@ -312,6 +314,8 @@ export function App() {
   const [view, setView] = useState<Exclude<WorkspacePage, 'edit'>>(lanBoot.view ?? 'project');
   const [mapDlgOpen, setMapDlgOpen] = useState(false);
   const [prefsOpen, setPrefsOpen] = useState(false);
+  const [radioProfiles, setRadioProfiles] = useState<Record<number, SavedRadioRecord>>(() => loadRadioProfiles());
+  const [radioTargetTeam, setRadioTargetTeam] = useState<number | null>(null);
   /** 静态障碍编辑模式（§9.3） */
   const [obstacleMode, setObstacleMode] = useState(false);
   /** AI 助手面板（§10.18 v1.17）——界面开关见 aiFeature.ts:默认关,入口不渲染 */
@@ -1660,9 +1664,13 @@ export function App() {
     setView('review');
   }, [replayActive]);
 
+  const anyRobotEnabled = useMemo(
+    () => [...multiDs.robots.values()].some((d) => d.state === 'enabled'),
+    [multiDs.robots],
+  );
   const currentPage: WorkspacePage = replayActive ? 'review' : editMode ? 'edit' : view;
   const navigate = (page: WorkspacePage): void => {
-    if (show.phase !== 'idle' && (page === 'project' || page === 'edit' || page === 'review')) return;
+    if (show.phase !== 'idle' && (page === 'project' || page === 'edit' || page === 'review' || page === 'radio')) return;
     if (replayActive && page === 'edit') return;
     if (replayActive && page !== 'review') replay.close();
     setPreview({ tS: 0, playing: false });
@@ -1672,8 +1680,8 @@ export function App() {
     setView(page === 'edit' ? 'perform' : page);
     setPreflightOpen(page === 'checks');
   };
-  const pageTitles = { project: S.wsProject, robots: S.rvRobots, edit: S.wsEdit, checks: S.wsChecks, perform: S.wsPerform, review: S.wsReview };
-  const pageHints = { project: S.wsProjectHint, robots: S.wsRobotsHint, edit: S.wsEditHint, checks: S.wsChecksHint, perform: S.wsPerformHint, review: S.wsReviewHint };
+  const pageTitles = { project: S.wsProject, robots: S.rvRobots, edit: S.wsEdit, checks: S.wsChecks, perform: S.wsPerform, review: S.wsReview, radio: S.wsRadio };
+  const pageHints = { project: S.wsProjectHint, robots: S.wsRobotsHint, edit: S.wsEditHint, checks: S.wsChecksHint, perform: S.wsPerformHint, review: S.wsReviewHint, radio: S.wsRadioHint };
 
   return (
     <main className={`app workflow-app ${editMode ? 'is-editing' : ''}`}>
@@ -2445,7 +2453,7 @@ export function App() {
           {backends.available && backends.backends.map((b) => (
             <span key={b.which} className="backend-pill">
               <span className="dot" data-on={b.running} style={{ color: 'var(--c5)' }} />
-              {b.which === 'sim' ? S.simLabel : S.multidsLabel}
+              {b.which === 'sim' ? S.simLabel : b.which === 'radio' ? S.wsRadio : S.multidsLabel}
               {b.running && <span className="backend-uptime">{b.uptimeSecs}s</span>}
               <button onClick={() => backends.toggle(b.which)}>{b.running ? S.stop : S.start}</button>
             </span>
@@ -2512,6 +2520,23 @@ export function App() {
                 <span className="card-hw" title={r.hardware ? `${S.hwRio(r.hardware.rioModel)} · ${S.hwImage(r.hardware.rioImage)}` : S.hwUnknown}>
                   {r.hardware ? `🖥${r.hardware.rioModel.includes('2') ? '2' : '1'}` : ''}
                 </span>
+                {radioProfiles[r.robot] && (
+                  <span className="card-radio-tag" title={S.hwRadio(radioProfiles[r.robot]!.label)}>
+                    {radioProfiles[r.robot]!.label}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  className="rf-inline-btn"
+                  disabled={show.phase !== 'idle' || anyRobotEnabled}
+                  title={show.phase !== 'idle' || anyRobotEnabled ? S.rfLockedNotice : S.rmFlashRadio}
+                  onClick={() => {
+                    setRadioTargetTeam(r.robot);
+                    navigate('radio');
+                  }}
+                >
+                  {S.rmFlashRadio}
+                </button>
                 <span className={`card-batt ${ds?.linked && ds.batteryVolts < 11 ? 'batt-critical' : ds?.linked && ds.batteryVolts < 11.5 ? 'batt-warn' : ''}`}>
                   {ds?.linked ? `${ds.batteryVolts.toFixed(1)}V` : ''}
                 </span>
@@ -2592,6 +2617,19 @@ export function App() {
         })}
         </div>
       </section>
+      )}
+
+      {/* 单台 Radio 一键刷写工作台（ADR-0032：OM5P / VH-109 / WCP V2 / Cudy TR1200） */}
+      {view === 'radio' && !editMode && !replayActive && (
+        <RadioFlasherPanel
+          active={true}
+          locked={show.phase !== 'idle' || anyRobotEnabled}
+          fleetTeams={activeRobots}
+          initialTeam={radioTargetTeam}
+          onRadioProgrammed={(team, rec) => {
+            setRadioProfiles((prev) => ({ ...prev, [team]: rec }));
+          }}
+        />
       )}
       <input
         ref={editorFileRef}

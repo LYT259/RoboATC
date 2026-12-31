@@ -954,7 +954,13 @@ export function RadioFlasherPanel({
             <div className="rf-status-head">
               <h3>{S.rfProgressTitle}</h3>
               {rf.job && (
-                <span className={`rf-pill ${rf.job.state === 'succeeded' ? 'ok' : rf.job.state === 'failed' ? 'bad' : 'warn'}`} data-testid="rf-job-state">
+                <span
+                  className={`rf-pill ${rf.job.state === 'succeeded' ? 'ok' : rf.job.state === 'failed' ? 'bad' : 'warn'}`}
+                  data-testid="rf-job-state"
+                  data-job-id={rf.job.id}
+                  data-job-model={rf.job.model}
+                  data-job-team={rf.job.teamNumber}
+                >
                   {rf.job.state === 'running'
                     ? `${rf.job.progressPct}%`
                     : rf.job.state === 'succeeded'

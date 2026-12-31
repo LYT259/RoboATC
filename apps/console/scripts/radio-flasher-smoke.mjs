@@ -84,8 +84,11 @@ try {
     if (!viteReady) throw new Error('隔离 Vite 启动超时');
   }
 
-  browser = await launchChromium({ headless: true });
+  browser = await launchChromium({ headless: true, args: ['--mute-audio'] });
   const context = await browser.newContext({ viewport: { width: 1280, height: 860 } });
+  await context.addInitScript(() => {
+    localStorage.setItem('roboatc.firstrun.v1', 'done');
+  });
   const page = await context.newPage();
 
   const consoleErrors = [];
@@ -120,10 +123,7 @@ try {
   await page.fill('[data-testid="rf-team-input"]', '8810');
   await page.fill('[data-testid="rf-wpa6-input"]', 'SmokeKey2026');
   await page.click('[data-testid="rf-start-btn"]');
-  await page.waitForFunction(
-    () => document.querySelector('[data-testid="rf-job-state"]')?.classList.contains('ok'),
-    { timeout: 10000 },
-  );
+  await page.waitForSelector('[data-testid="rf-job-state"][data-job-model="vh109"].ok', { timeout: 10000 });
   const vhLogs = await page.textContent('[data-testid="rf-log-box"]');
   ok('VH-109 一键配置成功且日志不泄漏明文密码', Boolean(vhLogs && !vhLogs.includes('SmokeKey2026')));
 
@@ -156,10 +156,7 @@ try {
     { timeout: 8000 },
   );
   await page.click('[data-testid="rf-fw-start-btn"]');
-  await page.waitForFunction(
-    () => document.querySelector('[data-testid="rf-job-state"]')?.classList.contains('ok'),
-    { timeout: 10000 },
-  );
+  await page.waitForSelector('[data-testid="rf-job-state"][data-job-model="wcp-v2"].ok', { timeout: 10000 });
   ok('WCP V2 固件 SHA-256 核验与一键升级成功', true);
 
   // 5) Cudy AC1200 (TR1200)：5 位队号 12288 → 10.122.88.1/2 实时预览 + 一键全自动配网 + 00:80:2F 绑定
@@ -176,10 +173,7 @@ try {
     `${subnetText} | ${ssidText}`,
   );
   await page.click('[data-testid="rf-start-btn"]');
-  await page.waitForFunction(
-    () => document.querySelector('[data-testid="rf-job-state"]')?.classList.contains('ok'),
-    { timeout: 10000 },
-  );
+  await page.waitForSelector('[data-testid="rf-job-state"][data-job-model="cudy-tr1200"][data-job-team="12288"].ok', { timeout: 10000 });
   const cudyDet = await page.textContent('[data-testid="rf-detected-info"]');
   ok('Cudy TR1200 一键配网并自动绑定 roboRIO 00:80:2F → 10.122.88.2', Boolean(cudyDet?.includes('00:80:2F:17:AC:C7') && cudyDet?.includes('10.122.88.2')));
 
@@ -195,14 +189,17 @@ try {
   await page.fill('[data-testid="rf-team-input"]', '9001');
   await page.fill('[data-testid="rf-om5p-wpa"]', 'Om5pTeam9001');
   await page.click('[data-testid="rf-start-btn"]');
-  await page.waitForFunction(
-    () => document.querySelector('[data-testid="rf-job-state"]')?.classList.contains('ok'),
-    { timeout: 10000 },
-  );
+  await page.waitForSelector('[data-testid="rf-job-state"][data-job-model="om5p"][data-job-team="9001"].ok', { timeout: 10000 });
   ok('OpenMesh OM5P 一键 UCI 配置成功', true);
 
   const savedRadio = await page.evaluate(() => localStorage.getItem('roboatc.robots.radios'));
   ok('刷写结果已持久化回写至机器人 Radio 硬件档案', Boolean(savedRadio && savedRadio.includes('9001') && savedRadio.includes('om5p')));
+
+  // 7) 回到机器人页核验卡片显示已回写的 Radio 型号标签，并支持一键跳回预填队号
+  await page.locator('.workspace-nav .rail-btn').nth(1).click();
+  await page.waitForSelector('.robots-panel', { timeout: 8000 });
+  const cardTag = await page.textContent('.card-radio-tag');
+  ok('机器人卡片正确展示已刷写的 Radio 硬件标签', Boolean(cardTag && cardTag.includes('OM5P')), cardTag ?? '');
   ok('全程零未捕获页面异常', consoleErrors.length === 0, consoleErrors.join('; '));
 
   console.log(`\n结果: ${fail === 0 ? 'PASS' : `FAIL（${fail} 项）`}（${pass}/${pass + fail}）`);
