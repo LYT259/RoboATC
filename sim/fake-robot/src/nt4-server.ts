@@ -65,6 +65,20 @@ export class Nt4ServerCore {
 
   async start(): Promise<void> {
     const server = createServer();
+    await new Promise<void>((resolve, reject) => {
+      const onError = (err: Error): void => {
+        server.off('listening', onListening);
+        reject(err);
+      };
+      const onListening = (): void => {
+        server.off('error', onError);
+        resolve();
+      };
+      server.once('error', onError);
+      server.once('listening', onListening);
+      server.listen(this.opts.port, this.opts.host);
+    });
+
     const wss = new WebSocketServer({
       server,
       handleProtocols: (protocols: Set<string>): string | false => {
@@ -72,6 +86,9 @@ export class Nt4ServerCore {
         if (protocols.has(SUBPROTO_40)) return SUBPROTO_40;
         return false;
       },
+    });
+    wss.on('error', () => {
+      // 防止底层 socket 异常作为未捕获 error 导致宿主进程崩溃
     });
     this.wss = wss;
     this.server = server;
@@ -85,11 +102,6 @@ export class Nt4ServerCore {
       const now = performance.now();
       sock.state = { lastPongMs: now, lastReceiveMs: now, protocol: ws.protocol, subs: [], pubs: new Map() };
       this.setupConnection(sock);
-    });
-
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(this.opts.port, this.opts.host, resolve);
     });
 
     this.pingTimer = setInterval(() => this.pingSweep(), 1000);

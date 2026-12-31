@@ -104,6 +104,9 @@ const ReplayMediaPanelLazy = lazy(() =>
 const OscOutputPanelLazy = lazy(() =>
   import('./OscOutputPanel').then((m) => ({ default: m.OscOutputPanel })),
 );
+const ManagedSimSectionLazy = lazy(() =>
+  import('./ManagedSimPanel').then((m) => ({ default: m.ManagedSimSection })),
+);
 const PINNED_TOPIC_COLORS = ['var(--c1)', 'var(--c2)', 'var(--c3)', 'var(--c4)', 'var(--c5)', 'var(--c6)'] as const;
 // exportSave 按需动态导入(浏览器模式永不加载 Tauri 插件)
 
@@ -471,6 +474,7 @@ export function App() {
   const showPhaseRef = useRef<'idle' | 'running' | 'held'>('idle');
   const showStopRef = useRef<() => void>(() => {});
   const radarEstopRef = useRef<((reason?: string, opts?: { notifyExternal?: boolean }) => void) | null>(null);
+  const managedSimEstopRef = useRef<((reason: string) => void) | null>(null);
   /** 全局急停（§3c / §10.26:空格或任一终端按钮 = 立即停演并向 multi-DS 发一次 estopAll，同步锁存雷达调度状态；输入框内不劫持） */
   const estopAll = (): void => {
     if (showPhaseRef.current !== 'idle') showStopRef.current();
@@ -913,9 +917,10 @@ export function App() {
       perimeter.simulatedPoses,
     );
   }, [perimeter.summary, perimeter.snapshot.state, perimeter.simulatedPoses]);
-  // Fixes #16：任何外部/远程终端（5900 导演/后台或底层 multi-DS）触发全场急停时，主控必须同步停止演出时钟、本地预演与录制（解除急停绝不自动续播）
+  // Fixes #16：任何外部/远程终端（5900 导演/后台或底层 multi-DS）触发全场急停时，主控必须同步停止演出时钟、本地预演、录制与托管模拟（解除急停绝不自动续播）
   useEffect(() => {
     if (!globalEstopLatched) return;
+    managedSimEstopRef.current?.('external_global_estop');
     if (show.phase !== 'idle') {
       show.stop();
       recorder.end();
@@ -923,6 +928,14 @@ export function App() {
     setPreview((p) => (p.playing ? { ...p, playing: false } : p));
     setShowMode(false);
   }, [globalEstopLatched, recorder, show]);
+
+  const realHardwareConnected = useMemo(
+    () => robots.some((r) => targets[r.robot]?.kind === 'real' && (r.connected || r.live)),
+    [robots, targets],
+  );
+  const registerManagedSimEstop = useCallback((fn: (reason: string) => void): void => {
+    managedSimEstopRef.current = fn;
+  }, []);
 
   // 会话级视觉改线/冲突/让行/改任务与 5900 多终端急停审计累积器（供诊断包与演后复盘报告导出）
   const dispatchAuditRef = useRef<{
@@ -2042,6 +2055,25 @@ export function App() {
           onNavigate={navigate}
           onLoadShowcaseShow={handleLoadShowcaseShow}
           onApplyExternalImport={handleApplyExternalImport}
+          afterOverviewSlot={(
+            <Suspense fallback={null}>
+              <ManagedSimSectionLazy
+                initialTeams={activeRobots}
+                safety={{
+                  dryTestLocked: dryTest,
+                  realHardwareConnected,
+                  showPhase: show.phase,
+                  globalEstopLatched,
+                  readonlyMode: readonlyLanStation || radarDispatch.readonlyMode,
+                }}
+                i18n={S}
+                onMechSample={mech.push}
+                onComponentPoses={mech.setComponentPoses}
+                onGlobalEstopRequest={estopAll}
+                onRegisterEstop={registerManagedSimEstop}
+              />
+            </Suspense>
+          )}
         />
       )}
       {editorMsg && !editMode && <p className="editor-msg" role="status">{editorMsg}</p>}

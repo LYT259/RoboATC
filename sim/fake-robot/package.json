@@ -6,7 +6,7 @@
   "scripts": {
     "start": "node src/main.ts",
     "probe": "node src/probe.ts",
-    "test": "node --test src/dispatch-unit.test.ts src/dispatch-sim.test.ts",
+    "test": "node --test src/dispatch-unit.test.ts src/dispatch-sim.test.ts src/managed-fleet.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

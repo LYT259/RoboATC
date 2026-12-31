@@ -16,6 +16,7 @@
     "build": "npm run build -w @roboatc/console",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "sim": "npm run start -w @roboatc/fake-robot",
+    "sim:managed": "node sim/fake-robot/src/main.ts --managed-port 15890 --auto-start",
     "ds": "npm run start -w @roboatc/multi-ds",
     "radio": "npm run start -w @roboatc/radio-flasher",
     "radio:mock": "npm run start:mock -w @roboatc/radio-flasher",
