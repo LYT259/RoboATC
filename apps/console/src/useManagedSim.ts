@@ -37,6 +37,8 @@ export interface UseManagedSimOptions {
   ports?: Partial<ManagedSimPortConfig>;
   /** 无本地托管后端时是否允许确定性回退（默认 true） */
   allowFallback?: boolean;
+  /** 是否复用模块级单例控制器（跨工作区页切换保持运行态与急停锁存；默认 false） */
+  shared?: boolean;
   /** 可注入自定义传输层（单测或 Tauri sidecar 桥接用） */
   transport?: ManagedSimTransport;
   /** 可选回调：将本地回退或托管状态中的机构遥测灌入 useMech().push */
@@ -57,15 +59,48 @@ export interface ManagedSimApi {
   releaseHoldGate: ManagedSimGateResult;
   start: () => Promise<boolean>;
   stop: () => Promise<void>;
-  estop: (reason?: string) => Promise<void>;
+  estop: (reason?: string, opts?: { notifyGlobal?: boolean }) => Promise<void>;
   clearEstop: (confirmed: boolean) => Promise<boolean>;
   releasePostEstopHold: (confirmed: boolean) => Promise<boolean>;
   setScenario: (scenario: ManagedSimScenarioId) => Promise<boolean>;
   setTeamCount: (count: number) => void;
   setSeed: (seed: number) => void;
+  setControlPort: (port: number) => void;
+  setNtPortStart: (port: number) => void;
   setIsolatedMode: (isolated: boolean) => void;
   triggerCuePreview: (preset: ManagedSimCuePresetId, targetRobot?: RobotId | 'all') => Promise<boolean>;
   resetError: () => void;
+}
+
+let sharedManagedSimController: ManagedSimController | null = null;
+let sharedUnloadBound = false;
+
+function getOrCreateSharedController(opts: UseManagedSimOptions): ManagedSimController {
+  if (!sharedManagedSimController) {
+    sharedManagedSimController = new ManagedSimController({
+      initialConfig: createDefaultManagedSimConfig({
+        teams: opts.initialTeams,
+        allowFallback: opts.allowFallback,
+        ports: opts.ports,
+      }),
+      transport: opts.transport,
+    });
+  }
+  if (!sharedUnloadBound && typeof window !== 'undefined') {
+    sharedUnloadBound = true;
+    window.addEventListener('beforeunload', () => {
+      const snap = sharedManagedSimController?.getSnapshot();
+      if (snap && snap.state === 'running' && snap.backendMode === 'managed_http') {
+        const url = `http://${snap.config.ports.host}:${snap.config.ports.controlPort}/stop`;
+        try {
+          void fetch(url, { method: 'POST', keepalive: true });
+        } catch {
+          // 忽略页面关闭期间的网络中断
+        }
+      }
+    });
+  }
+  return sharedManagedSimController;
 }
 
 export function useManagedSim(opts: UseManagedSimOptions = {}): ManagedSimApi {
@@ -98,24 +133,26 @@ export function useManagedSim(opts: UseManagedSimOptions = {}): ManagedSimApi {
 
   const controllerRef = useRef<ManagedSimController | null>(null);
   if (!controllerRef.current) {
-    controllerRef.current = new ManagedSimController({
-      initialConfig: createDefaultManagedSimConfig({
-        teams: opts.initialTeams,
-        allowFallback: opts.allowFallback,
-        ports: opts.ports,
-      }),
-      transport: opts.transport,
-    });
+    controllerRef.current = opts.shared
+      ? getOrCreateSharedController(opts)
+      : new ManagedSimController({
+          initialConfig: createDefaultManagedSimConfig({
+            teams: opts.initialTeams,
+            allowFallback: opts.allowFallback,
+            ports: opts.ports,
+          }),
+          transport: opts.transport,
+        });
   }
 
   const [snapshot, setSnapshot] = useState<ManagedSimSnapshot>(() => controllerRef.current!.getSnapshot());
 
-  // 订阅纯状态机变更，并将回退模式遥测与组件姿态同步推给外部回调（如 useMech / Stage3D）
+  // 订阅纯状态机变更，并将运行态机构遥测与 5 节点组件姿态同步推给外部回调（如 useMech / Stage3D）
   useEffect(() => {
     const ctrl = controllerRef.current!;
     const unsub = ctrl.subscribe((next) => {
       setSnapshot(next);
-      if (next.state === 'running' && next.backendMode === 'deterministic_fallback') {
+      if (next.state === 'running' && next.robots.length > 0) {
         const { onMechSample, onComponentPoses } = callbacksRef.current;
         if (onMechSample || onComponentPoses) {
           for (const item of ctrl.extractMechSamples()) {
@@ -150,15 +187,17 @@ export function useManagedSim(opts: UseManagedSimOptions = {}): ManagedSimApi {
     return () => clearInterval(iv);
   }, [snapshot.state, snapshot.backendMode]);
 
-  // 卸载自动收尾：尽力安全停止托管仿真并释放端口
+  // 独立实例卸载自动收尾：尽力安全停止托管仿真并释放端口；共享单例由停止按钮与页面退出统一管理
+  const isShared = opts.shared === true;
   useEffect(() => {
+    if (isShared) return;
     return () => {
       const ctrl = controllerRef.current;
       if (ctrl && ctrl.getSnapshot().state !== 'idle') {
         void ctrl.stop({ ...DEFAULT_SAFETY_CONTEXT, readonlyMode: false });
       }
     };
-  }, []);
+  }, [isShared]);
 
   const start = useCallback(async (): Promise<boolean> => {
     const res = await controllerRef.current!.start(safetyRef.current);
@@ -169,10 +208,16 @@ export function useManagedSim(opts: UseManagedSimOptions = {}): ManagedSimApi {
     await controllerRef.current!.stop(safetyRef.current);
   }, []);
 
-  const estop = useCallback(async (reason = 'managed_sim_panel_estop'): Promise<void> => {
-    await controllerRef.current!.estop(reason);
-    callbacksRef.current.onGlobalEstopRequest?.(reason);
-  }, []);
+  const estop = useCallback(
+    async (reason = 'managed_sim_panel_estop', estopOpts?: { notifyGlobal?: boolean }): Promise<void> => {
+      // 安全方向优先：先同步通知外层急停总线（绝不等待 HTTP 往返），再锁存并下发本地托管服务急停
+      if (estopOpts?.notifyGlobal !== false) {
+        callbacksRef.current.onGlobalEstopRequest?.(reason);
+      }
+      await controllerRef.current!.estop(reason);
+    },
+    [],
+  );
 
   const clearEstop = useCallback(async (confirmed: boolean): Promise<boolean> => {
     const res = await controllerRef.current!.clearEstop(safetyRef.current, confirmed);
@@ -198,6 +243,19 @@ export function useManagedSim(opts: UseManagedSimOptions = {}): ManagedSimApi {
   const setSeed = useCallback((seed: number): void => {
     if (!Number.isFinite(seed)) return;
     controllerRef.current!.updateConfig({ seed: Math.round(seed) });
+  }, []);
+
+  const setControlPort = useCallback((port: number): void => {
+    if (!Number.isFinite(port)) return;
+    controllerRef.current!.updateConfig({ ports: { controlPort: Math.round(port) } });
+  }, []);
+
+  const setNtPortStart = useCallback((port: number): void => {
+    if (!Number.isFinite(port)) return;
+    const ntStart = Math.round(port);
+    // 自动派生同段不撞口的 DS 起始端口（若处于 18101..18109 则配 18111，保持隔离区间内）
+    const dsStart = ntStart >= 18101 && ntStart <= 18109 ? 18110 + (ntStart - 18100) : Math.max(1024, ntStart - 700);
+    controllerRef.current!.updateConfig({ ports: { ntPortStart: ntStart, dsPortStart: dsStart } });
   }, []);
 
   const setIsolatedMode = useCallback((isolated: boolean): void => {
@@ -257,6 +315,8 @@ export function useManagedSim(opts: UseManagedSimOptions = {}): ManagedSimApi {
     setScenario,
     setTeamCount,
     setSeed,
+    setControlPort,
+    setNtPortStart,
     setIsolatedMode,
     triggerCuePreview,
     resetError,

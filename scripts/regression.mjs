@@ -58,6 +58,7 @@ run('单元 radio-flasher', () => sh('radio-flasher test', 'npm test -w @roboatc
 run('单元 console-slim-check', () => sh('console-slim-check', 'node scripts/console-slim-check.mjs', { cwd: CONSOLE, tail: 6 }));
 run('单元 link-topic-check', () => sh('link-topic-check', 'node scripts/link-topic-check.mjs', { cwd: CONSOLE, tail: 6 }));
 run('单元 replay-osc-check', () => sh('replay-osc-check', 'node scripts/replay-osc-check.mjs', { cwd: CONSOLE, tail: 6 }));
+run('单元 managed-sim-check', () => sh('managed-sim-check', 'node scripts/managed-sim-check.mjs', { cwd: CONSOLE, tail: 6 }));
 
 const unitChecks = ['i18n-check', 'fieldmap-check', 'glb-check', 'formation-check', 'updatechannel-check', 'keypad-check', 'stage3d-zones-check'];
 for (const c of unitChecks) {
@@ -115,7 +116,7 @@ if (!skipGui) {
     waitHttp('http://localhost:5173/', 15_000);
     spawnSync('sleep 6', { shell: true }); // sim/ds 端口就绪余量
     let allOk = true;
-    for (const s of ['i18n-gui-smoke', 'fieldmap-smoke', 'editor-undo-smoke', 'formation-smoke', 'editor-preview-smoke', 'rehearse-smoke', 'heading-smoke', 'time-drag-smoke', 'preflight-smoke', 'perimeter-check-smoke', 'firstrun-smoke', 'sim-realism-smoke', 'showbundle-smoke', 'batch1-smoke', 'batch2-smoke', 'batch3-smoke', 'v14-smoke', 'v16-smoke', 'v17-smoke', 'export-replay-roundtrip', 'drytest-smoke', 'ladder-smoke', 'diag-smoke', 'fourelements-smoke', 'audio-sync-smoke', 'video-sync-smoke', 'external-import-smoke', 'keypad-mapping-smoke', 'robots-custom-smoke', 'e2e-four-modules-smoke', 'stage3d-smoke', 'stage3d-overlays-smoke', 'showcase-load-smoke', 'radio-flasher-smoke', 'link-topic-smoke', 'replay-osc-smoke']) {
+    for (const s of ['i18n-gui-smoke', 'fieldmap-smoke', 'editor-undo-smoke', 'formation-smoke', 'editor-preview-smoke', 'rehearse-smoke', 'heading-smoke', 'time-drag-smoke', 'preflight-smoke', 'perimeter-check-smoke', 'firstrun-smoke', 'sim-realism-smoke', 'showbundle-smoke', 'batch1-smoke', 'batch2-smoke', 'batch3-smoke', 'v14-smoke', 'v16-smoke', 'v17-smoke', 'export-replay-roundtrip', 'drytest-smoke', 'ladder-smoke', 'diag-smoke', 'fourelements-smoke', 'audio-sync-smoke', 'video-sync-smoke', 'external-import-smoke', 'keypad-mapping-smoke', 'robots-custom-smoke', 'e2e-four-modules-smoke', 'stage3d-smoke', 'stage3d-overlays-smoke', 'showcase-load-smoke', 'radio-flasher-smoke', 'link-topic-smoke', 'replay-osc-smoke', 'managed-sim-smoke']) {
       const r = spawnSync(`node scripts/${s}.mjs`, {
         shell: true,
         cwd: CONSOLE,

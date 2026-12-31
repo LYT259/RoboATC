@@ -5,6 +5,11 @@
    - 遵循 prefers-reduced-motion: reduce
    ============================================================ */
 
+.msim-section-wrap {
+  max-width: 1160px;
+  margin: 18px auto 0;
+}
+
 .msim-panel {
   display: flex;
   flex-direction: column;

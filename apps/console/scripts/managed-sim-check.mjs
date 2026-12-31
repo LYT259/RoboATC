@@ -603,10 +603,12 @@ ok('managedSim.css 零硬编码色值，严格使用深浅中性灰变量 token 
 const panelText = readFileSync(join(CONSOLE_SRC, 'ManagedSimPanel.tsx'), 'utf8');
 const hookText = readFileSync(join(CONSOLE_SRC, 'useManagedSim.ts'), 'utf8');
 ok(
-  'ManagedSimPanel.tsx 导出默认中文词表与可注入 strings prop，且不包含 ui-strings 强耦合',
+  'ManagedSimPanel.tsx 导出默认中文词表、10 语映射与懒加载宿主组件，且对 ui-strings 仅作 type-only 引用',
   panelText.includes('export const MANAGED_SIM_STRINGS_ZH') &&
     panelText.includes('strings?: Partial<ManagedSimPanelStrings>') &&
-    !panelText.includes('./ui-strings') &&
+    panelText.includes('export function managedSimPanelStringsFromI18n') &&
+    panelText.includes('export function ManagedSimSection') &&
+    !/import\s+\{[^}]*\}\s+from\s+['"]\.\/ui-strings['"]/.test(panelText) &&
     hookText.includes('export function useManagedSim'),
 );
 
