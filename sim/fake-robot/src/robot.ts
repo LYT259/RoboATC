@@ -1,24 +1,53 @@
 /**
- * FakeRobot —— 单台模拟机器人：NT4 服务端（Nt4ServerCore）+ 位姿/机构遥测生成器。
+ * FakeRobot —— 单台模拟机器人：NT4 服务端（Nt4ServerCore）+ 位姿/机构遥测生成器 + §10.26 调度仿真。
  *
  * NT4 协议实现抽至 ./nt4-server.ts（聚合转发器复用,报告 §8.5）;本类只保留
  * 机器人语义:位姿（演出时钟驱动/椭圆漫游）、health、机构遥测（§8.2）、
- * ShowCommand 处理（就位检查/迟到 start 拒绝）、时钟跳变防护。
+ * ShowCommand 处理（就位检查/迟到 start 拒绝）、时钟跳变防护、
+ * 以及 §10.26 视觉改线/吸球失败仿真与让行指令执行。
  */
-import { MECH_CHANNELS, ntTopics, simTopology, SHOW_CLOCK_TIMEOUT_MS, type RobotId } from '@roboatc/show-protocol';
+import {
+  buildLinearTrajectory,
+  dispatchTopics,
+  MECH_CHANNELS,
+  ntTopics,
+  parseRobotDispatchCommand,
+  sampleTrajectoryAt,
+  SHOW_CLOCK_TIMEOUT_MS,
+  simTopology,
+  trajectorySpeedAtMps,
+  type DispatchTrajectory,
+  type RobotDispatchCommand,
+  type RobotDispatchReport,
+  type RobotId,
+  type RobotMotionDirective,
+  type RobotTaskState,
+} from '@roboatc/show-protocol';
 import { createDemoShow, poseOnPathAt, standbyFormation, type RobotShowPath } from '@roboatc/field-model';
 import { Nt4ServerCore } from './nt4-server.ts';
 import { DsEndpoint } from './ds-endpoint.ts';
+import {
+  showPathToTrajectory,
+  trajectoryToShowPath,
+  type RobotScenarioScript,
+} from './scenarios.ts';
 
 export interface FakeRobotOptions {
   team: RobotId;
   port: number;
   host: string;
   freeRun: boolean;
+  /** 可选自定义 DS 端点端口（默认 simTopology.robotDsControlPort(team)，隔离测试可显式传端口防碰撞） */
+  dsPort?: number;
+  /** 可选 §10.26 可复现场景脚本（YOLO 捡球改线 / 吸球失败） */
+  scenario?: RobotScenarioScript;
+  /** 是否启动 50ms 内部定时器（默认 true；确定性步进测试可设 false 改为手动 stepSimulation） */
+  autoTick?: boolean;
 }
 
 export class FakeRobot {
   private readonly core: Nt4ServerCore;
+  private tickTimer: NodeJS.Timeout | null = null;
   private frozen = false;
   private simSeconds = 0;
   private lastTickNs = process.hrtime.bigint();
@@ -39,8 +68,22 @@ export class FakeRobot {
   private mechTick = 0;
   private hwSent = false;
 
+  // ---- §10.26 运行时调度、让行与视觉/吸球场景状态 ----
+  private dispatchEngaged = false;
+  private dispatchSpeedScale = 1.0;
+  private dispatchDirective: RobotMotionDirective = 'proceed';
+  private lastDispatchSeq = -1;
+  private activeTrajectory: DispatchTrajectory;
+  private pathTimeUs = 0;
+  private currentSpeedMps = 0;
+  private taskState: RobotTaskState;
+  private yoloTriggered = false;
+  private intakeStartedAtShowUs: number | null = null;
+  private lastDispatchReportJson = '';
+
   private poseEntry!: ReturnType<Nt4ServerCore['addIntrinsicTopic']>;
   private healthEntry!: ReturnType<Nt4ServerCore['addIntrinsicTopic']>;
+  private dispatchStateEntry!: ReturnType<Nt4ServerCore['addIntrinsicTopic']>;
   private mechEntries: Array<ReturnType<Nt4ServerCore['addIntrinsicTopic']>> = [];
   private compsEntry: ReturnType<Nt4ServerCore['addIntrinsicTopic']> | null = null;
   private hwEntry: ReturnType<Nt4ServerCore['addIntrinsicTopic']> | null = null;
@@ -50,9 +93,30 @@ export class FakeRobot {
 
   constructor(opts: FakeRobotOptions) {
     this.opts = opts;
-    // 待命位 = 全队待命纵列中本机位（standbyFormation 单一来源;9 台自适应间距）
-    const home = standbyFormation(simTopology.teams()).find((s) => s.robot === opts.team)!;
-    this.curPose = [home.xM, home.yM, home.headingRad];
+    if (opts.scenario) {
+      const startPt = opts.scenario.plannedTrajectory.points[0]!;
+      this.curPose = [startPt.xM, startPt.yM, startPt.headingRad];
+      this.activeTrajectory = opts.scenario.plannedTrajectory;
+      this.dispatchEngaged = true;
+    } else {
+      // 待命位 = 全队待命纵列中本机位（standbyFormation 单一来源;9 台自适应间距）
+      const home =
+        standbyFormation(simTopology.teams()).find((s) => s.robot === opts.team) ??
+        standbyFormation([opts.team])[0]!;
+      this.curPose = [home.xM, home.yM, home.headingRad];
+      this.activeTrajectory = this.staticHoldTrajectory(0);
+    }
+    this.taskState = {
+      taskId: opts.scenario?.plannedTrajectory.taskId ?? `idle-${opts.team}`,
+      taskKind: 'show_path',
+      phase: 'idle',
+      intakeActive: false,
+      targetBall: null,
+      intakeFault: null,
+      lastCancelledTaskId: null,
+      updatedAtUs: 0,
+    };
+
     this.core = new Nt4ServerCore({
       port: opts.port,
       host: opts.host,
@@ -69,6 +133,11 @@ export class FakeRobot {
   async start(): Promise<void> {
     this.poseEntry = this.core.addIntrinsicTopic(ntTopics.pose(this.opts.team), 'double[]', [0, 0, 0, 0]);
     this.healthEntry = this.core.addIntrinsicTopic(ntTopics.health(this.opts.team), 'json', '');
+    this.dispatchStateEntry = this.core.addIntrinsicTopic(
+      dispatchTopics.robotDispatchState(this.opts.team),
+      'json',
+      JSON.stringify(this.getDispatchReport()),
+    );
     // 机构遥测（报告 §8.2）：炮塔速度目标/实测 + 电压;组件姿态
     this.mechEntries = MECH_CHANNELS.map((ch) => this.core.addIntrinsicTopic(ntTopics.mech(this.opts.team, ch), 'double', 0));
     this.compsEntry = this.core.addIntrinsicTopic(ntTopics.componentPoses(this.opts.team), 'json', '[]');
@@ -78,14 +147,143 @@ export class FakeRobot {
     await this.core.start();
 
     if (!this.opts.freeRun) {
-      this.ds = new DsEndpoint({ host: this.opts.host, port: simTopology.robotDsControlPort(this.opts.team) });
+      this.ds = new DsEndpoint({
+        host: this.opts.host,
+        port: this.opts.dsPort ?? simTopology.robotDsControlPort(this.opts.team),
+      });
       await this.ds.start();
     }
 
-    setInterval(() => this.tick(), 50);
+    if (this.opts.autoTick !== false) {
+      this.tickTimer = setInterval(() => this.tick(), 50);
+    }
   }
 
-  /** 客户端 JSON 值（时钟/命令）——服务端核心回调 */
+  /** 优雅停机并释放定时器、DS UDP 与 NT4 TCP 端口（隔离闭环测试必用） */
+  async stop(): Promise<void> {
+    if (this.tickTimer) {
+      clearInterval(this.tickTimer);
+      this.tickTimer = null;
+    }
+    if (this.ds) {
+      await this.ds.stop();
+      this.ds = null;
+    }
+    await this.core.closeAsync();
+  }
+
+  /** 获取当前机器人调度上报快照（位姿、路径进度、动态轨迹、任务与吸球状态） */
+  getDispatchReport(tShowUs = Math.round(this.lastTShowUs)): RobotDispatchReport {
+    const estopped = this.ds?.estopped ?? false;
+    const enabled = this.opts.freeRun ? true : (this.ds?.enabled ?? false);
+    return {
+      robot: this.opts.team,
+      tShowUs,
+      pose: {
+        tShowUs,
+        xM: this.curPose[0],
+        yM: this.curPose[1],
+        headingRad: this.curPose[2],
+      },
+      pathTimeUs: Math.round(this.pathTimeUs),
+      speedMps: this.currentSpeedMps,
+      enabled,
+      estopped,
+      trajectory: {
+        ...this.activeTrajectory,
+        points: this.activeTrajectory.points.map((p) => ({ ...p })),
+      },
+      task: {
+        ...this.taskState,
+        targetBall: this.taskState.targetBall ? { ...this.taskState.targetBall } : null,
+      },
+    };
+  }
+
+  /** 受理演控侧下发的调度指令（经 NT4 robotDispatchCmd 或测试直调） */
+  applyDispatchCommand(cmd: RobotDispatchCommand): void {
+    if (cmd.robot !== this.opts.team) return;
+    if (cmd.seq < this.lastDispatchSeq) return;
+    this.lastDispatchSeq = cmd.seq;
+    this.dispatchEngaged = true;
+    this.dispatchDirective = cmd.directive;
+    this.dispatchSpeedScale = Math.max(0, Math.min(1, cmd.speedScale));
+
+    // 若携带按键板取消吸球并切换任务指令，立即停吸球并切至目标任务轨迹（不瞬移）
+    if (cmd.taskSwitch) {
+      const sw = cmd.taskSwitch;
+      const nextTraj =
+        sw.trajectory ??
+        buildLinearTrajectory({
+          robot: this.opts.team,
+          source: 'task_switch',
+          revision: this.activeTrajectory.revision + 1,
+          startAtUs: Math.round(this.pathTimeUs),
+          from: { xM: this.curPose[0], yM: this.curPose[1] },
+          to: this.opts.scenario?.fallbackTargetPoint ?? this.defaultStandbyPoint(),
+          speedMps: this.opts.scenario?.fallbackSpeedMps ?? 1.0,
+          taskId: sw.targetTaskId,
+        });
+      this.activeTrajectory = {
+        ...nextTraj,
+        source: 'task_switch',
+        revision: Math.max(nextTraj.revision, this.activeTrajectory.revision + 1),
+        taskId: sw.targetTaskId,
+      };
+      this.showPath = trajectoryToShowPath(this.activeTrajectory);
+      this.pathTimeUs = this.activeTrajectory.points[0]!.tShowUs;
+      this.intakeStartedAtShowUs = null;
+      this.taskState = {
+        taskId: sw.targetTaskId,
+        taskKind: sw.targetTaskKind,
+        phase: 'switched_task',
+        intakeActive: false,
+        targetBall: null,
+        intakeFault: null,
+        lastCancelledTaskId: sw.cancelTaskId,
+        updatedAtUs: cmd.issuedAtUs,
+      };
+    }
+  }
+
+  /**
+   * 确定性手动步进入口（用于零抖动确定性仿真测试，与 tick() 共用同一套运动与场景触发逻辑）。
+   */
+  stepDeterministic(params: {
+    tShowUs: number;
+    dtS: number;
+    enabled: boolean;
+    estopped?: boolean;
+    ladderScale?: number;
+  }): RobotDispatchReport {
+    if (params.ladderScale !== undefined) {
+      this.ladderScale = Math.max(0.05, Math.min(1, params.ladderScale));
+    }
+    if (!this.showPath && this.opts.scenario) {
+      this.armScenarioPath();
+      this.showStarted = true;
+      this.frozen = false;
+    }
+    const estopped = params.estopped === true;
+    const moving =
+      params.enabled &&
+      !estopped &&
+      !this.frozen &&
+      this.showPath !== null &&
+      this.showStarted &&
+      this.fault === null &&
+      params.tShowUs >= this.tStartShowUs;
+
+    this.lastTShowUs = params.tShowUs;
+    this.advanceMotion(params.tShowUs, params.dtS, moving, estopped);
+
+    const report = this.getDispatchReport(params.tShowUs);
+    report.enabled = params.enabled && !estopped;
+    report.estopped = estopped;
+    return report;
+  }
+
+  /** 客户端 JSON 值（时钟/命令/调度指令）——服务端核心回调 */
   private onClientJson(name: string, value: string): void {
     if (name === ntTopics.clock) {
       try {
@@ -109,7 +307,34 @@ export class FakeRobot {
       }
     } else if (name === ntTopics.command(this.opts.team)) {
       this.handleCommand(value);
+    } else if (name === dispatchTopics.robotDispatchCmd(this.opts.team)) {
+      const parsed = parseRobotDispatchCommand(value);
+      if (parsed.ok) {
+        this.applyDispatchCommand(parsed.value);
+      }
     }
+  }
+
+  private armScenarioPath(): void {
+    if (!this.opts.scenario) return;
+    this.activeTrajectory = {
+      ...this.opts.scenario.plannedTrajectory,
+      points: this.opts.scenario.plannedTrajectory.points.map((p) => ({ ...p })),
+    };
+    this.showPath = trajectoryToShowPath(this.activeTrajectory);
+    this.pathTimeUs = this.activeTrajectory.points[0]!.tShowUs;
+    this.yoloTriggered = false;
+    this.intakeStartedAtShowUs = null;
+    this.taskState = {
+      taskId: this.opts.scenario.plannedTrajectory.taskId ?? `show-${this.opts.team}`,
+      taskKind: 'show_path',
+      phase: 'following_route',
+      intakeActive: false,
+      targetBall: null,
+      intakeFault: null,
+      lastCancelledTaskId: null,
+      updatedAtUs: 0,
+    };
   }
 
   private handleCommand(json: string): void {
@@ -130,15 +355,56 @@ export class FakeRobot {
           this.lastTShowUs = 0;
           this.tStartShowUs = 0;
           this.fault = null;
+          this.currentSpeedMps = 0;
+          this.taskState = {
+            ...this.taskState,
+            phase: 'stopped',
+            intakeActive: false,
+            updatedAtUs: 0,
+          };
         }
         break;
       case 'resume':
         this.frozen = false;
         break;
       case 'arm': {
-        // arm 可携带编辑器路径（RobotShowPath JSON）;无 path 时用内置演示
+        // arm 可携带编辑器路径（RobotShowPath JSON）;无 path 时若绑定场景则装场景路径，否则内置演示
         const cmdPath = (cmd as { path?: unknown }).path;
-        this.showPath = isValidRobotPath(cmdPath) ? cmdPath : this.demoPath();
+        if (isValidRobotPath(cmdPath)) {
+          this.showPath = cmdPath;
+          this.activeTrajectory = showPathToTrajectory(
+            cmdPath,
+            'planned',
+            this.activeTrajectory.revision + 1,
+            0,
+            `show-${this.opts.team}`,
+          );
+          this.pathTimeUs = this.activeTrajectory.points[0]!.tShowUs;
+          this.yoloTriggered = false;
+          this.intakeStartedAtShowUs = null;
+          this.taskState = {
+            taskId: `show-${this.opts.team}`,
+            taskKind: 'show_path',
+            phase: 'following_route',
+            intakeActive: false,
+            targetBall: null,
+            intakeFault: null,
+            lastCancelledTaskId: null,
+            updatedAtUs: 0,
+          };
+        } else if (this.opts.scenario) {
+          this.armScenarioPath();
+        } else {
+          this.showPath = this.demoPath();
+          this.activeTrajectory = showPathToTrajectory(
+            this.showPath,
+            'planned',
+            this.activeTrajectory.revision + 1,
+            0,
+            `demo-${this.opts.team}`,
+          );
+          this.pathTimeUs = this.activeTrajectory.points[0]!.tShowUs;
+        }
         this.showStarted = false;
         this.showStopped = false;
         this.fault = null;
@@ -164,6 +430,13 @@ export class FakeRobot {
         this.fault = null;
         this.showStarted = true;
         this.frozen = false;
+        if (this.taskState.phase === 'idle') {
+          this.taskState = {
+            ...this.taskState,
+            phase: 'following_route',
+            updatedAtUs: this.tStartShowUs,
+          };
+        }
         break;
       }
       default:
@@ -177,10 +450,188 @@ export class FakeRobot {
     // 起点平移到本机待命位：start 守卫要求距路径起点 ≤0.15m，而 9 台纵列间距（0.85m）
     // 与任何固定车道 y 都不重合——兜底必须从机器人实际所站的位置起跑，否则 start 永远被拒。
     const base = createDemoShow([this.opts.team]).paths[0]!;
-    const home = standbyFormation(simTopology.teams()).find((s) => s.robot === this.opts.team)!;
+    const home =
+      standbyFormation(simTopology.teams()).find((s) => s.robot === this.opts.team) ??
+      standbyFormation([this.opts.team])[0]!;
     const dy = home.yM - base.waypoints[0]!.yM;
     if (Math.abs(dy) < 1e-9) return base;
     return { ...base, waypoints: base.waypoints.map((w) => ({ ...w, yM: w.yM + dy })) };
+  }
+
+  private defaultStandbyPoint(): { xM: number; yM: number } {
+    const home =
+      standbyFormation(simTopology.teams()).find((s) => s.robot === this.opts.team) ??
+      standbyFormation([this.opts.team])[0]!;
+    return { xM: home.xM, yM: home.yM };
+  }
+
+  private staticHoldTrajectory(tShowUs: number): DispatchTrajectory {
+    return {
+      robot: this.opts.team,
+      source: 'planned',
+      revision: 0,
+      updatedAtUs: tShowUs,
+      taskId: `idle-${this.opts.team}`,
+      points: [
+        {
+          xM: this.curPose[0],
+          yM: this.curPose[1],
+          headingRad: this.curPose[2],
+          tShowUs,
+        },
+      ],
+    };
+  }
+
+  private advanceMotion(tShowUs: number, dtS: number, moving: boolean, estopped: boolean): void {
+    if (estopped || this.dispatchDirective === 'estop_locked') {
+      this.currentSpeedMps = 0;
+      return;
+    }
+    if (!moving || this.showPath === null) {
+      this.currentSpeedMps = 0;
+      return;
+    }
+
+    // 兼容模式：未启用调度指令且未配置场景时，严格保留原有 probe 路径时间采样语义
+    if (!this.dispatchEngaged && !this.opts.scenario) {
+      const p = poseOnPathAt(this.showPath, tShowUs * this.ladderScale);
+      if (p) {
+        const prevX = this.curPose[0];
+        const prevY = this.curPose[1];
+        this.curPose = [p.x, p.y, p.heading];
+        this.pathTimeUs = tShowUs * this.ladderScale;
+        this.currentSpeedMps = dtS > 1e-6 ? Math.hypot(p.x - prevX, p.y - prevY) / dtS : 0;
+      }
+      return;
+    }
+
+    // 调度/场景模式：检查安全停与吸球态，按 speedScale 沿原轨推进 pathTimeUs
+    const taskHoldsMotion =
+      this.taskState.phase === 'intaking' ||
+      this.taskState.phase === 'intake_stalled' ||
+      this.taskState.phase === 'cancelling_intake' ||
+      this.taskState.phase === 'stopped';
+    const directiveHoldsMotion =
+      this.dispatchDirective === 'single_stop_locked' ||
+      this.dispatchDirective === 'yield_hold';
+    const effectiveScale =
+      taskHoldsMotion || directiveHoldsMotion ? 0 : this.dispatchSpeedScale;
+
+    const pts = this.activeTrajectory.points;
+    const minT = pts[0]?.tShowUs ?? 0;
+    const maxT = pts[pts.length - 1]?.tShowUs ?? minT;
+
+    if (effectiveScale > 0 && dtS > 0) {
+      const dtPathUs = dtS * 1e6 * this.ladderScale * effectiveScale;
+      this.pathTimeUs = Math.max(minT, Math.min(maxT, this.pathTimeUs + dtPathUs));
+      const p = sampleTrajectoryAt(this.activeTrajectory, this.pathTimeUs);
+      if (p) {
+        this.curPose = [p.xM, p.yM, p.headingRad];
+      }
+      const baseV = trajectorySpeedAtMps(this.activeTrajectory, this.pathTimeUs);
+      this.currentSpeedMps = this.pathTimeUs >= maxT ? 0 : baseV * this.ladderScale * effectiveScale;
+    } else {
+      this.currentSpeedMps = 0;
+    }
+
+    // ---- 场景事件 1：YOLO 视觉识球并实时改线 ----
+    const yolo = this.opts.scenario?.yoloTrigger;
+    if (
+      yolo &&
+      !this.yoloTriggered &&
+      this.taskState.phase === 'following_route' &&
+      this.pathTimeUs >= yolo.triggerAtShowUs
+    ) {
+      this.yoloTriggered = true;
+      const rerouteTraj = buildLinearTrajectory({
+        robot: this.opts.team,
+        source: 'visual_reroute',
+        revision: this.activeTrajectory.revision + 1,
+        startAtUs: Math.round(this.pathTimeUs),
+        from: { xM: this.curPose[0], yM: this.curPose[1] },
+        to: { xM: yolo.targetBall.xM, yM: yolo.targetBall.yM },
+        speedMps: yolo.rerouteSpeedMps,
+        taskId: yolo.taskId,
+      });
+      this.activeTrajectory = rerouteTraj;
+      this.showPath = trajectoryToShowPath(rerouteTraj);
+      this.pathTimeUs = rerouteTraj.points[0]!.tShowUs;
+      this.taskState = {
+        taskId: yolo.taskId,
+        taskKind: 'vision_pickup',
+        phase: 'vision_rerouting',
+        intakeActive: false,
+        targetBall: { ...yolo.targetBall },
+        intakeFault: null,
+        lastCancelledTaskId: this.taskState.lastCancelledTaskId,
+        updatedAtUs: Math.round(tShowUs),
+      };
+      return;
+    }
+
+    // ---- 场景事件 2：抵达球位进入吸球，随后确定性触发吸球失败 ----
+    if (this.taskState.phase === 'vision_rerouting' && this.taskState.targetBall) {
+      const distToBall = Math.hypot(
+        this.curPose[0] - this.taskState.targetBall.xM,
+        this.curPose[1] - this.taskState.targetBall.yM,
+      );
+      const trajEndUs = this.activeTrajectory.points[this.activeTrajectory.points.length - 1]!.tShowUs;
+      if (distToBall <= 0.06 || this.pathTimeUs >= trajEndUs) {
+        if (yolo?.intake) {
+          this.intakeStartedAtShowUs = tShowUs;
+          this.currentSpeedMps = 0;
+          this.taskState = {
+            ...this.taskState,
+            phase: 'intaking',
+            intakeActive: true,
+            updatedAtUs: Math.round(tShowUs),
+          };
+        } else {
+          this.currentSpeedMps = 0;
+          this.taskState = {
+            ...this.taskState,
+            phase: 'completed',
+            intakeActive: false,
+            updatedAtUs: Math.round(tShowUs),
+          };
+        }
+        return;
+      }
+    }
+
+    if (
+      this.taskState.phase === 'intaking' &&
+      yolo?.intake &&
+      this.intakeStartedAtShowUs !== null
+    ) {
+      const elapsedUs = tShowUs - this.intakeStartedAtShowUs;
+      if (elapsedUs >= yolo.intake.failAfterMs * 1000) {
+        this.currentSpeedMps = 0;
+        this.taskState = {
+          ...this.taskState,
+          phase: 'intake_stalled',
+          intakeActive: true,
+          intakeFault: yolo.intake.faultReason,
+          updatedAtUs: Math.round(tShowUs),
+        };
+        return;
+      }
+    }
+
+    // ---- 切换任务完成后标记 completed ----
+    if (this.taskState.phase === 'switched_task') {
+      const trajEndUs = this.activeTrajectory.points[this.activeTrajectory.points.length - 1]!.tShowUs;
+      if (this.pathTimeUs >= trajEndUs) {
+        this.currentSpeedMps = 0;
+        this.taskState = {
+          ...this.taskState,
+          phase: 'completed',
+          intakeActive: false,
+          updatedAtUs: Math.round(tShowUs),
+        };
+      }
+    }
   }
 
   private tick(): void {
@@ -190,6 +641,7 @@ export class FakeRobot {
 
     const clockFresh =
       this.clock !== null && performance.now() - this.clock.arrivalMs < SHOW_CLOCK_TIMEOUT_MS;
+    const estopped = this.ds?.estopped ?? false;
     // 运动许可链（多重与，任何一环断即停，兜底方向单调）：DS 使能 ∧ NT 未冻结 ∧ 演出进行中
     const dsPermits = this.opts.freeRun || (this.ds?.enabled ?? false);
     const showPermits =
@@ -207,10 +659,12 @@ export class FakeRobot {
       this.curPose = [...this.poseAt(this.simSeconds)] as [number, number, number];
     } else if (this.showPath !== null && moving) {
       // 演出时钟驱动：样本间隔内本地推进，保持 20Hz 平滑
-      this.lastTShowUs = this.clock!.tShowUs + (performance.now() - this.clock!.arrivalMs) * 1000;
-      // §10.21:采样时刻 × 阶梯系数——5% 档 = 以 5% 速率沿路径推进（链路与极低速验证形态）
-      const p = poseOnPathAt(this.showPath, this.lastTShowUs * this.ladderScale);
-      if (p) this.curPose = [p.x, p.y, p.heading];
+      const nextTShowUs = this.clock!.tShowUs + (performance.now() - this.clock!.arrivalMs) * 1000;
+      const dtShowS = this.lastTShowUs > 0 ? Math.max(0, (nextTShowUs - this.lastTShowUs) / 1e6) : dt;
+      this.lastTShowUs = nextTShowUs;
+      this.advanceMotion(this.lastTShowUs, dtShowS, true, estopped);
+    } else {
+      this.currentSpeedMps = 0;
     }
     // 其余情况：就地保持（idle/stopped/held/断时钟/跳变/未使能——安全方向一律不动）
 
@@ -221,6 +675,13 @@ export class FakeRobot {
       [Math.round(this.lastTShowUs), this.curPose[0], this.curPose[1], this.curPose[2]],
     );
 
+    // 广播 §10.26 调度状态（上报有效轨迹、路径进度与吸球任务态；仅变更或运动时下发防空转）
+    const reportJson = JSON.stringify(this.getDispatchReport(Math.round(this.lastTShowUs)));
+    if (reportJson !== this.lastDispatchReportJson) {
+      this.lastDispatchReportJson = reportJson;
+      this.core.broadcastIntrinsic(this.dispatchStateEntry, ts, reportJson);
+    }
+
     const showState: 'idle' | 'armed' | 'running' | 'held' | 'stopped' =
       this.showPath === null ? (this.showStopped ? 'stopped' : 'idle')
       : !this.showStarted ? 'armed'
@@ -229,10 +690,10 @@ export class FakeRobot {
     const hJson = JSON.stringify({
       dsLinked: this.ds?.dsLinked ?? false,
       enabled: this.opts.freeRun ? true : (this.ds?.enabled ?? false),
-      estopped: this.ds?.estopped ?? false,
+      estopped,
       clockLinked: clockFresh,
       showState,
-      codeVersion: 'sim-0.5',
+      codeVersion: 'sim-0.6',
       fault: this.fault,
     });
     if (hJson !== this.lastHealthJson) {

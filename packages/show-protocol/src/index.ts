@@ -233,3 +233,5 @@ export * from './stage-zones.ts';
 export * from './vision-conflict.ts';
 export * from './keypad-dispatch.ts';
 export * from './lan-monitor.ts';
+// §10.26 运行时冲突预测、让行状态机与按键板任务流转（实现在 src/dispatch/，经此统一出口）
+export * from './dispatch/index.ts';
