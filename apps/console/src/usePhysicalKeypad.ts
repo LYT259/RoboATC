@@ -28,6 +28,7 @@ import {
   rebindKeypadAction,
   resolveKeypadActionToCommand,
   shouldHandlePhysicalKeyEvent,
+  shouldTriggerEstopDuringRebind,
   type PhysicalKeypadAction,
   type PhysicalKeypadBindings,
 } from './keypadMapping';
@@ -125,6 +126,14 @@ export function usePhysicalKeypad(opts: {
     }
   }, [bindings]);
 
+  // 切换为只读角色（导演组/后台）时立即退出自定义改键捕获态，防止滞留拦截键盘
+  useEffect(() => {
+    if (dispatch.readonlyMode) {
+      setRebindTarget(null);
+      setRebindError(null);
+    }
+  }, [dispatch.readonlyMode]);
+
   const executeAction = useCallback(
     (action: PhysicalKeypadAction, source: KeypadInputSource, codeLabel: string): KeypadCommandAck | null => {
       const d = dispatchRef.current;
@@ -188,9 +197,17 @@ export function usePhysicalKeypad(opts: {
   useEffect(() => {
     if (!enabled) return;
     const onKeyDown = (e: KeyboardEvent): void => {
-      // 1) 正在自定义改键模式：捕获下一次物理按键
+      // 1) 正在自定义改键模式：捕获下一次物理按键（绝不吞掉全场急停键，Issue #21）
       const reb = rebindRef.current;
       if (reb) {
+        if (shouldTriggerEstopDuringRebind(reb, e.code, bindingsRef.current)) {
+          e.preventDefault();
+          e.stopPropagation();
+          setRebindTarget(null);
+          setRebindError(null);
+          executeAction('global_estop', inferKeyboardInputSource(e.code), e.code);
+          return;
+        }
         e.preventDefault();
         e.stopPropagation();
         if (e.code === 'Escape') {
@@ -284,8 +301,9 @@ export function usePhysicalKeypad(opts: {
       const devices = await hid.requestDevice({ filters: [] });
       const dev = devices[0];
       if (!dev) return;
-      if (!dev.opened) await dev.open();
+      // 必须先断开清理旧连接再打开新设备（Issue #21：防止重选同一设备时把刚打开的设备又关掉）
       await disconnectWebHid();
+      if (!dev.opened) await dev.open();
 
       const listener = (ev: { data: DataView }) => {
         const action = parseWebHidKeypadReport(ev.data, DEFAULT_WEBHID_PROFILE);

@@ -220,6 +220,24 @@ export function shouldHandlePhysicalKeyEvent(opts: {
   return true;
 }
 
+/**
+ * 改键捕获态下的全场急停防吞键守卫（Issue #21）：
+ *  - `Space` 永远保留为顶层全场急停，任何改键态下按下均立即退出改键并触发全场急停；
+ *  - 正在为非急停动作改键时，按下当前绑定到 `global_estop` 的硬件键（如 F12 / Numpad0），
+ *    必须立即退出改键并触发全场急停，绝不允许被改键捕获吞掉。
+ */
+export function shouldTriggerEstopDuringRebind(
+  rebindTarget: PhysicalKeypadAction,
+  code: string,
+  bindings: PhysicalKeypadBindings,
+): boolean {
+  if (code === 'Space') return true;
+  if (rebindTarget !== 'global_estop' && bindings.global_estop.includes(code)) {
+    return true;
+  }
+  return false;
+}
+
 /** 将物理键码格式化为紧凑易读键帽文本 */
 export function formatKeyCodeLabel(code: string): string {
   if (code.startsWith('Numpad')) {

@@ -12,6 +12,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   LAN_HEARTBEAT_INTERVAL_MS,
+  LAN_HEARTBEAT_TIMEOUT_MS,
   LAN_MONITOR_DEFAULT_PORT,
   LAN_MONITOR_PROTOCOL_VERSION,
   validateLanClientMessage,
@@ -120,6 +121,19 @@ export function normalizeLanWsUrl(input: string): string {
   return `ws://${trimmed}`;
 }
 
+/** 判定 5900 局域网链路是否已超过心跳静默超时阈值（Issue #22） */
+export function isLanHeartbeatTimedOut(
+  lastInboundAtMs: number,
+  nowMs: number,
+  timeoutMs: number,
+): boolean {
+  if (!Number.isFinite(lastInboundAtMs) || !Number.isFinite(nowMs) || !Number.isFinite(timeoutMs)) {
+    return false;
+  }
+  if (timeoutMs <= 0) return false;
+  return nowMs - lastInboundAtMs > timeoutMs;
+}
+
 export interface UseLanMonitorOptions {
   enabled: boolean;
   url: string;
@@ -203,6 +217,8 @@ export function useLanMonitor(opts: UseLanMonitorOptions): LanMonitorClientApi {
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let unsubHeartbeat: (() => void) | null = null;
     let rejectedFatal = false;
+    let lastInboundAtMs = Date.now();
+    let heartbeatTimeoutMs: number = LAN_HEARTBEAT_TIMEOUT_MS;
 
     const connect = (): void => {
       if (stopped) return;
@@ -251,10 +267,18 @@ export function useLanMonitor(opts: UseLanMonitorOptions): LanMonitorClientApi {
           return;
         }
         const msg = parsed as LanServerMessage;
+        lastInboundAtMs = Date.now();
         switch (msg.type) {
           case 'lan.welcome': {
             if (msg.authState === 'authorized') {
               authorizedRef.current = true;
+              lastInboundAtMs = Date.now();
+              heartbeatTimeoutMs = Math.max(
+                500,
+                Number.isFinite(msg.heartbeatTimeoutMs) && msg.heartbeatTimeoutMs > 0
+                  ? msg.heartbeatTimeoutMs
+                  : LAN_HEARTBEAT_TIMEOUT_MS,
+              );
               setStatus('connected');
               setError(null);
               setPermissions(msg.permissions);
@@ -267,7 +291,7 @@ export function useLanMonitor(opts: UseLanMonitorOptions): LanMonitorClientApi {
               // 立即请求首帧完整快照
               sendValidated(ws, { type: 'lan.snapshot.request', terminalId });
 
-              // 启动基于 Worker 节拍的 lan.heartbeat（每拍 100ms）
+              // 启动基于 Worker 节拍的 lan.heartbeat 与静默断链监测（每拍 100ms，Issue #22）
               unsubHeartbeat?.();
               const intervalTicks = Math.max(
                 2,
@@ -275,10 +299,16 @@ export function useLanMonitor(opts: UseLanMonitorOptions): LanMonitorClientApi {
               );
               const sendHb = () => {
                 if (wsRef.current !== ws || ws.readyState !== WebSocket.OPEN) return;
+                const nowMs = Date.now();
+                if (isLanHeartbeatTimedOut(lastInboundAtMs, nowMs, heartbeatTimeoutMs)) {
+                  setError('heartbeat_timeout');
+                  ws.close(4000, 'heartbeat timeout');
+                  return;
+                }
                 sendValidated(ws, {
                   type: 'lan.heartbeat',
                   terminalId,
-                  sentAtMs: Date.now(),
+                  sentAtMs: nowMs,
                   seq: seqRef.current++,
                 });
               };
@@ -325,10 +355,11 @@ export function useLanMonitor(opts: UseLanMonitorOptions): LanMonitorClientApi {
         wsRef.current = null;
         if (rejectedFatal || ev.code === 4401 || ev.code === 4403) {
           setStatus('rejected');
-          if (!error && ev.reason) setError(ev.reason);
+          if (ev.reason) setError((prev) => prev ?? ev.reason);
           return;
         }
         setStatus('disconnected');
+        if (ev.code === 4000) setError((prev) => prev ?? 'heartbeat_timeout');
         if (!stopped) reconnectTimer = setTimeout(connect, 1500);
       };
     };
