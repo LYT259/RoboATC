@@ -23,6 +23,7 @@
     "tauri:build": "npm run tauri -w @roboatc/console -- build",
     "tauri:dev": "npm run tauri -w @roboatc/console -- dev",
     "regression": "node scripts/regression.mjs",
+    "rehearsal": "node scripts/show-dress-rehearsal.mjs",
     "aggregate": "npm run start -w @roboatc/aggregator",
     "release": "node scripts/make-release.mjs"
   },

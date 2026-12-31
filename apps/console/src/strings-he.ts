@@ -807,6 +807,13 @@ export const HE: Strings = {
   view3dPerimeter: 'היקף',
   view3dOverlaysTip: 'שכבות תלת-ממד של אזורים והיקף',
 
+  // טעינה מהירה של תבנית מופע ההדגמה Stage 5
+  wsShowcaseTitle: 'תבנית מופע הדגמה Stage 5 (2.5 דק׳ · 6 רובוטים)',
+  wsShowcaseLoad: 'טען מופע הדגמה של 6 רובוטים (2.5 דק׳)',
+  wsShowcaseHint: 'טעינה בלחיצה של מופע בן 150 שניות ב-4 מערכות (כניסה ← פתיחה סימטרית ← ברכה איטית באזור האינטראקציה ← חזרת סיום), כולל אזורי במה, היקף מאומת ו-16 סימני שמע / 11 סימני וידאו (מושבת קול באפליקציה כברירת מחדל).',
+  wsShowcaseTip: 'טען פרויקט הדגמה מובנה ל-6 רובוטים (9001–9006) למשך 150 שניות במצב מושתק',
+  wsShowcaseLoaded: (robots: number, durS: number, audioCues: number, videoCues: number) => `מופע ההדגמה נטען: ${robots} רובוטים · ${durS} ש׳ · ${audioCues} סימני שמע · ${videoCues} סימני וידאו (מושבת קול באפליקציה)`,
+
   // 错误边界（ErrorBoundary——类组件,经 getCurrentStrings() 读取）
   ebTitle: '⚠ שגיאת רינדור של הממשק',
   ebBody: 'multi-DS והרובוטים אינם מושפעים (תהליכים נפרדים). לחץ למטה לשחזור, או רענן את הדף.',

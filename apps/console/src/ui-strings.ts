@@ -814,6 +814,13 @@ export const S = {
   view3dPerimeter: '巡边',
   view3dOverlaysTip: '3D 舞台四区与巡边叠加层',
 
+  // Stage 5 2.5 分钟 6 机示范演出一键载入
+  wsShowcaseTitle: 'Stage 5 示范演出剧本（2.5 分钟 · 6 机）',
+  wsShowcaseLoad: '载入 2.5 分钟 6 机示范演出',
+  wsShowcaseHint: '一键载入 150 秒四幕编排（进退场入位 → 对称队形开场 → 互动区低速致意 → 终场汇合返场），含舞台四区、安全巡边与 16 音频 / 11 视频卡点，默认应用内静音。',
+  wsShowcaseTip: '载入内置 150s 6 机（9001–9006）示范工程并保持应用内静音',
+  wsShowcaseLoaded: (robots: number, durS: number, audioCues: number, videoCues: number) => `已载入示范演出：${robots} 机 · ${durS}s · 音频卡点 ${audioCues} · 视频卡点 ${videoCues}（应用内已静音）`,
+
   // 错误边界（ErrorBoundary——类组件,经 getCurrentStrings() 读取）
   ebTitle: '⚠ UI 渲染异常',
   ebBody: 'multi-DS 与机器人不受影响（独立进程）。点击下方恢复,或刷新页面。',

@@ -807,6 +807,13 @@ export const TR: Strings = {
   view3dPerimeter: 'Çevre',
   view3dOverlaysTip: '3B sahne bölgeleri ve çevre katmanları',
 
+  // Stage 5 2,5 dk · 6 robotluk gösteri tek tıkla yükleme
+  wsShowcaseTitle: 'Stage 5 Gösteri Şablonu (2,5 dk · 6 Robot)',
+  wsShowcaseLoad: '2,5 dk · 6 Robotluk Gösteriyi Yükle',
+  wsShowcaseHint: 'Tek tıkla 150 sn’lik 4 perdeli gösteriyi (giriş → simetrik açılış → etkileşim alanında yavaş selam → final dönüşü), sahne bölgelerini, doğrulanmış çevre yollarını ve 16 ses / 11 video işaretini yükler (uygulama içi varsayılan sessiz).',
+  wsShowcaseTip: 'Yerleşik 150 sn 6 robotlu (9001–9006) gösteri projesini uygulama içi sessiz yükle',
+  wsShowcaseLoaded: (robots: number, durS: number, audioCues: number, videoCues: number) => `Gösteri yüklendi: ${robots} robot · ${durS} sn · ${audioCues} ses işareti · ${videoCues} video işareti (uygulama içi sessiz)`,
+
   // 错误边界（ErrorBoundary——类组件,经 getCurrentStrings() 读取）
   ebTitle: '⚠ UI oluşturma hatası',
   ebBody: 'multi-DS ve robotlar etkilenmez (ayrı süreçler). Kurtarmak için aşağıya dokunun ya da sayfayı yenileyin.',

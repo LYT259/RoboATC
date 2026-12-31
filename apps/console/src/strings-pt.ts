@@ -807,6 +807,13 @@ export const PT: Strings = {
   view3dPerimeter: 'Perímetro',
   view3dOverlaysTip: 'Camadas 3D de zonas e perímetro',
 
+  // Carregamento rápido do show demo Stage 5 (2,5 min · 6 robôs)
+  wsShowcaseTitle: 'Modelo de demonstração Stage 5 (2,5 min · 6 robôs)',
+  wsShowcaseLoad: 'Carregar show demo de 2,5 min (6 robôs)',
+  wsShowcaseHint: 'Carrega em um clique um show de 150 s em 4 atos (entrada → abertura simétrica → saudação lenta na área interativa → retorno final) com zonas de palco, perímetro verificado e 16 marcas de áudio / 11 de vídeo (mudo no app por padrão).',
+  wsShowcaseTip: 'Carregar o projeto demo integrado de 150 s com 6 robôs (9001–9006) em modo mudo',
+  wsShowcaseLoaded: (robots: number, durS: number, audioCues: number, videoCues: number) => `Demo carregada: ${robots} robôs · ${durS}s · ${audioCues} marcas de áudio · ${videoCues} de vídeo (mudo no app)`,
+
   // 错误边界（ErrorBoundary——类组件,经 getCurrentStrings() 读取）
   ebTitle: '⚠ Erro de renderização da interface',
   ebBody: 'O multi-DS e os robôs não são afetados (processos independentes). Clique abaixo para recuperar ou recarregue a página.',

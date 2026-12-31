@@ -807,6 +807,13 @@ export const FR: Strings = {
   view3dPerimeter: 'Périmètre',
   view3dOverlaysTip: 'Calques 3D des zones et du périmètre',
 
+  // Chargement rapide du modèle de démo Stage 5 (2,5 min · 6 robots)
+  wsShowcaseTitle: 'Modèle de démonstration Stage 5 (2,5 min · 6 robots)',
+  wsShowcaseLoad: 'Charger la démo 6 robots (2,5 min)',
+  wsShowcaseHint: 'Charge en un clic un spectacle de 150 s en 4 actes (entrée → ouverture symétrique → salut lent en zone interactive → retour final) avec zones, périmètre vérifié et 16 repères audio / 11 vidéo (muet dans l’app par défaut).',
+  wsShowcaseTip: 'Charger le projet démo intégré de 150 s à 6 robots (9001–9006) en mode muet',
+  wsShowcaseLoaded: (robots: number, durS: number, audioCues: number, videoCues: number) => `Démo chargée : ${robots} robots · ${durS}s · ${audioCues} repères audio · ${videoCues} vidéo (muet dans l’app)`,
+
   // 错误边界（ErrorBoundary——类组件,经 getCurrentStrings() 读取）
   ebTitle: '⚠ Erreur de rendu de l\'interface',
   ebBody: 'multi-DS et les robots ne sont pas touchés (processus indépendants). Cliquez ci-dessous pour récupérer, ou rechargez la page.',
