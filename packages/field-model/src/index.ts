@@ -769,3 +769,5 @@ export * from './externalImport.ts';
 export * from './showFile.ts';
 // Stage 5 首版 2.5 分钟 6 机示范演出工程模板与离线节拍音轨生成器
 export * from './demoShowTemplate.ts';
+// §10.2 标准 OSC 1.0 时间码、QLab 兼容映射、急停 fail-closed 与调度状态机
+export * from './oscTimecode.ts';

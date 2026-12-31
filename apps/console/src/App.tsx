@@ -98,6 +98,12 @@ const LinkQualityPanelLazy = lazy(() =>
 const TopicBrowserPanelLazy = lazy(() =>
   import('./TopicBrowserPanel').then((m) => ({ default: m.TopicBrowserPanel })),
 );
+const ReplayMediaPanelLazy = lazy(() =>
+  import('./ReplayMediaBar').then((m) => ({ default: m.ReplayMediaPanel })),
+);
+const OscOutputPanelLazy = lazy(() =>
+  import('./OscOutputPanel').then((m) => ({ default: m.OscOutputPanel })),
+);
 const PINNED_TOPIC_COLORS = ['var(--c1)', 'var(--c2)', 'var(--c3)', 'var(--c4)', 'var(--c5)', 'var(--c6)'] as const;
 // exportSave 按需动态导入(浏览器模式永不加载 Tauri 插件)
 
@@ -2135,6 +2141,30 @@ export function App() {
             multiDs.send({ type: 'enableAll' });
             show.start();
           }}
+          oscOutputSlot={(
+            <Suspense fallback={null}>
+              <OscOutputPanelLazy
+                showId={activeShow.id}
+                showState={
+                  globalEstopLatched
+                    ? 'estopped'
+                    : show.phase === 'running'
+                      ? 'running'
+                      : show.phase === 'held'
+                        ? 'held'
+                        : 'idle'
+                }
+                showTimeS={audioClockShowS}
+                playing={audioClockPlaying && !globalEstopLatched}
+                speedScale={show.speed}
+                estopActive={globalEstopLatched}
+                audioTrack={audioSync.track}
+                videoTrack={videoSync.track}
+                onTriggerGlobalEstop={estopAll}
+                i18n={S}
+              />
+            </Suspense>
+          )}
           linkQualitySlot={(
             <div className="lq-diag-stack">
               <Suspense fallback={null}>
@@ -2426,7 +2456,22 @@ export function App() {
       )}
 
       {replayData ? (
-        <ReplayBarSection S={S} replayData={replayData} replay={replay} />
+        <ReplayBarSection
+          S={S}
+          replayData={replayData}
+          replay={replay}
+          mediaSyncSlot={(
+            <Suspense fallback={null}>
+              <ReplayMediaPanelLazy
+                replay={replay}
+                replayData={replayData}
+                audioTrack={audioSync.track}
+                videoTrack={videoSync.track}
+                i18n={S}
+              />
+            </Suspense>
+          )}
+        />
       ) : null}
 
       {editMode && !replayActive ? (
