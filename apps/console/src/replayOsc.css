@@ -521,3 +521,10 @@
   background: var(--bg-elev);
   color: var(--text-dim);
 }
+
+.ro-tag.trans-blocked {
+  border-color: var(--bad-border);
+  background: var(--bad-soft);
+  color: var(--bad);
+  font-weight: 600;
+}

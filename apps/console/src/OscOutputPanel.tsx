@@ -34,7 +34,7 @@ const MAX_MONITOR_ENTRIES = 80;
 export interface OscMonitorEntry {
   seq: number;
   tsMs: number;
-  transport: 'udp' | 'local';
+  transport: 'udp' | 'local' | 'blocked';
   category: 'timecode' | 'cue' | 'state' | 'estop';
   address: string;
   summary: string;
@@ -224,15 +224,17 @@ export function OscOutputPanel({
   const [monitorPaused, setMonitorPaused] = useState(false);
   const [statsTick, setStatsTick] = useState(0);
 
-  const schedulerRef = useRef<OscTimecodeScheduler>(
-    new OscTimecodeScheduler({
+  const schedulerRef = useRef<OscTimecodeScheduler | null>(null);
+  if (schedulerRef.current === null) {
+    schedulerRef.current = new OscTimecodeScheduler({
       preset,
       fps,
       timecodeHz,
       useBundles,
       qlabWorkspaceId: qlabWorkspaceId || undefined,
-    }),
-  );
+    });
+  }
+  const scheduler = schedulerRef.current;
   const wsRef = useRef<WebSocket | null>(null);
   const logSeqRef = useRef(1);
   const monitorPausedRef = useRef(monitorPaused);
@@ -254,7 +256,7 @@ export function OscOutputPanel({
 
   // 同步调度器参数与远端桥接目标
   useEffect(() => {
-    schedulerRef.current.updateConfig({
+    scheduler.updateConfig({
       preset,
       fps,
       timecodeHz,
@@ -271,7 +273,7 @@ export function OscOutputPanel({
         }),
       );
     }
-  }, [preset, fps, timecodeHz, useBundles, qlabWorkspaceId, validatedTarget]);
+  }, [scheduler, preset, fps, timecodeHz, useBundles, qlabWorkspaceId, validatedTarget]);
 
   const appendMonitor = useCallback(
     (messages: OscMessage[], packets: Uint8Array[], transport: 'udp' | 'local') => {
@@ -348,8 +350,63 @@ export function OscOutputPanel({
       ws.addEventListener('message', (ev) => {
         if (typeof ev.data !== 'string') return;
         try {
-          const msg = JSON.parse(ev.data) as { type?: string; error?: string };
-          if (msg.type === 'error' && msg.error) {
+          const msg = JSON.parse(ev.data) as {
+            type?: string;
+            error?: string;
+            estopLatched?: boolean;
+            reason?: string;
+            address?: string;
+          };
+          if (msg.type === 'status') {
+            // Fail-Closed：重连到已处于急停锁存态的桥接时，立即同步锁存本地调度器与告警横幅
+            if (msg.estopLatched === true) {
+              scheduler.latchExternalEstop();
+              setEstopLatched(true);
+              setConfirmingUnlock(false);
+              setBridgeError('远端 UDP 桥接处于急停锁存态，已同步锁定本地输出（须两步确认解除）');
+              setStatsTick((n) => n + 1);
+            }
+          } else if (msg.type === 'blocked') {
+            if (msg.reason === 'estop_latched') {
+              scheduler.latchExternalEstop();
+              setEstopLatched(true);
+              setConfirmingUnlock(false);
+            }
+            const addr = typeof msg.address === 'string' && msg.address ? msg.address : '(unknown)';
+            const reason = typeof msg.reason === 'string' && msg.reason ? msg.reason : 'blocked';
+            setBridgeError(`桥接已拦截 ${addr}（原因：${reason}）`);
+            if (!monitorPausedRef.current) {
+              const nowMs = Date.now();
+              setMonitorEntries((prev) => {
+                const idx = prev.findIndex(
+                  (e) => e.transport === 'udp' && e.address === addr && nowMs - e.tsMs < 2000,
+                );
+                if (idx >= 0) {
+                  const next = [...prev];
+                  const orig = next[idx]!;
+                  next[idx] = {
+                    ...orig,
+                    transport: 'blocked',
+                    category: 'estop',
+                    summary: `[BLOCKED:${reason}] ${orig.summary}`,
+                    bytes: 0,
+                  };
+                  return next;
+                }
+                const blockedEntry: OscMonitorEntry = {
+                  seq: logSeqRef.current++,
+                  tsMs: nowMs,
+                  transport: 'blocked',
+                  category: 'estop',
+                  address: addr,
+                  summary: `[BLOCKED:${reason}] ${addr}`,
+                  bytes: 0,
+                };
+                return [blockedEntry, ...prev].slice(0, MAX_MONITOR_ENTRIES);
+              });
+            }
+            setStatsTick((n) => n + 1);
+          } else if (msg.type === 'error' && msg.error) {
             setBridgeError(msg.error);
           }
         } catch {
@@ -374,7 +431,7 @@ export function OscOutputPanel({
       setBridgeError(err instanceof Error ? err.message : String(err));
       setBridgeStatus('offline');
     }
-  }, [bridgeUrl, disconnectBridge, validatedTarget]);
+  }, [bridgeUrl, disconnectBridge, scheduler, validatedTarget]);
 
   // 组件卸载自动断开 WebSocket
   useEffect(() => disconnectBridge, [disconnectBridge]);
@@ -382,7 +439,7 @@ export function OscOutputPanel({
   // 调度主循环：响应演出时钟 / 状态 / 卡点 / 急停
   useEffect(() => {
     if (!outputEnabled && !estopActive) return;
-    const out = schedulerRef.current.tick({
+    const out = scheduler.tick({
       showId,
       state: showState,
       showTimeS,
@@ -392,7 +449,7 @@ export function OscOutputPanel({
       estopActive,
       cues,
     });
-    const snap = schedulerRef.current.getSnapshot();
+    const snap = scheduler.getSnapshot();
     setEstopLatched(snap.estopLatched);
     if (out.messages.length > 0) {
       const transport = sendPacketsToBridge(out.packets);
@@ -407,6 +464,7 @@ export function OscOutputPanel({
     estopActive,
     outputEnabled,
     playing,
+    scheduler,
     sendPacketsToBridge,
     showId,
     showState,
@@ -423,7 +481,7 @@ export function OscOutputPanel({
 
   const handleEstopPanic = () => {
     setConfirmingUnlock(false);
-    const out = schedulerRef.current.triggerEstop({
+    const out = scheduler.triggerEstop({
       reason: 'osc-panel-estop',
       showTimeS,
       showId,
@@ -452,9 +510,10 @@ export function OscOutputPanel({
   const handleConfirmClearLatch = () => {
     // 安全不变量：上游仍处于急停态时严禁提前解除 OSC 急停锁存
     if (estopActive) return;
-    if (!schedulerRef.current.clearEstopLatch(true)) return;
+    if (!scheduler.clearEstopLatch(true)) return;
     setEstopLatched(false);
     setConfirmingUnlock(false);
+    setBridgeError(null);
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: 'clearEstop', confirmed: true }));
@@ -485,7 +544,7 @@ export function OscOutputPanel({
     appendMonitor(msgs, pkts, transport);
   };
 
-  const snap = schedulerRef.current.getSnapshot();
+  const snap = scheduler.getSnapshot();
   // statsTick 用于保证快照统计在急停拦截或重置后重渲染
   void statsTick;
 

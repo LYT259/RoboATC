@@ -994,6 +994,17 @@ export class OscTimecodeScheduler {
   }
 
   /**
+   * 同步外部桥接/上游已处于急停锁存的 Fail-Closed 状态（不重发网络包，仅锁存本地调度器）。
+   * 锁存后阻断一切常规卡点与时间码发送，须显式 `clearEstopLatch(true)` 才可解除。
+   */
+  latchExternalEstop(): void {
+    this.estopLatched = true;
+    this.lastState = 'estopped';
+    this.firedCueKeys.clear();
+    this.lastTimecodeSentWallMs = null;
+  }
+
+  /**
    * 显式解除急停锁存（必须 `confirmed === true`）。
    * 解除后仅落回 `stopped` 态并清空去重集合，绝不自动下发 `/start`、`/resume` 或任何卡点。
    */

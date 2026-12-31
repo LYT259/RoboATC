@@ -43,6 +43,8 @@ const UDP_PORT_ALT = Number(process.env.REPLAY_OSC_UDP_ALT_PORT ?? 18313);
 const WS_PORT = Number(process.env.REPLAY_OSC_WS_PORT ?? 18322);
 const SELF_TEST_UDP_PORT = Number(process.env.REPLAY_OSC_SELFTEST_UDP ?? 18314);
 const SELF_TEST_WS_PORT = Number(process.env.REPLAY_OSC_SELFTEST_WS ?? 18324);
+const LEAK_TEST_UDP_PORT = Number(process.env.REPLAY_OSC_LEAKTEST_UDP ?? 18315);
+const LEAK_TEST_WS_PORT = Number(process.env.REPLAY_OSC_LEAKTEST_WS ?? 18325);
 
 let pass = 0;
 let fail = 0;
@@ -299,6 +301,16 @@ ok(
   hookSrc.includes('DEFAULT_REPLAY_MEDIA_MUTED') && hookSrc.includes('URL.revokeObjectURL'),
 );
 
+const oscPanelSrc = readFileSync(new URL('../src/OscOutputPanel.tsx', import.meta.url), 'utf8');
+ok(
+  'OscOutputPanel 惰性初始化 scheduler（不随 10~60Hz 渲染重复构造）且同步处理桥接 status/blocked 急停锁存',
+  oscPanelSrc.includes('useRef<OscTimecodeScheduler | null>(null)') &&
+    !oscPanelSrc.includes('useRef<OscTimecodeScheduler>(') &&
+    oscPanelSrc.includes('scheduler.latchExternalEstop()') &&
+    oscPanelSrc.includes("msg.type === 'blocked'") &&
+    oscPanelSrc.includes("transport: 'blocked'"),
+);
+
 // ============================================================
 // 5. osc-udp-bridge.mjs 真实本地 UDP 回环往返测试（隔离端口 18312..18324）
 // ============================================================
@@ -330,13 +342,22 @@ const bindUdp = (sock, port) =>
 await bindUdp(sockPrimary, UDP_PORT_PRIMARY);
 await bindUdp(sockAlt, UDP_PORT_ALT);
 
+const rxDecodeErrors = [];
 sockPrimary.on('message', (buf) => {
-  const u8 = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
-  udpRxPrimary.push(decodeOscPacket(u8));
+  try {
+    const u8 = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+    udpRxPrimary.push(decodeOscPacket(u8));
+  } catch (err) {
+    rxDecodeErrors.push(String(err));
+  }
 });
 sockAlt.on('message', (buf) => {
-  const u8 = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
-  udpRxAlt.push(decodeOscPacket(u8));
+  try {
+    const u8 = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+    udpRxAlt.push(decodeOscPacket(u8));
+  } catch (err) {
+    rxDecodeErrors.push(String(err));
+  }
 });
 
 let bridge = null;
@@ -446,12 +467,40 @@ try {
   );
   ok(
     '动态切换 UDP 目标、#bundle 传输、急停 /roboatc/estop + /panic 瞬发与桥接锁存阻断全通过',
-    blockedByBridge &&
+    rxDecodeErrors.length === 0 &&
+      blockedByBridge &&
       udpRxAlt.length === countBeforeBlocked &&
       udpRxAlt.some((p) => p.kind === 'bundle' && p.bundle.elements.length === 2) &&
       udpRxAlt.some((p) => p.kind === 'message' && p.message.address === '/roboatc/estop') &&
       udpRxAlt.some((p) => p.kind === 'message' && p.message.address === '/panic'),
-    `altRx=${udpRxAlt.length}, blocked=${blockedByBridge}`,
+    `altRx=${udpRxAlt.length}, blocked=${blockedByBridge}, decodeErr=${rxDecodeErrors.length}`,
+  );
+
+  // 重连到已急停锁存的桥接：首包 status 必须携带 estopLatched === true（Fail-Closed）
+  const reconnectClient = new WebSocket(`ws://127.0.0.1:${bridge.wsPort}`);
+  const firstStatus = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('reconnect_status_timeout')), 2000);
+    reconnectClient.addEventListener(
+      'message',
+      (ev) => {
+        clearTimeout(timer);
+        resolve(JSON.parse(String(ev.data)));
+      },
+      { once: true },
+    );
+    reconnectClient.addEventListener(
+      'error',
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+      { once: true },
+    );
+  });
+  reconnectClient.close();
+  ok(
+    '重连已急停锁存桥接时首包 status 立即下发 estopLatched === true',
+    firstStatus.type === 'status' && firstStatus.estopLatched === true,
   );
 } finally {
   if (wsClient && wsClient.readyState !== WebSocket.CLOSED) {
@@ -464,7 +513,32 @@ try {
   await new Promise((resolve) => sockAlt.close(() => resolve()));
 }
 
-// 5c. 实查测试端口 100% 释放（逐个重新绑定即刻关闭）
+// 5c. 异常路径防泄漏：WS 端口冲突（EADDRINUSE）时必须回滚释放已绑定的 UDP 套接字
+let holderBridge = null;
+let secondFailed = false;
+try {
+  holderBridge = await startOscUdpBridge({
+    wsHost: '127.0.0.1',
+    wsPort: LEAK_TEST_WS_PORT,
+    targetHost: '127.0.0.1',
+    targetPort: UDP_PORT_PRIMARY,
+  });
+  try {
+    await startOscUdpBridge({
+      wsHost: '127.0.0.1',
+      wsPort: LEAK_TEST_WS_PORT,
+      listenUdpPort: LEAK_TEST_UDP_PORT,
+      targetHost: '127.0.0.1',
+      targetPort: UDP_PORT_PRIMARY,
+    });
+  } catch {
+    secondFailed = true;
+  }
+} finally {
+  if (holderBridge) await holderBridge.close();
+}
+
+// 5d. 实查测试端口 100% 释放（含失败回滚后的 LEAK_TEST_UDP_PORT）
 async function assertUdpPortFree(port) {
   const probe = dgram.createSocket('udp4');
   try {
@@ -482,6 +556,13 @@ async function assertUdpPortFree(port) {
     });
   }
 }
+
+const leakPortFree = await assertUdpPortFree(LEAK_TEST_UDP_PORT);
+ok(
+  `WS 端口冲突启动失败时自动回滚释放已绑 UDP 端口（${LEAK_TEST_UDP_PORT} 零泄漏）`,
+  secondFailed && leakPortFree,
+  `secondFailed=${secondFailed}, leakPortFree=${leakPortFree}`,
+);
 
 const allUdpFree =
   (await assertUdpPortFree(UDP_PORT_PRIMARY)) &&

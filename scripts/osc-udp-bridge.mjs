@@ -113,23 +113,34 @@ export async function startOscUdpBridge(options = {}) {
   let closed = false;
 
   const udpSocket = dgram.createSocket('udp4');
-  await new Promise((resolve, reject) => {
-    const onErr = (err) => {
-      udpSocket.off('listening', onListen);
-      reject(err);
-    };
-    const onListen = () => {
-      udpSocket.off('error', onErr);
-      resolve();
-    };
-    udpSocket.once('error', onErr);
-    udpSocket.once('listening', onListen);
-    if (udpBindHost) {
-      udpSocket.bind(listenUdpPort, udpBindHost);
-    } else {
-      udpSocket.bind(listenUdpPort);
-    }
-  });
+  try {
+    await new Promise((resolve, reject) => {
+      const onErr = (err) => {
+        udpSocket.off('listening', onListen);
+        reject(err);
+      };
+      const onListen = () => {
+        udpSocket.off('error', onErr);
+        resolve();
+      };
+      udpSocket.once('error', onErr);
+      udpSocket.once('listening', onListen);
+      if (udpBindHost) {
+        udpSocket.bind(listenUdpPort, udpBindHost);
+      } else {
+        udpSocket.bind(listenUdpPort);
+      }
+    });
+  } catch (err) {
+    await new Promise((resolve) => {
+      try {
+        udpSocket.close(() => resolve());
+      } catch {
+        resolve();
+      }
+    });
+    throw err;
+  }
   udpSocket.on('error', () => {
     errorsCount += 1;
   });
@@ -317,19 +328,45 @@ export async function startOscUdpBridge(options = {}) {
     });
   });
 
-  await new Promise((resolve, reject) => {
-    const onErr = (err) => {
-      httpServer.off('listening', onListen);
-      reject(err);
-    };
-    const onListen = () => {
-      httpServer.off('error', onErr);
-      resolve();
-    };
-    httpServer.once('error', onErr);
-    httpServer.once('listening', onListen);
-    httpServer.listen(wsPort, wsHost);
-  });
+  try {
+    await new Promise((resolve, reject) => {
+      const onErr = (err) => {
+        httpServer.off('listening', onListen);
+        reject(err);
+      };
+      const onListen = () => {
+        httpServer.off('error', onErr);
+        resolve();
+      };
+      httpServer.once('error', onErr);
+      httpServer.once('listening', onListen);
+      httpServer.listen(wsPort, wsHost);
+    });
+  } catch (err) {
+    closed = true;
+    await new Promise((resolve) => {
+      try {
+        wss.close(() => resolve());
+      } catch {
+        resolve();
+      }
+    });
+    await new Promise((resolve) => {
+      try {
+        httpServer.close(() => resolve());
+      } catch {
+        resolve();
+      }
+    });
+    await new Promise((resolve) => {
+      try {
+        udpSocket.close(() => resolve());
+      } catch {
+        resolve();
+      }
+    });
+    throw err;
+  }
   httpServer.on('error', () => {
     errorsCount += 1;
   });
@@ -374,15 +411,23 @@ export async function runSelfTest(opts = {}) {
   const udpPort = opts.udpPort ?? DEFAULT_SELF_TEST_UDP_PORT;
   const wsPort = opts.wsPort ?? DEFAULT_SELF_TEST_WS_PORT;
   const received = [];
+  const decodeErrors = [];
 
   const receiver = dgram.createSocket('udp4');
   await new Promise((resolve, reject) => {
     receiver.once('error', reject);
     receiver.bind(udpPort, '127.0.0.1', () => resolve());
   });
+  receiver.on('error', (err) => {
+    decodeErrors.push(err instanceof Error ? err.message : String(err));
+  });
   receiver.on('message', (buf) => {
-    const bytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
-    received.push(decodeOscPacket(bytes));
+    try {
+      const bytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+      received.push(decodeOscPacket(bytes));
+    } catch (err) {
+      decodeErrors.push(err instanceof Error ? err.message : String(err));
+    }
   });
 
   let bridge = null;
@@ -473,6 +518,9 @@ export async function runSelfTest(opts = {}) {
     const hasPanic = received.some((p) => p.kind === 'message' && p.message.address === '/panic');
     const hasPostClear = received.some((p) => p.kind === 'message' && p.message.address === '/cue/100/start');
 
+    if (decodeErrors.length > 0) {
+      throw new Error(`自检 UDP 接收端解码异常：${decodeErrors.join('; ')}`);
+    }
     if (!hasTimecode || !hasBundle || !hasEstop || !hasPanic || !hasPostClear) {
       throw new Error(`自检报文不完整：${JSON.stringify(addresses)}`);
     }

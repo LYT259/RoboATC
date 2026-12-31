@@ -378,4 +378,15 @@ test('边界安全：深层嵌套 #bundle 深度保护、notifySeek/notifyStop �
   assert.ok(e1.messages.some((m) => m.address === '/panic'));
   assert.ok(e2.messages.some((m) => m.address === '/panic'));
   assert.equal(qlabSched.getSnapshot().stats.estopsSent, 2);
+
+  // 外部桥接已急停锁存时调用 latchExternalEstop：不重复递增 estopsSent，立即 fail-closed 拦截后续卡点
+  const extSched = new OscTimecodeScheduler({ preset: 'dual', timecodeHz: 10 });
+  extSched.latchExternalEstop();
+  assert.equal(extSched.getSnapshot().estopLatched, true);
+  assert.equal(extSched.getSnapshot().stats.estopsSent, 0);
+  const blocked = extSched.tick({ showId: 'q', state: 'running', showTimeS: 1.5, playing: true, wallNowMs: 2000, estopActive: false, cues });
+  assert.equal(blocked.suppressedByEstop, true);
+  assert.equal(blocked.messages.length, 0);
+  assert.equal(extSched.clearEstopLatch(true), true);
+  assert.equal(extSched.getSnapshot().estopLatched, false);
 });
