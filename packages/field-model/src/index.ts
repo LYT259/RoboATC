@@ -763,5 +763,7 @@ export * from './perimeter.ts';
 export * from './perimeterCheck.ts';
 // §10.11 真实视频同步播放、元数据校验、视频卡点与独立舞台 LED 大屏同步协议
 export * from './videoTrack.ts';
+// §10.9 外部路径导入、PathPlanner settings.json 双代伴读与保险杠安全裕度 OBB-SAT 干涉检查
+export * from './externalImport.ts';
 // §10.24 演出工程文件四要素（实现在 showFile.ts,经此统一出口）
 export * from './showFile.ts';

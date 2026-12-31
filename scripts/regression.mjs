@@ -111,7 +111,7 @@ if (!skipGui) {
     waitHttp('http://localhost:5173/', 15_000);
     spawnSync('sleep 6', { shell: true }); // sim/ds 端口就绪余量
     let allOk = true;
-    for (const s of ['i18n-gui-smoke', 'fieldmap-smoke', 'editor-undo-smoke', 'formation-smoke', 'editor-preview-smoke', 'rehearse-smoke', 'heading-smoke', 'time-drag-smoke', 'preflight-smoke', 'perimeter-check-smoke', 'firstrun-smoke', 'sim-realism-smoke', 'showbundle-smoke', 'batch1-smoke', 'batch2-smoke', 'batch3-smoke', 'v14-smoke', 'v16-smoke', 'v17-smoke', 'export-replay-roundtrip', 'drytest-smoke', 'ladder-smoke', 'diag-smoke', 'fourelements-smoke', 'audio-sync-smoke', 'video-sync-smoke', 'keypad-mapping-smoke', 'robots-custom-smoke', 'e2e-four-modules-smoke']) {
+    for (const s of ['i18n-gui-smoke', 'fieldmap-smoke', 'editor-undo-smoke', 'formation-smoke', 'editor-preview-smoke', 'rehearse-smoke', 'heading-smoke', 'time-drag-smoke', 'preflight-smoke', 'perimeter-check-smoke', 'firstrun-smoke', 'sim-realism-smoke', 'showbundle-smoke', 'batch1-smoke', 'batch2-smoke', 'batch3-smoke', 'v14-smoke', 'v16-smoke', 'v17-smoke', 'export-replay-roundtrip', 'drytest-smoke', 'ladder-smoke', 'diag-smoke', 'fourelements-smoke', 'audio-sync-smoke', 'video-sync-smoke', 'external-import-smoke', 'keypad-mapping-smoke', 'robots-custom-smoke', 'e2e-four-modules-smoke']) {
       const r = spawnSync(`node scripts/${s}.mjs`, {
         shell: true,
         cwd: CONSOLE,
