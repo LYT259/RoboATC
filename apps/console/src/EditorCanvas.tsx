@@ -12,7 +12,8 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import { DEFAULT_FOOTPRINT, DEFAULT_FIELD_MAP, stageGeofence, type FieldMap, type Show, type StageObstacle, type Waypoint } from '@roboatc/field-model';
-import type { RobotId } from '@roboatc/show-protocol';
+import type { RobotId, StageZoneConfig } from '@roboatc/show-protocol';
+import { zoneToSvgPath } from './stageZoneGeometry';
 import type { PathEditor } from './usePathEditor';
 import { useI18n } from './i18n';
 import { FieldBackdrop, FieldGrid } from './FieldBackdrop';
@@ -39,6 +40,7 @@ export function EditorCanvas({
   obstacles = [],
   obstacleMode = false,
   onToggleObstacle,
+  stageZones,
 }: {
   editor: PathEditor;
   running: boolean;
@@ -53,6 +55,8 @@ export function EditorCanvas({
   /** 障碍编辑模式（点击放置/移除） */
   obstacleMode?: boolean;
   onToggleObstacle?: (xM: number, yM: number) => void;
+  /** 舞台四区只读参考底图（§10.26） */
+  stageZones?: StageZoneConfig;
 }): JSX.Element {
   const { S } = useI18n();
   const fieldMap = map ?? DEFAULT_FIELD_MAP;
@@ -149,6 +153,18 @@ export function EditorCanvas({
       </g>
       {/* 场地底图 + AprilTag（编辑器与主画布同一地图,单一来源） */}
       <FieldBackdrop map={fieldMap} />
+      {stageZones && (
+        <g className="editor-stage-zones" opacity="0.55" pointerEvents="none">
+          {stageZones.zones.map((z) => (
+            <path
+              key={z.id}
+              d={zoneToSvgPath(z)}
+              fillRule="evenodd"
+              className={`atc-zone-poly kind-${z.kind}`}
+            />
+          ))}
+        </g>
+      )}
       <FieldGrid w={w} d={d} unit={unit} />
       <rect x={-w / 2} y={-d / 2} width={w} height={d} className="stage-border" />
       <rect
