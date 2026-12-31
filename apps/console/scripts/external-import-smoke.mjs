@@ -304,6 +304,45 @@ try {
   const lastJsonInputTestId = await page.locator('input[type="file"][accept*="json"]').last().getAttribute('data-testid');
   ok('末尾 json file input 保持为演出配置包入口（兼容 showbundle-smoke）', lastJsonInputTestId === null, `data-testid=${lastJsonInputTestId}`);
 
+  // ---- 6. MAX_ROBOTS（9 台上限）防第 10 台幽灵路径拦截 ----
+  const capCtx = await browser.newContext({ viewport: { width: 1360, height: 900 }, colorScheme: 'dark' });
+  await capCtx.addInitScript(() => {
+    localStorage.setItem('roboatc.lang', 'zh-CN');
+    localStorage.setItem('roboatc.firstrun.v1', 'done');
+    localStorage.setItem('roboatc.audio.muted', 'on');
+    localStorage.setItem('roboatc.video.muted', 'on');
+    localStorage.setItem('roboatc.robots.active', '[9001,9002,9003,9004,9005,9006,9007,9008,9009]');
+    localStorage.removeItem('roboatc.robots.footprints.v1');
+    localStorage.removeItem('roboatc.show.autosave');
+  });
+  const capPage = await capCtx.newPage();
+  capPage.on('pageerror', (err) => pageErrors.push(err.message));
+  await capPage.goto(`${BASE_URL}/?muteAudio=1&muteVideo=1`);
+  await capPage.locator('.rail').waitFor();
+  const capPanel = capPage.locator('[data-testid="external-import-panel"]').first();
+  await capPanel.waitFor();
+  await capPanel.locator('[data-testid="external-import-path-input"]').setInputFiles({
+    name: 'tenth-robot.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(safePathJson, 'utf8'),
+  });
+  await capPanel.locator('[data-testid="external-import-summary"]', { hasText: 'roboatc-path' }).waitFor({ timeout: 5000 });
+  await capPanel.locator('[data-testid="external-import-custom-team"]').fill('8810');
+  await capPanel.locator('[data-testid="external-import-apply"]').click();
+  await capPage.locator('.editor-msg', { hasText: '上限' }).first().waitFor({ timeout: 5000 });
+  const capState = await capPage.evaluate(() => ({
+    active: JSON.parse(localStorage.getItem('roboatc.robots.active') ?? '[]'),
+    fp: JSON.parse(localStorage.getItem('roboatc.robots.footprints.v1') ?? '{}'),
+    show: JSON.parse(localStorage.getItem('roboatc.show.autosave') ?? '{"paths":[]}'),
+  }));
+  ok('已达 9 台上限时拒绝第 10 台自定义队号且不写入幽灵路径或足迹',
+    capState.active.length === 9 &&
+      !capState.active.includes(8810) &&
+      !('8810' in capState.fp) &&
+      !capState.show.paths.some((p) => p.robot === 8810),
+    JSON.stringify(capState));
+  await capCtx.close();
+
   ok('全程零未捕获页面异常', pageErrors.length === 0, pageErrors.join('; '));
 } finally {
   await browser.close();

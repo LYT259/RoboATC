@@ -33,6 +33,7 @@ import { FieldBackdrop, FieldGrid } from './FieldBackdrop';
 import { useFieldMap } from './useFieldMap';
 import { isTauriShell } from './useBackends';
 import { loadActive, saveActive, loadTargets, saveTargets, MAX_ROBOTS, type RobotTarget } from './robotRegistry';
+import { persistedSet } from './appStorage';
 import { useUnitPref, FT_M, IN_M } from './unitPref';
 import { useResolvedTheme } from './themePref';
 import { useDryTest } from './dryTest';
@@ -450,7 +451,11 @@ export function App() {
   const handleApplyExternalImport = useCallback(
     (imported: ImportedExternalPath): void => {
       const team = imported.path.robot;
-      if (!activeRobots.includes(team) && activeRobots.length < MAX_ROBOTS) {
+      if (!activeRobots.includes(team)) {
+        if (activeRobots.length >= MAX_ROBOTS) {
+          setEditorMsg(`${S.rmMax} (#${team})`);
+          return;
+        }
         const list = [...activeRobots, team].sort((a, b) => a - b);
         setActiveRobots(list);
         saveActive(list);
@@ -459,13 +464,9 @@ export function App() {
       setFootprintsByRobot((prev) => {
         const next = new Map(prev);
         next.set(team, imported.footprint);
-        try {
-          const obj: Record<string, RobotFootprint> = {};
-          for (const [k, v] of next.entries()) obj[String(k)] = v;
-          localStorage.setItem(FOOTPRINTS_STORAGE_KEY, JSON.stringify(obj));
-        } catch {
-          /* 存储配额满时忽略持久化失败 */
-        }
+        const obj: Record<string, RobotFootprint> = {};
+        for (const [k, v] of next.entries()) obj[String(k)] = v;
+        persistedSet(FOOTPRINTS_STORAGE_KEY, JSON.stringify(obj));
         return next;
       });
       setEditorMsg(S.exImportedMsg(team, imported.footprint.lengthM, imported.footprint.widthM));
