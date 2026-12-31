@@ -1,8 +1,8 @@
 import { useI18n } from './i18n';
 import { aiUiEnabled } from './aiFeature';
-import { EditIcon, GearIcon, PerformIcon, PreflightIcon, ReplayIcon, RobotsIcon, SparkIcon } from './NavIcons';
+import { EditIcon, GearIcon, PerformIcon, PreflightIcon, RadioIcon, ReplayIcon, RobotsIcon, SparkIcon } from './NavIcons';
 
-export type WorkspacePage = 'project' | 'robots' | 'edit' | 'checks' | 'perform' | 'review';
+export type WorkspacePage = 'project' | 'robots' | 'edit' | 'checks' | 'perform' | 'review' | 'radio';
 
 export function WorkspaceSidebar({ page, locked, replaying, liveCount, total, onNavigate, onSettings, onAssistant }: {
   page: WorkspacePage; locked: boolean; replaying: boolean; liveCount: number; total: number;
@@ -30,6 +30,16 @@ export function WorkspaceSidebar({ page, locked, replaying, liveCount, total, on
       <p className="sidebar-caption">{S.wsResources}</p>
       {/* AI 助手入口受 aiFeature 开关控制（2026-09-23 用户指令：先撤下,代码保留） */}
       {aiUiEnabled() && <button className="sidebar-tool ai-entry" onClick={onAssistant}><SparkIcon /><span>{S.aiPanel}</span></button>}
+      <button
+        className={`sidebar-tool radio-entry ${page === 'radio' ? 'on' : ''}`}
+        aria-current={page === 'radio' ? 'page' : undefined}
+        disabled={locked}
+        title={locked ? S.tNoEditDuringShow : S.wsRadio}
+        onClick={() => onNavigate('radio')}
+      >
+        <RadioIcon />
+        <span>{S.wsRadio}</span>
+      </button>
       <button className="sidebar-tool prefs-btn" onClick={onSettings}><GearIcon /><span>{S.prefs}</span><kbd>⌘,</kbd></button>
       <div className="sidebar-fleet"><span className="connection-dot" data-connected={liveCount > 0} /><span>{S.wsFleet}</span><b>{liveCount} / {total}</b></div>
     </div>

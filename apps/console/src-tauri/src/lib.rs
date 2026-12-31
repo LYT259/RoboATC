@@ -23,6 +23,7 @@ struct ManagedProcess {
 const SIDEKICKS: &[(&str, &str)] = &[
     ("sim", "roboatc-sim.cjs"),
     ("multids", "roboatc-multids.cjs"),
+    ("radio", "roboatc-radio.cjs"),
 ];
 
 type ProcMap = std::sync::Mutex<HashMap<String, ManagedProcess>>;

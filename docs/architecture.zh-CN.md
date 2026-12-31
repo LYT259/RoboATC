@@ -53,7 +53,8 @@
 | 演出协议 | `packages/show-protocol` | 规范 NT4 主题（`ntTopics`、`dispatchTopics`）、演出时钟语义、舞台四区、视觉改线与冲突预测器（`DispatchController`）、按键板调度与让行状态机（`canAutoResumeAfterYield`）、局域网多机位监看协议（`lan-monitor.ts`）、日志格式 | 纯 TS 类型、校验器与状态机 |
 | 场地模型 | `packages/field-model` | 世界坐标系、`FieldMap`（WPILib AprilTag JSON 双向转换）、舞台四区几何与全车身 OBB 分区判定（`stageZones.ts`）、安全区内边界巡边路径生成（`perimeter.ts`）与动态巡边自检状态机（`perimeterCheck.ts`）、演出工程四要素（`showFile.ts`）、音视频轨校验与舞台大屏同步协议（`videoTrack.ts`）、PathPlanner `.path` + 双代 `settings.json` / Choreo `.traj` / PathBlender `.ghostauto` 导入 + SE(2) 变换 + 保险杠裕度 OBB-SAT 干涉检查（`externalImport.ts`）、队形模板、Catmull-Rom 平滑、静态障碍 | 纯类型与纯函数 |
 | multi-DS | `packages/multi-ds` | FRC DS 20 ms UDP 心跳、使能/失能/急停、`DsBackend` 后端抽象（ADR-0016）、本机 `5899` 主控 API、可选有线局域网 `5900` 多机位监看与全终端急停中枢（`lan-hub.ts`）、独立可选单机停止、`0.0.0.0` 单机绑定校验、确认门控 `rebootRio`（Request `0x08`，1.5 s 有界脉冲） | 独立进程 + WS `:5899`（本机）/ `:5900`（可选局域网） |
-| Tauri 桌面壳 | `apps/console/src-tauri` | 原生窗口、内置 Node 与 `roboatc-sim.cjs` / `roboatc-multids.cjs` 侧车管理、系统级空格急停、dialog/fs/shell/updater/store 插件 | `RoboATC.app` + DMG + 应用内更新（ADR-0007） |
+| Radio 刷写服务 | `packages/radio-flasher` | 单台机器人 Radio 一键刷写与固件升级（OpenMesh OM5P、Vivid-Hosting VH-109、WCP Robot Radio V2 / WCP-2212、Cudy AC1200 / TR1200，含 1–5 位队号 `10.TE.AM.1/2` 换算、NI `00:80:2F` 自动识别与 DHCP 自动重开兜底）、有线口临时 IP 别名自动托管、V1/V2 与 SHA-256 固件防呆、内置四款 `--mock` 模拟器（ADR-0032） | 独立进程 + HTTP/SSE `:5898`（仅本机） |
+| Tauri 桌面壳 | `apps/console/src-tauri` | 原生窗口、内置 Node 与 `roboatc-sim.cjs` / `roboatc-multids.cjs` / `roboatc-radio.cjs` 侧车管理、系统级空格急停、dialog/fs/shell/updater/store 插件 | `RoboATC.app` + DMG + 应用内更新（ADR-0007） |
 | 模拟机器人 | `sim/fake-robot` | 无硬件 NT4 服务端 + DS 端点 + 机构遥测 + 电池消耗 + 硬件画像 + 可注入种子 `--scenario yolo-conflict\|intake-fail\|combined` | CLI（`npm run sim`） |
 | AS 聚合转发 | `sim/aggregator` | 将全队 `/roboatc/` 主题汇总到单一 NT4 服务端（`:15810`）供 AdvantageScope 接入 | CLI（`npm run aggregate`） |
 | 机器人代码 | `robot/roboatc-robot` | WPILib 2026（冻结栈，ADR-0004）：`ShowClock`、`ShowCommandReceiver`、`ShowCoordinator`、`ShowTrajectory`（锚点精确限幅梯形，ADR-0026）、`StageZoneGuard`、`DispatchDirectiveReceiver`、`SafetyLadder`、`KinematicDrive`、`HardwareReporter`、`TelemetryPublisher` | `show-protocol` NT4 主题 |
@@ -69,6 +70,7 @@
 | `TCP 1740` | FRC DS | roboRIO → DS 连接管理（标签化数据，真机抓包待实测） |
 | `UDP 1110` | FRC DS | DS → roboRIO 控制包（20 ms / 50 Hz 心跳） |
 | `UDP 1150` | FRC DS | roboRIO → DS 状态包（20 ms） |
+| `5898` | 本地 HTTP + SSE | `@roboatc/radio-flasher` 单台一键刷 Radio 本地控制 API（仅 `127.0.0.1`，ADR-0032） |
 | `5899` | 本地 WebSocket | `multi-ds` 主控控制 API（仅 `127.0.0.1`，ADR-0002） |
 | `5900` | 有线局域网 WebSocket | 可选 `multi-ds` 多机位监看与全终端急停中枢（`--lan-host`，令牌 + CIDR 保护） |
 | `15810` | 本地 NT4 | AdvantageScope 聚合转发器（`npm run aggregate`） |
@@ -191,5 +193,6 @@ npm run release -- <版本号> beta     # beta 滚动包 → dist/release/
 | 0029 | 本机多工具任务协调机制 |
 | 0030 | 协作行为准则甄别 |
 | 0031 | 项目由 GHPaths 正式更名为 RoboATC 与兼容边界 |
+| 0032 | 内置单台机器人 Radio 一键刷写与固件升级工具（OM5P / VH-109 / WCP V2 / Cudy TR1200） |
 
-下一个可用 ADR 编号：**0032**。
+下一个可用 ADR 编号：**0033**。

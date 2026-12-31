@@ -53,7 +53,8 @@ During hardware-free development, `sim/fake-robot` runs NT4 servers, roboRIO DS 
 | Show protocol | `packages/show-protocol` | Canonical NT4 topics (`ntTopics`, `dispatchTopics`), clock semantics, stage four zones, vision re-routing & conflict prediction (`DispatchController`), keypad dispatch & yield state machine (`canAutoResumeAfterYield`), LAN multi-station monitor wire protocol (`lan-monitor.ts`), log record schema | Pure TypeScript types, validators & state machine |
 | Field model | `packages/field-model` | World frame, `FieldMap` (WPILib AprilTag JSON import/export), stage four-zone geometry & full-chassis OBB zone evaluation (`stageZones.ts`), inner-boundary perimeter path generation (`perimeter.ts`) & dynamic perimeter state machine (`perimeterCheck.ts`), show-file four elements (`showFile.ts`), audio/video track validation & LED window sync protocol (`videoTrack.ts`), PathPlanner `.path` + dual-generation `settings.json` / Choreo `.traj` / PathBlender `.ghostauto` import + SE(2) transform + bumper-margin OBB-SAT interference (`externalImport.ts`), formation templates, Catmull-Rom smoothing, static obstacles | Pure types & pure functions |
 | multi-DS | `packages/multi-ds` | FRC DS 20 ms UDP heartbeat, enable/disable/E-Stop, `DsBackend` abstraction (ADR-0016), localhost `5899` master API, optional wired-LAN `5900` monitoring & all-terminal E-Stop hub (`lan-hub.ts`), isolated optional single-robot stop, `0.0.0.0` single-robot bind validation, confirmation-gated `rebootRio` (Request `0x08`, 1.5 s bounded pulse) | Standalone process + WS `:5899` (local) / `:5900` (optional LAN) |
-| Tauri shell | `apps/console/src-tauri` | Native window, bundled Node + `roboatc-sim.cjs` / `roboatc-multids.cjs` sidecars, global `Space` E-Stop shortcut, dialog/fs/shell/updater/store plugins | `RoboATC.app` + DMG + updater (ADR-0007) |
+| Radio Flasher | `packages/radio-flasher` | Single-radio one-click programmer & firmware flasher for OpenMesh OM5P (`OM5P-AN`/`AC`), Vivid-Hosting VH-109, WCP Robot Radio V2 (`WCP-2212`), and Cudy AC1200 (`TR1200`, including 1–5 digit `10.TE.AM.1/2` math, NI `00:80:2F` MAC discovery & auto DHCP bounce recovery), wired-only temporary IP alias manager, V1/V2 SHA-256 firmware guard, built-in `--mock` 4-radio simulator (ADR-0032) | Standalone process + HTTP/SSE `:5898` (`127.0.0.1` only) |
+| Tauri shell | `apps/console/src-tauri` | Native window, bundled Node + `roboatc-sim.cjs` / `roboatc-multids.cjs` / `roboatc-radio.cjs` sidecars, global `Space` E-Stop shortcut, dialog/fs/shell/updater/store plugins | `RoboATC.app` + DMG + updater (ADR-0007) |
 | Simulated robot | `sim/fake-robot` | Hardware-free NT4 server + DS endpoint + mech telemetry + battery drain + hardware profile + seeded `--scenario yolo-conflict\|intake-fail\|combined` | CLI (`npm run sim`) |
 | AS aggregator | `sim/aggregator` | Aggregates fleet `/roboatc/` topics into one NT4 server on `:15810` for AdvantageScope | CLI (`npm run aggregate`) |
 | Robot code | `robot/roboatc-robot` | WPILib 2026 (frozen stack, ADR-0004): `ShowClock`, `ShowCommandReceiver`, `ShowCoordinator`, `ShowTrajectory` (anchor-exact trapezoid, ADR-0026), `StageZoneGuard`, `DispatchDirectiveReceiver`, `SafetyLadder`, `KinematicDrive`, `HardwareReporter`, `TelemetryPublisher` | `show-protocol` NT4 topics |
@@ -69,6 +70,7 @@ During hardware-free development, `sim/fake-robot` runs NT4 servers, roboRIO DS 
 | `TCP 1740` | FRC DS | roboRIO → DS connection management (tagged data; real-hardware capture pending) |
 | `UDP 1110` | FRC DS | DS → roboRIO control packets (20 ms / 50 Hz heartbeat) |
 | `UDP 1150` | FRC DS | roboRIO → DS status packets (20 ms) |
+| `5898` | Local HTTP + SSE | `@roboatc/radio-flasher` one-click radio programmer API (`127.0.0.1` only, ADR-0032) |
 | `5899` | Local WebSocket | `multi-ds` master control API (`127.0.0.1` only, ADR-0002) |
 | `5900` | Wired LAN WebSocket | Optional `multi-ds` multi-station monitor & all-terminal E-Stop hub (`--lan-host`, pairing token + CIDR guard) |
 | `15810` | Local NT4 | AdvantageScope aggregation forwarder (`npm run aggregate`) |
@@ -191,5 +193,6 @@ npm run release -- <version> beta     # rolling beta build → dist/release/
 | 0029 | Local multi-harness task coordination workflow |
 | 0030 | Collaboration rules triage |
 | 0031 | Project rename from GHPaths to RoboATC and compatibility boundaries |
+| 0032 | Built-in one-click robot radio programmer & firmware flasher (OM5P, VH-109, WCP V2, Cudy TR1200) |
 
-Next available ADR number: **0032**.
+Next available ADR number: **0033**.
