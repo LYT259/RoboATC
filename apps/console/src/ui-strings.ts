@@ -559,6 +559,16 @@ export const S = {
   atcEstopClearCancel: '取消解除',
   atcEstopReadonlyClear: '仅主控终端可在确认安全后解除全场急停',
   atcEditZonesShortcut: '编辑舞台四区',
+  atcLanBarTitle: '5900 局域网监看中枢',
+  atcLanUrlPh: 'ws://127.0.0.1:5900',
+  atcLanTokenPh: '配对令牌',
+  atcLanConnect: '连接 5900',
+  atcLanDisconnect: '断开 5900',
+  atcLanStatusConnected: (rtt: string) => `5900 已连接 · ${rtt}`,
+  atcLanStatusConnecting: '5900 连接中…',
+  atcLanStatusRejected: '5900 令牌被拒',
+  atcLanStatusOffline: '5900 未连接',
+  atcPerimErrTitle: '巡边路径校验未通过：',
 
   // 错误边界（ErrorBoundary——类组件,经 getCurrentStrings() 读取）
   ebTitle: '⚠ UI 渲染异常',

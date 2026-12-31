@@ -552,6 +552,16 @@ export const ES: Strings = {
   atcEstopClearCancel: 'Cancelar liberación',
   atcEstopReadonlyClear: 'Solo el puesto Principal puede liberar la parada de emergencia tras verificar seguridad.',
   atcEditZonesShortcut: 'Editar 4 zonas del escenario',
+  atcLanBarTitle: 'Centro LAN 5900',
+  atcLanUrlPh: 'ws://127.0.0.1:5900',
+  atcLanTokenPh: 'Token de enlace',
+  atcLanConnect: 'Conectar 5900',
+  atcLanDisconnect: 'Desconectar 5900',
+  atcLanStatusConnected: (rtt: string) => `5900 conectado · ${rtt}`,
+  atcLanStatusConnecting: 'Conectando 5900…',
+  atcLanStatusRejected: '5900 token rechazado',
+  atcLanStatusOffline: '5900 sin conexión',
+  atcPerimErrTitle: 'Verificación perimetral bloqueada:',
 
   // 错误边界（ErrorBoundary——类组件,经 getCurrentStrings() 读取）
   ebTitle: '⚠ Error de renderizado de la interfaz',

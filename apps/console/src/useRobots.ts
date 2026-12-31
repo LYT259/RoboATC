@@ -9,10 +9,13 @@ import { createNtLink, type NtLink, type RobotConnection } from '@roboatc/nt-lin
 import {
   simTopology,
   type PoseSample,
+  type RobotDispatchCommand,
+  type RobotDispatchReport,
   type RobotHardware,
   type RobotHealth,
   type RobotId,
   type ShowClockSample,
+  type StageZoneConfig,
 } from '@roboatc/show-protocol';
 import { targetAddr, type RobotTarget } from './robotRegistry';
 
@@ -23,6 +26,7 @@ export interface RobotsTap {
   onMech?: (robot: RobotId, sample: { channel: import('@roboatc/show-protocol').MechChannel; value: number }) => void;
   onComponentPoses?: (robot: RobotId, poses: import('@roboatc/show-protocol').MechComponentPose[]) => void;
   onHardware?: (robot: RobotId, hw: RobotHardware) => void;
+  onDispatchReport?: (robot: RobotId, report: RobotDispatchReport) => void;
 }
 
 export interface RobotState {
@@ -79,8 +83,10 @@ export function useRobots(
 ): {
   robots: RobotState[];
   sendCommand: (robot: RobotId, cmd: UiCommand) => void;
+  sendDispatchCommand: (robot: RobotId, cmd: RobotDispatchCommand) => void;
   publishClock: (sample: ShowClockSample) => void;
   publishLadder: (scale: number) => void;
+  publishStageZones: (zones: StageZoneConfig) => void;
 } {
   const { teams, targets, enabled } = opts;
   // publishClock 每次 render 都是稳定引用（只读 refs），可安全传入其它 hook
@@ -178,6 +184,9 @@ export function useRobots(
         if (e2) e2.hardware = hw;
         tapRef.current?.onHardware?.(team, hw);
       });
+      conn.onDispatchReport((report) => {
+        tapRef.current?.onDispatchReport?.(team, report);
+      });
       void conn.connect().catch(() => {
         // 首连等待超时:内部自动重连,状态回调稍后点亮
       });
@@ -216,6 +225,14 @@ export function useRobots(
     entry?.conn?.sendCommand(cmd);
   };
 
+  /** 下发单机 §10.26 调度指令（引用稳定，只读 refs） */
+  const sendDispatchCommandRef = useRef<(robot: RobotId, cmd: RobotDispatchCommand) => void>(
+    (robot: RobotId, cmd: RobotDispatchCommand) => {
+      const entry = entriesRef.current.get(robot);
+      entry?.conn?.sendDispatchCommand(cmd);
+    },
+  );
+
   /** 向已连接机器人广播演出时钟样本（拓扑 B:逐机发布到各自 NT4 服务端）。
    *  引用稳定（useCallback 语义,只读 refs）——时钟发布器的 effect 依赖它。 */
   const publishClockRef = useRef<(sample: ShowClockSample) => void>((sample: ShowClockSample) => {
@@ -229,5 +246,18 @@ export function useRobots(
       entry.conn?.publishLadder(scale);
     }
   });
-  return { robots, sendCommand, publishClock: publishClockRef.current, publishLadder: publishLadderRef.current };
+  /** 广播舞台四区多边形与限速规则（§10.26;与时钟同拓扑,引用稳定） */
+  const publishStageZonesRef = useRef<(zones: StageZoneConfig) => void>((zones: StageZoneConfig) => {
+    for (const entry of entriesRef.current.values()) {
+      entry.conn?.publishStageZones(zones);
+    }
+  });
+  return {
+    robots,
+    sendCommand,
+    sendDispatchCommand: sendDispatchCommandRef.current,
+    publishClock: publishClockRef.current,
+    publishLadder: publishLadderRef.current,
+    publishStageZones: publishStageZonesRef.current,
+  };
 }

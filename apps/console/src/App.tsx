@@ -5,7 +5,7 @@ import { AiPanel } from './AiPanel';
 import { aiUiEnabled } from './aiFeature';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DEFAULT_FOOTPRINT, upgradeToFourElements, validateFourElements, emptyAudioTrack, emptyVideoTrack, defaultPerimeterPaths } from '@roboatc/field-model';
-import { simTopology, type MultiDsRobotStatus } from '@roboatc/show-protocol';
+import { simTopology, type MultiDsRobotStatus, type RobotDispatchReport, type RobotId } from '@roboatc/show-protocol';
 import { useRobots, type RobotState } from './useRobots';
 import { useMultiDs } from './useMultiDs';
 import { useShow } from './useShow';
@@ -41,6 +41,7 @@ import { useUpdateChannel } from './updateChannel';
 import { ReplayIcon } from './NavIcons';
 import { RadarDispatchView } from './RadarDispatchView';
 import { useRadarDispatch } from './useRadarDispatch';
+import { readLanBootstrapParams } from './useLanMonitor';
 // exportSave 按需动态导入(浏览器模式永不加载 Tauri 插件)
 
 const RAD2DEG = 180 / Math.PI;
@@ -243,9 +244,15 @@ export function App() {
   const [preview, setPreview] = useState<{ tS: number; playing: boolean }>({ tS: 0, playing: false });
   const previewRef = useRef(preview);
   previewRef.current = preview;
+  const lanBootRef = useRef(readLanBootstrapParams());
+  const lanBoot = lanBootRef.current;
   const [view3D, setView3D] = useState(true); // 回放默认 3D（2026-08-27 §3a）
   /** 现场演控主视图模式：经典航空雷达调度（默认） / 2D 舞台 / 3D 舞台 */
-  const [performView, setPerformView] = useState<'radar' | '2d' | '3d'>('radar');
+  const [performView, setPerformView] = useState<'radar' | '2d' | '3d'>(lanBoot.performView ?? 'radar');
+  /** 若当前窗口为只读 5900 局域网机位（director / backstage），不争抢本机 5899 主控连接 */
+  const [readonlyLanStation, setReadonlyLanStation] = useState<boolean>(
+    () => lanBoot.role !== undefined && lanBoot.role !== 'master',
+  );
   /** 舞台四区绘制/编辑模式开关（§10.26） */
   const [zoneEditOpen, setZoneEditOpen] = useState(false);
   /** 视图放大（2D/3D 右下角 ⛶,Esc 退出） */
@@ -292,7 +299,7 @@ export function App() {
   /** 演出模式锁（§10.7-1 + §3a:开演自动进入,回 idle 自动退出）:强制 1.0×、禁编辑/调参、急停放大 */
   const [showMode, setShowMode] = useState(false);
   /** rail 视图（§1d:演出 | 机器;场地=对话框入口,编辑=editMode 覆盖视图） */
-  const [view, setView] = useState<Exclude<WorkspacePage, 'edit'>>('project');
+  const [view, setView] = useState<Exclude<WorkspacePage, 'edit'>>(lanBoot.view ?? 'project');
   const [mapDlgOpen, setMapDlgOpen] = useState(false);
   const [prefsOpen, setPrefsOpen] = useState(false);
   /** 静态障碍编辑模式（§9.3） */
@@ -309,7 +316,8 @@ export function App() {
   const editorFileRef = useRef<HTMLInputElement | null>(null);
   const [editorMsg, setEditorMsg] = useState<string | null>(null);
   
-  const { robots, sendCommand, publishClock, publishLadder } = useRobots({
+  const dispatchReportsRef = useRef<Map<RobotId, RobotDispatchReport>>(new Map());
+  const { robots, sendCommand, sendDispatchCommand, publishClock, publishLadder, publishStageZones } = useRobots({
     teams: activeRobots,
     targets,
     enabled,
@@ -325,21 +333,30 @@ export function App() {
         recorder.pushMech(robot, sample.channel, sample.value);
       },
       onComponentPoses: mech.setComponentPoses,
+      onDispatchReport: (robot, report) => {
+        dispatchReportsRef.current.set(robot, report);
+      },
     },
   });
-  const multiDs = useMultiDs();
+  const multiDs = useMultiDs({ enabled: !readonlyLanStation, port: lanBoot.dsPort });
   const teams = activeRobots;
   // multiDs.send / robots / show.stop 可能随渲染换引用——急停与解除链路走 ref 兜底，避免重复下发
   const multiDsSendRef = useRef(multiDs.send);
   multiDsSendRef.current = multiDs.send;
   const multiDsRobotsRef = useRef(multiDs.robots);
   multiDsRobotsRef.current = multiDs.robots;
+  const readonlyLanRef = useRef(readonlyLanStation);
+  readonlyLanRef.current = readonlyLanStation;
   const showPhaseRef = useRef<'idle' | 'running' | 'held'>('idle');
   const showStopRef = useRef<() => void>(() => {});
   const radarEstopRef = useRef<((reason?: string, opts?: { notifyExternal?: boolean }) => void) | null>(null);
   /** 全局急停（§3c / §10.26:空格或任一终端按钮 = 立即停演并向 multi-DS 发一次 estopAll，同步锁存雷达调度状态；输入框内不劫持） */
   const estopAll = (): void => {
     if (showPhaseRef.current !== 'idle') showStopRef.current();
+    if (readonlyLanRef.current) {
+      radarEstopRef.current?.('global_estop_transport', { notifyExternal: true });
+      return;
+    }
     multiDsSendRef.current({ type: 'estopAll' });
     radarEstopRef.current?.('global_estop_transport', { notifyExternal: false });
   };
@@ -448,7 +465,32 @@ export function App() {
     setDiagMsg(err ?? S.dgDone);
   };
 
-  const show = useShow(publishClock, sendCommand, teams, activeShow.durationShowUs, activeShow.id, recorder.pushShowEvent, editorPaths);
+  const sendShowCommand = useCallback(
+    (
+      robot: RobotId,
+      cmd:
+        | { kind: 'start'; showId: string; tStartShowUs: number }
+        | { kind: 'stop' }
+        | { kind: 'arm'; showId: string; segmentId: number; path?: unknown },
+    ) => {
+      if (cmd.kind === 'arm' && cmd.showId === 'empty' && cmd.path) {
+        const p = cmd.path as { waypoints?: Array<{ xM: number; yM: number }> };
+        const wps = p.waypoints ?? [];
+        const staticBlank =
+          wps.length === 2 &&
+          Math.hypot(wps[1]!.xM - wps[0]!.xM, wps[1]!.yM - wps[0]!.yM) < 1e-4;
+        const liveRep = dispatchReportsRef.current.get(robot);
+        if (staticBlank && liveRep && liveRep.trajectory.points.length >= 2) {
+          sendCommand(robot, { kind: 'arm', showId: cmd.showId, segmentId: cmd.segmentId });
+          return;
+        }
+      }
+      sendCommand(robot, cmd);
+    },
+    [sendCommand],
+  );
+
+  const show = useShow(publishClock, sendShowCommand, teams, activeShow.durationShowUs, activeShow.id, recorder.pushShowEvent, editorPaths);
   showPhaseRef.current = show.phase;
   showStopRef.current = show.stop;
 
@@ -459,6 +501,7 @@ export function App() {
 
   const handleExternalClearGlobalEstop = useCallback((teamsToClear: number[]) => {
     // 仅经主控两步确认后向 multi-DS 下发逐机 clearEstop（回落 disabled；严禁自动 enable / enableAll 或自动续行）
+    if (showPhaseRef.current !== 'idle') showStopRef.current();
     const uniqueTeams = new Set<number>(teamsToClear);
     for (const st of multiDsRobotsRef.current.values()) {
       if (st.state === 'estopped') uniqueTeams.add(st.team);
@@ -468,19 +511,48 @@ export function App() {
     }
   }, []);
 
+  const handleRadarRoleChange = useCallback((nextRole: 'master' | 'director' | 'backstage', lanActive: boolean) => {
+    setReadonlyLanStation(nextRole !== 'master' && lanActive);
+  }, []);
+
   const radarDispatch = useRadarDispatch({
     fieldMap: fieldMap.map,
     activeTeams: activeRobots,
     liveRobots: robots,
     dsMap: multiDs.robots,
+    multiDsConnected: multiDs.connected,
+    multiDsHubSnapshot: multiDs.hubSnapshot,
+    sendMultiDs: multiDs.send,
+    dispatchReportsRef,
+    sendDispatchCommand,
+    publishStageZones,
     activeShow,
+    showPhase: show.phase,
+    tShowSeconds: show.tShowSeconds,
     ladderLevel: ladder,
     dryTestLocked: dryTest,
+    initialRole: lanBoot.role,
+    initialDataSource: lanBoot.dataSource,
+    initialLanUrl: lanBoot.lanUrl,
+    initialLanToken: lanBoot.lanToken,
+    initialLanAutoConnect: lanBoot.lanAutoConnect,
+    terminalIdOverride: lanBoot.terminalId,
+    terminalNameOverride: lanBoot.terminalName,
+    onRoleChange: handleRadarRoleChange,
     onExternalGlobalEstop: handleExternalGlobalEstop,
     onExternalClearGlobalEstop: handleExternalClearGlobalEstop,
   });
   radarEstopRef.current = radarDispatch.triggerGlobalEstop;
   const globalEstopLatched = anyEstop || radarDispatch.snapshot.estop.latched;
+  // Fixes #16：任何外部/远程终端（5900 导演/后台或底层 multi-DS）触发全场急停时，主控必须同步停止演出时钟与录制
+  useEffect(() => {
+    if (!globalEstopLatched) return;
+    if (show.phase !== 'idle') {
+      show.stop();
+      recorder.end();
+    }
+    setShowMode(false);
+  }, [globalEstopLatched, recorder, show]);
   const removeRobot = (team: number): void => {
     if (show.phase !== 'idle' || activeRobots.length <= 1) return;
     const list = activeRobots.filter((tt) => tt !== team);

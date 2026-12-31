@@ -552,6 +552,16 @@ export const TR: Strings = {
   atcEstopClearCancel: 'İptal',
   atcEstopReadonlyClear: 'Genel acil durdurmayı güvenlik onayından sonra yalnızca Ana kontrol sıfırlayabilir.',
   atcEditZonesShortcut: 'Sahne 4 bölgesini düzenle',
+  atcLanBarTitle: '5900 LAN izleme merkezi',
+  atcLanUrlPh: 'ws://127.0.0.1:5900',
+  atcLanTokenPh: 'Eşleştirme anahtarı',
+  atcLanConnect: '5900 Bağlan',
+  atcLanDisconnect: '5900 Bağlantıyı kes',
+  atcLanStatusConnected: (rtt: string) => `5900 bağlı · ${rtt}`,
+  atcLanStatusConnecting: '5900 bağlanıyor…',
+  atcLanStatusRejected: '5900 anahtar reddedildi',
+  atcLanStatusOffline: '5900 bağlı değil',
+  atcPerimErrTitle: 'Çevre yolu doğrulaması engellendi:',
 
   // 错误边界（ErrorBoundary——类组件,经 getCurrentStrings() 读取）
   ebTitle: '⚠ UI oluşturma hatası',

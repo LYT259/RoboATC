@@ -552,6 +552,16 @@ export const EN: Strings = {
   atcEstopClearCancel: 'Cancel reset',
   atcEstopReadonlyClear: 'Only the Master console can reset Global E-Stop after verifying safety.',
   atcEditZonesShortcut: 'Edit stage 4 zones',
+  atcLanBarTitle: '5900 LAN monitor hub',
+  atcLanUrlPh: 'ws://127.0.0.1:5900',
+  atcLanTokenPh: 'Pairing token',
+  atcLanConnect: 'Connect 5900',
+  atcLanDisconnect: 'Disconnect 5900',
+  atcLanStatusConnected: (rtt: string) => `5900 connected · ${rtt}`,
+  atcLanStatusConnecting: 'Connecting 5900…',
+  atcLanStatusRejected: '5900 token rejected',
+  atcLanStatusOffline: '5900 offline',
+  atcPerimErrTitle: 'Perimeter verification blocked:',
 
   // 错误边界
   ebTitle: '⚠ UI Render Error',

@@ -75,7 +75,8 @@ export function RadarDispatchView({
   } | null>(null);
   const [clearConfirmPending, setClearConfirmPending] = useState<boolean>(false);
 
-  const { snapshot, routes, stageZones, zoneErrors, perimeterLoop } = dispatch;
+  const { snapshot, routes, stageZones, zoneErrors, perimeterLoop, perimeterError, lan } = dispatch;
+  const [lanBarOpen, setLanBarOpen] = useState<boolean>(() => dispatch.readonlyMode || lan.enabled);
 
   // 急停再次触发（含 Space / 顶栏全局急停 / 外部 live 急停）或锁存解除时，自动撤销待确认步，防误放行
   useEffect(() => {
@@ -319,7 +320,20 @@ export function RadarDispatchView({
     <section className="atc-card atc-monitor-card" aria-label={S.atcMonTerminalsTitle}>
       <div className="atc-card-head">
         <h3>{S.atcMonTerminalsTitle}</h3>
-        <span className="atc-pill ok">{S.atcLanSwitch(snapshot.terminals.filter((t) => t.connected).length)}</span>
+        <button
+          type="button"
+          className={`atc-pill ${lan.status === 'connected' ? 'ok' : lan.status === 'rejected' ? 'bad' : ''}`}
+          onClick={() => setLanBarOpen((v) => !v)}
+          title={S.atcLanBarTitle}
+        >
+          {lan.status === 'connected'
+            ? S.atcLanStatusConnected(lan.rttMs !== null ? `${lan.rttMs.toFixed(0)}ms` : '--')
+            : lan.status === 'connecting'
+              ? S.atcLanStatusConnecting
+              : lan.status === 'rejected'
+                ? S.atcLanStatusRejected
+                : S.atcLanSwitch(snapshot.terminals.filter((t) => t.connected).length)}
+        </button>
       </div>
       <ul className="atc-terminal-list">
         {snapshot.terminals.map((t) => (
@@ -374,7 +388,20 @@ export function RadarDispatchView({
           </span>
         </div>
 
-        <span className="atc-pill ok">{S.atcLanSwitch(snapshot.terminals.filter((t) => t.connected).length)}</span>
+        <button
+          type="button"
+          className={`atc-pill ${lan.status === 'connected' ? 'ok' : lan.status === 'rejected' ? 'bad' : ''}`}
+          onClick={() => setLanBarOpen((v) => !v)}
+          title={S.atcLanBarTitle}
+        >
+          {lan.status === 'connected'
+            ? S.atcLanStatusConnected(lan.rttMs !== null ? `${lan.rttMs.toFixed(0)}ms` : '--')
+            : lan.status === 'connecting'
+              ? S.atcLanStatusConnecting
+              : lan.status === 'rejected'
+                ? S.atcLanStatusRejected
+                : S.atcLanSwitch(snapshot.terminals.filter((t) => t.connected).length)}
+        </button>
 
         <span className={`atc-pill ${snapshot.activeConflicts.length > 0 ? 'bad' : 'ok'}`}>
           {snapshot.activeConflicts.length > 0
@@ -448,6 +475,58 @@ export function RadarDispatchView({
           </div>
         )}
       </div>
+
+      {/* 5900 局域网多机位连接条（导演组/后台默认展开，主控可按需展开） */}
+      {(lanBarOpen || dispatch.readonlyMode) && (
+        <div className="atc-lan-bar" role="region" aria-label={S.atcLanBarTitle}>
+          <span className="atc-topbar-label">{S.atcLanBarTitle}</span>
+          <input
+            type="text"
+            className="atc-lan-input url"
+            aria-label={S.atcLanUrlPh}
+            placeholder={S.atcLanUrlPh}
+            value={lan.url}
+            disabled={lan.enabled}
+            onChange={(e) => lan.setUrl(e.target.value)}
+          />
+          <input
+            type="password"
+            className="atc-lan-input token"
+            aria-label={S.atcLanTokenPh}
+            placeholder={S.atcLanTokenPh}
+            value={lan.token}
+            disabled={lan.enabled}
+            onChange={(e) => lan.setToken(e.target.value)}
+          />
+          {lan.enabled ? (
+            <button type="button" className="atc-lan-btn" onClick={lan.disconnect}>
+              {S.atcLanDisconnect}
+            </button>
+          ) : (
+            <button type="button" className="atc-lan-btn show-start" onClick={lan.connect}>
+              {S.atcLanConnect}
+            </button>
+          )}
+          <span className={`atc-pill ${lan.status === 'connected' ? 'ok' : lan.status === 'rejected' ? 'bad' : 'warn'}`}>
+            {lan.status === 'connected'
+              ? S.atcLanStatusConnected(lan.rttMs !== null ? `${lan.rttMs.toFixed(0)}ms` : '--')
+              : lan.status === 'connecting'
+                ? S.atcLanStatusConnecting
+                : lan.status === 'rejected'
+                  ? S.atcLanStatusRejected
+                  : S.atcLanStatusOffline}
+          </span>
+          {lan.error && <span className="atc-lan-err" role="alert">{lan.error}</span>}
+        </div>
+      )}
+
+      {/* 巡边安全校验报错条（fail-closed：field-model generatePerimeterPaths 拒绝非法四区） */}
+      {perimeterError && (
+        <div className="atc-readonly-banner atc-perim-error" role="alert">
+          <strong>{S.atcPerimErrTitle}</strong>
+          <span>{perimeterError}</span>
+        </div>
+      )}
 
       {/* 只读终端明确提示条 */}
       {dispatch.readonlyMode && (
@@ -895,6 +974,7 @@ export function RadarDispatchView({
                 {zoneEditOpen && (
                   <StageZoneEditor
                     config={stageZones}
+                    stageSize={map.sizeM}
                     errors={zoneErrors}
                     activeTool={activeTool}
                     drawKind={drawKind}

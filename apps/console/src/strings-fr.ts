@@ -552,6 +552,16 @@ export const FR: Strings = {
   atcEstopClearCancel: 'Annuler le déverrouillage',
   atcEstopReadonlyClear: 'Seul le poste Maître peut déverrouiller l’arrêt d’urgence après contrôle.',
   atcEditZonesShortcut: 'Éditer les 4 zones de scène',
+  atcLanBarTitle: 'Hub LAN 5900',
+  atcLanUrlPh: 'ws://127.0.0.1:5900',
+  atcLanTokenPh: 'Jeton d’appairage',
+  atcLanConnect: 'Connecter 5900',
+  atcLanDisconnect: 'Déconnecter 5900',
+  atcLanStatusConnected: (rtt: string) => `5900 connecté · ${rtt}`,
+  atcLanStatusConnecting: 'Connexion 5900…',
+  atcLanStatusRejected: '5900 jeton refusé',
+  atcLanStatusOffline: '5900 hors ligne',
+  atcPerimErrTitle: 'Validation périmétrique refusée :',
 
   // 错误边界（ErrorBoundary——类组件,经 getCurrentStrings() 读取）
   ebTitle: '⚠ Erreur de rendu de l\'interface',

@@ -552,6 +552,16 @@ export const JA: Strings = {
   atcEstopClearCancel: '解除を中止',
   atcEstopReadonlyClear: '全機非常停止の解除は安全確認後にマスター端末のみ実行できます。',
   atcEditZonesShortcut: 'ステージ 4 エリアを編集',
+  atcLanBarTitle: '5900 LAN 監視ハブ',
+  atcLanUrlPh: 'ws://127.0.0.1:5900',
+  atcLanTokenPh: 'ペアリングトークン',
+  atcLanConnect: '5900 に接続',
+  atcLanDisconnect: '5900 を切断',
+  atcLanStatusConnected: (rtt: string) => `5900 接続中 · ${rtt}`,
+  atcLanStatusConnecting: '5900 接続中…',
+  atcLanStatusRejected: '5900 トークン拒否',
+  atcLanStatusOffline: '5900 未接続',
+  atcPerimErrTitle: '外周ルート検証エラー:',
 
   // 错误边界（ErrorBoundary——类组件,经 getCurrentStrings() 读取）
   ebTitle: '⚠ UI 描画エラー',
