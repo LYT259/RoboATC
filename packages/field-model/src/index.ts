@@ -759,5 +759,7 @@ export function defaultRobotProfile(robot: number): RobotProfile {
 export * from './stageZones.ts';
 // §10.24 / §10.26 沿安全区内边界低速巡边路径生成与全车身安全校验
 export * from './perimeter.ts';
+// Stage 2 §10.24 动态巡边自检闭环纯核心状态机与确定性排练驱动
+export * from './perimeterCheck.ts';
 // §10.24 演出工程文件四要素（实现在 showFile.ts,经此统一出口）
 export * from './showFile.ts';

@@ -5,7 +5,7 @@
  * 运行前置：dev(5173) + npm run sim + npm run ds 均已启动。
  * 运行：node scripts/export-replay-roundtrip.mjs
  */
-import { launchChromium } from './smoke-browser.mjs';
+import { launchChromium, passPerimeterGate } from './smoke-browser.mjs';
 import { mkdirSync, readFileSync, statSync } from 'node:fs';
 
 const BASE = 'http://localhost:5173/';
@@ -46,6 +46,7 @@ ok('multi-DS 链路就绪(电池读数)', (await page.locator('.card-batt').filt
 await page.locator('.workspace-nav .rail-btn', { hasText: '现场演控' }).click(); // Workspace 六页导航
 
 // ---- 2. 开演 → 自动录制 ----
+await passPerimeterGate(page);
 await page.getByRole('button', { name: '启动演出' }).click();
 await page.locator('.badge.rec').waitFor({ timeout: 3000 });
 ok('开演后录制徽章出现', true);

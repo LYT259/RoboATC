@@ -1,16 +1,21 @@
 /**
- * PreflightPanel —— 演出预检（architecture.md 规划的"启动自检"落地）。
- * 一键体检开演就绪度:链路/在线/电压/场地/编排/录制缓冲。
- * 全绿才建议开演;✗/⚠ 项给出具体定位。真机时代扩展:本地网络授权、6 IP alias。
+ * PreflightPanel —— 演出预检与开演硬门禁（architecture.md / §10.7-3 / §10.24）。
+ * 一键体检开演就绪度：链路 / 安全阶梯 / 四要素 / 动态巡边自检 / 在线 / 电压 / 场地 / 编排 / 录制缓冲。
+ * 动态巡边自检未全部通过（`passed`）时显式阻断开演并高亮失败项，全部通过后绿灯解锁。
  */
 import { useI18n } from './i18n';
-import type { MultiDsRobotStatus } from '@roboatc/show-protocol';
+import {
+  isPerimeterReadyToStart,
+  type MultiDsRobotStatus,
+  type PerimeterVerificationSummary,
+} from '@roboatc/show-protocol';
+import type { PerimeterCheckSnapshot, Show } from '@roboatc/field-model';
 import type { RobotState } from './useRobots';
-import type { Show } from '@roboatc/field-model';
 
 export type PfState = 'ok' | 'warn' | 'fail';
 
 export interface PfCheck {
+  id?: string;
   state: PfState;
   label: string;
   detail?: string;
@@ -37,17 +42,41 @@ export function buildPreflight(opts: {
   ladderLevel?: string;
   /** §10.24 四要素缺项清单(非空 = 门禁 fail——全部通过才允许开演) */
   fourElementIssues?: string[];
+  /** Stage 2 §10.24 动态巡边自检快照（未 passed 时明确阻断开演并高亮失败项） */
+  perimeterSnapshot?: PerimeterCheckSnapshot | null;
+  perimeterSummary?: PerimeterVerificationSummary | null;
+  activeTeams?: number[];
 }): PfCheck[] {
-  const { S, multiDsConnected, robots, dsMap, fieldName, show, violations, recording, pendingLines, exported, diskFreeGb, robotsAtStart, ladderLevel, fourElementIssues } = opts;
+  const {
+    S,
+    multiDsConnected,
+    robots,
+    dsMap,
+    fieldName,
+    show,
+    violations,
+    recording,
+    pendingLines,
+    exported,
+    diskFreeGb,
+    robotsAtStart,
+    ladderLevel,
+    fourElementIssues,
+    perimeterSnapshot,
+    perimeterSummary,
+    activeTeams,
+  } = opts;
   const checks: PfCheck[] = [];
 
   checks.push({
+    id: 'multi-ds',
     state: multiDsConnected ? 'ok' : 'fail',
     label: S.pfMultiDs,
   });
 
   // §10.21:Preflight 显示当前安全阶梯档位（P1 5%/P2 25%/P3 100%）
   checks.push({
+    id: 'ladder',
     state: 'ok',
     label: S.pfLadder(ladderLevel ?? 'P1'),
   });
@@ -55,13 +84,76 @@ export function buildPreflight(opts: {
   // §10.24 四要素门禁:缺项 = fail(内容必备——每机路线/音频/视频/验证路线)
   const issues = fourElementIssues ?? [];
   checks.push({
+    id: 'four-elements',
     state: issues.length === 0 ? 'ok' : 'fail',
     label: issues.length === 0 ? S.pfFourOk : S.pfFourMissing(issues.length),
     detail: issues.length > 0 ? issues.join('; ') : undefined,
   });
 
+  // Stage 2 §10.24 动态巡边自检强制开演门禁（fail-closed）
+  const expectedTeams = activeTeams ?? robots.map((r) => r.robot);
+  const summary = perimeterSummary ?? perimeterSnapshot?.summary ?? null;
+  const perimState = perimeterSnapshot?.state ?? (summary?.phase === 'passed' ? 'passed' : summary?.phase === 'failed' ? 'failed' : summary?.phase === 'aborted' ? 'aborted' : summary?.phase && summary.phase !== 'idle' ? 'running' : 'idle');
+  const perimPassed =
+    Boolean(summary && isPerimeterReadyToStart(summary, expectedTeams)) &&
+    (perimeterSnapshot ? perimeterSnapshot.readyToStart : true);
+
+  if (perimPassed) {
+    const safeM = perimeterSnapshot?.minSafetyClearanceM ?? 0;
+    const sepText =
+      perimeterSnapshot?.minRobotClearanceM !== null && perimeterSnapshot?.minRobotClearanceM !== undefined
+        ? `${perimeterSnapshot.minRobotClearanceM.toFixed(2)}m`
+        : '—';
+    checks.push({
+      id: 'perimeter',
+      state: 'ok',
+      label: S.pfPerimPassed(expectedTeams.length),
+      detail: S.perimMetricClearance(safeM, sepText),
+    });
+  } else if (perimState === 'running') {
+    const pct = Math.round((perimeterSnapshot?.overallProgressRatio ?? 0) * 100);
+    checks.push({
+      id: 'perimeter',
+      state: 'fail',
+      label: S.pfPerimRunning(pct),
+      detail: S.pfPerimBlockedRunning,
+    });
+  } else if (perimState === 'failed') {
+    const failIssues = perimeterSnapshot?.blockingIssues ?? [];
+    const failedRobots = (summary?.reports ?? []).filter((r) => r.status === 'failed').length;
+    const detailText =
+      failIssues.length > 0
+        ? failIssues.slice(0, 3).map((b) => b.message).join(' · ')
+        : (summary?.reports ?? [])
+            .flatMap((r) => r.failureReasons)
+            .slice(0, 3)
+            .join(' · ') || S.pfPerimBlockedFailed;
+    checks.push({
+      id: 'perimeter',
+      state: 'fail',
+      label: S.pfPerimFailed(Math.max(1, failedRobots || failIssues.length)),
+      detail: detailText,
+    });
+  } else if (perimState === 'aborted') {
+    const abortReason = perimeterSnapshot?.blockingIssues[0]?.message ?? S.pfPerimBlockedAborted;
+    checks.push({
+      id: 'perimeter',
+      state: 'fail',
+      label: S.pfPerimAborted,
+      detail: abortReason,
+    });
+  } else {
+    checks.push({
+      id: 'perimeter',
+      state: 'fail',
+      label: S.pfPerimIdle,
+      detail: S.pfPerimBlockedIdle,
+    });
+  }
+
   const live = robots.filter((r) => r.live).length;
   checks.push({
+    id: 'robots-live',
     state: live === robots.length && robots.length > 0 ? 'ok' : live > 0 ? 'warn' : 'fail',
     label: S.pfRobots(live, robots.length),
   });
@@ -76,14 +168,16 @@ export function buildPreflight(opts: {
     : worst[0]!.v < BATT_CRIT_V ? 'fail'
     : worst[0]!.v < BATT_WARN_V ? 'warn' : 'ok';
   checks.push({
+    id: 'battery',
     state: battState,
     label: S.pfBattery,
     detail: batts.length === 0 ? '—'
       : `${S.pfBatteryTeam(worst[0]!.r, worst[0]!.v)}${worst[0]!.v < BATT_WARN_V ? ` · ${S.pfBatteryLow(worst[0]!.v)}` : ''}`,
   });
 
-  checks.push({ state: 'ok', label: S.pfField(fieldName) });
+  checks.push({ id: 'field', state: 'ok', label: S.pfField(fieldName) });
   checks.push({
+    id: 'paths',
     state: violations > 0 ? 'fail' : 'ok',
     label: S.pfPaths(show.paths.length, show.durationShowUs / 1e6),
     detail: violations > 0 ? S.pfViolations(violations) : undefined,
@@ -91,21 +185,23 @@ export function buildPreflight(opts: {
 
   checks.push(
     recording
-      ? { state: 'warn' as PfState, label: S.pfTitle + ': recording' }
+      ? { id: 'recorder', state: 'warn' as PfState, label: S.pfTitle + ': recording' }
       : pendingLines > 0 && !exported
-        ? { state: 'warn' as PfState, label: S.pfRecorderPending(pendingLines) }
-        : { state: 'ok' as PfState, label: S.pfRecorder },
+        ? { id: 'recorder', state: 'warn' as PfState, label: S.pfRecorderPending(pendingLines) }
+        : { id: 'recorder', state: 'ok' as PfState, label: S.pfRecorder },
   );
 
   // ---- 闸门升级（§10.7-3 v1.10）----
   if (diskFreeGb != null) {
     checks.push({
+      id: 'disk',
       state: diskFreeGb < 1 ? 'fail' : diskFreeGb < 5 ? 'warn' : 'ok',
       label: S.pfDisk(diskFreeGb),
     });
   }
   if (robotsAtStart != null) {
     checks.push({
+      id: 'at-start',
       state: robotsAtStart === robots.length ? 'ok' : 'warn',
       label: S.pfAtStart(robotsAtStart, robots.length),
     });
@@ -114,12 +210,21 @@ export function buildPreflight(opts: {
   return checks;
 }
 
-export function PreflightPanel({ checks }: { checks: PfCheck[] }): JSX.Element {
+export function PreflightPanel({
+  checks,
+  perimeterReady,
+}: {
+  checks: PfCheck[];
+  perimeterReady?: boolean;
+}): JSX.Element {
   const { S } = useI18n();
-  const fails = checks.filter((c) => c.state === 'fail').length;
+  const failedChecks = checks.filter((c) => c.state === 'fail');
+  const fails = failedChecks.length;
   const warns = checks.filter((c) => c.state === 'warn').length;
+  const gateReady = fails === 0 && (perimeterReady ?? true);
+
   return (
-    <section className="preflight" aria-label={S.pfTitle}>
+    <section className="preflight" aria-label={S.pfTitle} data-gate={gateReady ? 'ready' : 'blocked'}>
       <div className="preflight-head">
         <b>{S.pfTitle}</b>
         <span className={fails > 0 ? 'stat-bad' : warns > 0 ? 'preflight-warn-text' : 'stat-ok'}>
@@ -129,9 +234,28 @@ export function PreflightPanel({ checks }: { checks: PfCheck[] }): JSX.Element {
           {fails > 0 || warns > 0 ? ')' : ''}
         </span>
       </div>
+
+      {/* 开演硬门禁状态条：未通过动态巡边或存在失败项时显式阻断并高亮失败原因 */}
+      <div
+        className={`preflight-gate-banner ${gateReady ? 'is-ready' : 'is-blocked'}`}
+        data-testid="preflight-gate-banner"
+        data-gate={gateReady ? 'ready' : 'blocked'}
+        role={gateReady ? 'status' : 'alert'}
+      >
+        <strong>{gateReady ? S.pfGateReady : S.pfGateBlocked}</strong>
+        {!gateReady && failedChecks.length > 0 && (
+          <span className="preflight-gate-reasons">
+            {failedChecks
+              .slice(0, 3)
+              .map((c) => (c.detail ? `${c.label}（${c.detail}）` : c.label))
+              .join('；')}
+          </span>
+        )}
+      </div>
+
       <ul className="preflight-list">
         {checks.map((c, i) => (
-          <li key={i} className={`pf-${c.state}`}>
+          <li key={c.id ?? i} className={`pf-${c.state}`} data-check-id={c.id}>
             <span className="pf-mark">{c.state === 'ok' ? '✓' : c.state === 'warn' ? '⚠' : '✗'}</span>
             <span className="pf-label">{c.label}</span>
             {c.detail && <span className="pf-detail">{c.detail}</span>}

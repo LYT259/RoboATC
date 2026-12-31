@@ -77,3 +77,29 @@ export async function closePrefs(page) {
     await page.waitForTimeout(150);
   }
 }
+
+/**
+ * 经真实 UI 完成一轮开演前动态巡边自检闭环（Stage 2 §10.24 Preflight 强制门禁，无生产旁路）。
+ * 若当前页已有 `.perim-panel`（开演检查或雷达视图）则直接触发，否则切至「开演检查」跑通后返回。
+ */
+export async function passPerimeterGate(page, { returnToPerform = false } = {}) {
+  const alreadyVisible = (await page.locator('[data-testid="perim-start-btn"]').count()) > 0;
+  if (!alreadyVisible) {
+    await page.locator('.workspace-nav .rail-btn', { hasText: /开演检查|Preflight/ }).click();
+    await page.locator('.perim-panel').waitFor({ state: 'visible', timeout: 8000 });
+  }
+  const panel = page.locator('.perim-panel').first();
+  if ((await panel.getAttribute('data-perim-ready')) !== 'true') {
+    const state = await panel.getAttribute('data-perim-state');
+    if (state === 'failed' || state === 'aborted') {
+      await panel.locator('[data-testid="perim-reset-btn"]').click();
+    }
+    if ((await panel.getAttribute('data-perim-state')) !== 'running') {
+      await panel.locator('[data-testid="perim-start-btn"]').click();
+    }
+    await panel.locator('[data-testid="perim-gate-chip"].ready').waitFor({ state: 'visible', timeout: 15000 });
+  }
+  if (returnToPerform) {
+    await page.locator('.workspace-nav .rail-btn', { hasText: /现场演控|Perform/ }).click();
+  }
+}

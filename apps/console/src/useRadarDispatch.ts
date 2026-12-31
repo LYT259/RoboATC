@@ -206,6 +206,12 @@ export interface RadarDispatchApi {
   triggerYoloConflictScenario: () => void;
   triggerIntakeFailureScenario: (robot?: RobotId) => void;
   triggerPerimeterCheckScenario: () => void;
+  /** 同步权威动态巡边自检快照（推送到雷达视图与 5900 lan-monitor 快照） */
+  syncPerimeterSummary: (
+    summary: PerimeterVerificationSummary,
+    active: boolean,
+    simulatedPoses?: ReadonlyMap<RobotId, { xM: number; yM: number; headingRad: number }>,
+  ) => void;
 }
 
 function loadStoredZones(map: FieldMap): StageZoneConfig {
@@ -847,6 +853,8 @@ export function useRadarDispatch({
     alerts: LanMonitorAlert[];
     perimeterSummary: PerimeterVerificationSummary;
     perimeterActive: boolean;
+    externalPerimeterActive: boolean;
+    externalPerimeterPoses: ReadonlyMap<RobotId, { xM: number; yM: number; headingRad: number }> | null;
     perimeterProgress: number;
     cmdCounter: number;
     visionRev: number;
@@ -874,6 +882,8 @@ export function useRadarDispatch({
       updatedAtMs: Date.now(),
     },
     perimeterActive: false,
+    externalPerimeterActive: false,
+    externalPerimeterPoses: null,
     perimeterProgress: 0,
     cmdCounter: 1,
     visionRev: 1,
@@ -1160,9 +1170,10 @@ export function useRadarDispatch({
     const activeConflicts = adaptedLive ? adaptedLive.conflicts : s.conflicts;
     const activeDispatches = adaptedLive ? adaptedLive.dispatches : [...s.dispatches.values()];
 
+    const perimRunning = s.perimeterActive || s.externalPerimeterActive;
     const phase: LanShowPhase = effectiveEstop.latched
       ? 'estopped'
-      : s.perimeterActive
+      : perimRunning
         ? 'perimeter_check'
         : useLive
           ? showPhase === 'running' || liveRobots.some((r) => r.health?.showState === 'running')
@@ -1186,7 +1197,7 @@ export function useRadarDispatch({
       phase,
       segmentIndex: Math.min(3, Math.floor((curShowS / durS) * 4)),
       segmentCount: 4,
-      segmentName: s.perimeterActive
+      segmentName: perimRunning
         ? 'Perimeter Check'
         : activeConflicts.length > 0
           ? 'Vision Pickup / Dispatch'
@@ -1571,13 +1582,16 @@ export function useRadarDispatch({
     return () => window.clearInterval(iv);
   }, [multiDsConnected, publishProgressToHub, role]);
 
-  // 关键状态跳变（演出阶段/冲突数/四区变更）立即补推一帧，减少多机位端到端延迟
+  // 关键状态跳变（演出阶段/冲突数/巡边自检状态/四区变更）立即补推一帧，减少多机位端到端延迟
   useEffect(() => {
     publishProgressToHub();
   }, [
     publishProgressToHub,
     renderBundle.snapshot.progress.phase,
     renderBundle.snapshot.activeConflicts.length,
+    renderBundle.snapshot.perimeterSummary?.phase,
+    renderBundle.snapshot.perimeterSummary?.allPassed,
+    renderBundle.snapshot.perimeterSummary?.updatedAtMs,
     stageZones,
   ]);
 
@@ -2946,6 +2960,45 @@ export function useRadarDispatch({
     [assignPriority, cancelIntakeAndSwitchTask, clearSingleStop, stopSingleRobot, triggerGlobalEstop],
   );
 
+  /** 同步权威动态巡边自检结果到雷达快照并即时下推 5900 lan-monitor */
+  const syncPerimeterSummary = useCallback(
+    (
+      summary: PerimeterVerificationSummary,
+      active: boolean,
+      simulatedPoses?: ReadonlyMap<RobotId, { xM: number; yM: number; headingRad: number }>,
+    ) => {
+      const s = simRef.current;
+      s.perimeterSummary = summary;
+      s.externalPerimeterActive = active;
+      s.externalPerimeterPoses = simulatedPoses && simulatedPoses.size > 0 ? simulatedPoses : null;
+      if (active && simulatedPoses && simulatedPoses.size > 0) {
+        const tShowUs = Math.round(s.tShowS * 1e6);
+        for (const m of s.fleet) {
+          const p = simulatedPoses.get(m.robot);
+          if (p) {
+            m.pose = { tShowUs, xM: p.xM, yM: p.yM, headingRad: p.headingRad };
+            m.routeSource = 'perimeter_check';
+            m.activeWaypoints = perimeterLoop.length >= 2 ? perimeterLoop : m.activeWaypoints;
+            m.taskId = 'perimeter-verify';
+            m.taskLabel = 'Low-Speed Perimeter';
+          }
+        }
+      } else if (!active && !s.perimeterActive) {
+        for (const m of s.fleet) {
+          if (m.routeSource === 'perimeter_check') {
+            m.routeSource = 'planned_show';
+            m.activeWaypoints = m.baseWaypoints;
+            m.taskId = `show-seq-${m.robot % 100}`;
+            m.taskLabel = 'Show Formation';
+          }
+        }
+      }
+      refreshView();
+      publishProgressToHub();
+    },
+    [perimeterLoop, publishProgressToHub, refreshView],
+  );
+
   return {
     role,
     setRole,
@@ -2983,5 +3036,6 @@ export function useRadarDispatch({
     triggerYoloConflictScenario,
     triggerIntakeFailureScenario,
     triggerPerimeterCheckScenario,
+    syncPerimeterSummary,
   };
 }

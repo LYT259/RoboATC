@@ -22,7 +22,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { launchChromium } from './smoke-browser.mjs';
+import { launchChromium, passPerimeterGate } from './smoke-browser.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CONSOLE_DIR = resolve(HERE, '..');
@@ -250,7 +250,8 @@ try {
   await masterPage.locator('.workspace-nav .rail-btn', { hasText: '现场演控' }).click();
   await masterPage.locator('.atc-dispatch-shell').waitFor();
 
-  // 启动真实演出（自动 enableAll + arm scenario + start + 广播时钟）
+  // 先经真实 UI 跑通 Stage 2 动态巡边自检闭环以解锁 Preflight 开演门禁，再启动真实演出
+  await passPerimeterGate(masterPage);
   await masterPage.getByRole('button', { name: '启动演出' }).click();
 
   // 同步核实导演组 5900 窗口收到主控发布过来的 live 进度（running）

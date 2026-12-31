@@ -21,11 +21,13 @@ import {
 import type { FieldMap } from '@roboatc/field-model';
 import { FieldBackdrop } from './FieldBackdrop';
 import { OperatorDeck } from './OperatorDeck';
+import { PerimeterCheckPanel } from './PerimeterCheckPanel';
 import { StageZoneEditor, type ZoneDrawTool } from './StageZoneEditor';
 import { useI18n } from './i18n';
 import type { UnitPref } from './unitPref';
 import { FT_M, IN_M } from './unitPref';
 import type { DispatchViewRole, RadarDispatchApi } from './useRadarDispatch';
+import type { PerimeterVerificationApi } from './usePerimeterVerification';
 import { polygonLabelPoint, rectPolygon, zoneToSvgPath } from './stageZoneGeometry';
 import { usePhysicalKeypad } from './usePhysicalKeypad';
 import { formatKeyCodeLabel } from './keypadMapping';
@@ -33,6 +35,7 @@ import './radar.css';
 
 export interface RadarDispatchViewProps {
   dispatch: RadarDispatchApi;
+  perimeter?: PerimeterVerificationApi;
   map: FieldMap;
   unit: UnitPref;
   zoomed: boolean;
@@ -56,6 +59,7 @@ function formatClockS(us: number): string {
 
 export function RadarDispatchView({
   dispatch,
+  perimeter,
   map,
   unit,
   zoomed,
@@ -1020,6 +1024,9 @@ export function RadarDispatchView({
                     onReplaceConfig={dispatch.replaceStageZones}
                   />
                 )}
+                {perimeter && (
+                  <PerimeterCheckPanel perimeter={perimeter} compact readonlyMode={dispatch.readonlyMode} />
+                )}
                 <OperatorDeck
                   robots={snapshot.robots}
                   selectedRobot={dispatch.selectedRobot}
@@ -1040,7 +1047,9 @@ export function RadarDispatchView({
                   onClearSingleStop={(robot) => dispatch.clearSingleStop(robot)}
                   onTriggerYoloConflict={dispatch.triggerYoloConflictScenario}
                   onTriggerIntakeFailure={dispatch.triggerIntakeFailureScenario}
-                  onTriggerPerimeterCheck={dispatch.triggerPerimeterCheckScenario}
+                  onTriggerPerimeterCheck={
+                    perimeter ? () => perimeter.start() : dispatch.triggerPerimeterCheckScenario
+                  }
                 />
               </>
             )}
@@ -1096,24 +1105,25 @@ export function RadarDispatchView({
                   )}
                 </section>
 
-                {renderRobotListCard(false)}
-                {renderTerminalsCard()}
-              </>
-            )}
-
-            {/* 后台只读监看视图 */}
-            {dispatch.role === 'backstage' && (
-              <>
-                <section className="atc-card atc-monitor-card" aria-label={S.atcMonPerimeterTitle}>
+                <section
+                  className="atc-card atc-monitor-card"
+                  aria-label={S.atcMonPerimeterTitle}
+                  data-testid="lan-perimeter-summary-card"
+                  data-perimeter-phase={perimeterSummary?.phase ?? 'idle'}
+                >
                   <div className="atc-card-head">
                     <h3>{S.atcMonPerimeterTitle}</h3>
                     <span
                       className={`atc-pill ${
                         perimeterSummary?.phase === 'passed'
                           ? 'ok'
-                          : perimeterSummary?.phase === 'running_loop'
-                            ? 'warn'
-                            : ''
+                          : perimeterSummary?.phase === 'failed' || perimeterSummary?.phase === 'aborted'
+                            ? 'bad'
+                            : perimeterSummary?.phase === 'static_check' ||
+                                perimeterSummary?.phase === 'running_loop' ||
+                                perimeterSummary?.phase === 'returning'
+                              ? 'warn'
+                              : ''
                       }`}
                     >
                       {perimeterSummary?.phase ?? 'idle'}
@@ -1122,10 +1132,76 @@ export function RadarDispatchView({
                   <p className="atc-hint">
                     {perimeterSummary?.phase === 'passed'
                       ? S.atcMonPerimeterPassed
-                      : perimeterSummary?.phase === 'running_loop'
-                        ? S.atcMonPerimeterRunning
-                        : S.atcMonPerimeterIdle}
+                      : perimeterSummary?.phase === 'failed'
+                        ? S.atcMonPerimeterFailed
+                        : perimeterSummary?.phase === 'aborted'
+                          ? S.atcMonPerimeterAborted
+                          : perimeterSummary?.phase === 'static_check' ||
+                              perimeterSummary?.phase === 'running_loop' ||
+                              perimeterSummary?.phase === 'returning'
+                            ? S.atcMonPerimeterRunning
+                            : S.atcMonPerimeterIdle}
                   </p>
+                </section>
+
+                {renderRobotListCard(false)}
+                {renderTerminalsCard()}
+              </>
+            )}
+
+            {/* 后台只读监看视图 */}
+            {dispatch.role === 'backstage' && (
+              <>
+                <section
+                  className="atc-card atc-monitor-card"
+                  aria-label={S.atcMonPerimeterTitle}
+                  data-testid="lan-perimeter-summary-card"
+                  data-perimeter-phase={perimeterSummary?.phase ?? 'idle'}
+                >
+                  <div className="atc-card-head">
+                    <h3>{S.atcMonPerimeterTitle}</h3>
+                    <span
+                      className={`atc-pill ${
+                        perimeterSummary?.phase === 'passed'
+                          ? 'ok'
+                          : perimeterSummary?.phase === 'failed' || perimeterSummary?.phase === 'aborted'
+                            ? 'bad'
+                            : perimeterSummary?.phase === 'static_check' ||
+                                perimeterSummary?.phase === 'running_loop' ||
+                                perimeterSummary?.phase === 'returning'
+                              ? 'warn'
+                              : ''
+                      }`}
+                    >
+                      {perimeterSummary?.phase ?? 'idle'}
+                    </span>
+                  </div>
+                  <p className="atc-hint">
+                    {perimeterSummary?.phase === 'passed'
+                      ? S.atcMonPerimeterPassed
+                      : perimeterSummary?.phase === 'failed'
+                        ? S.atcMonPerimeterFailed
+                        : perimeterSummary?.phase === 'aborted'
+                          ? S.atcMonPerimeterAborted
+                          : perimeterSummary?.phase === 'static_check' ||
+                              perimeterSummary?.phase === 'running_loop' ||
+                              perimeterSummary?.phase === 'returning'
+                            ? S.atcMonPerimeterRunning
+                            : S.atcMonPerimeterIdle}
+                  </p>
+                  {perimeterSummary &&
+                    (perimeterSummary.phase === 'failed' || perimeterSummary.phase === 'aborted') && (
+                      <ul className="atc-alert-list">
+                        {perimeterSummary.reports
+                          .flatMap((r) => r.failureReasons)
+                          .slice(0, 3)
+                          .map((reason, idx) => (
+                            <li key={idx} className="sev-critical">
+                              <span>{reason}</span>
+                            </li>
+                          ))}
+                      </ul>
+                    )}
                 </section>
 
                 {renderRobotListCard(true)}
