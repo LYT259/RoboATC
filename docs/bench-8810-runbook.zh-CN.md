@@ -2,6 +2,8 @@
 
 本手册用于 2027-01-06 的 Team `8810`（roboRIO 2.0 + OpenMesh OM5P 无线电）首次真机链路与安全闭环测试。
 
+> 单台 Mac 现场快跑请直接对照一页速查卡 `docs/bench-8810-cheatsheet.zh-CN.md`，并先运行只读预检脚本 `./scripts/bench-8810-preflight.sh lan`（USB 兜底改 `usb`）。
+
 核心原则只有一条：**全程架空测试，先验安全链路，未经明确许可不刷机、不下地、不驱动真实电机。**
 
 ## 1. 两段式测试策略
@@ -26,6 +28,11 @@
   ```
 - [ ] **USB 直连口位核对（兜底通路）**：若使用 USB 直连 roboRIO，线缆必须插在 roboRIO 标有 **USB Device** 的 USB-B 口，严禁插在 4 个 USB-A Host 口；电脑端经 Type-C 转接头直插机身接口，不经过拓展坞 USB-A 集线器。
 - [ ] **macOS 本地网络授权**：系统设置 → 隐私与安全性 → 本地网络中允许 RoboATC 访问局域网（终端 CLI 进程默认豁免，但桌面端 GUI 需要授权）。
+- [ ] **单机 UDP 1150 独占检查（同机切换其他 DS 时必查）**：若本机同时装有其他 FRC Driver Station，切换至 RoboATC `multi-ds` 前必须先彻底退出前一个 DS 并确认 UDP 1110/1150 无残留占用：
+  ```bash
+  lsof -nP -iUDP:1110 -iUDP:1150 || echo "OK: UDP 1110/1150 free"
+  ```
+  macOS/BSD 上双进程抢绑 UDP 1150 会导致单播应答静默分流（抓包可见回包但当前 DS 收包为 0）。
 - [ ] **路由出口复核**：连线后核实目标路由走真实物理网卡而非 `utun` 虚拟口：
   ```bash
   route -n get 10.88.10.2
@@ -41,7 +48,7 @@ OpenMesh OM5P 的重刷工具仅支持旧版 Windows FRC Radio Configuration Uti
 1. **确认当前模式**：核实 OM5P 是作为独立机载 AP（发射队号热点）还是已刷为 Bridge/Client 接入场边路由器/交换机。
 2. **确认网段与地址**：
    - 标准 LAN 网段：roboRIO `10.88.10.2`，演控机 `10.88.10.5`（掩码 `255.0.0.0` 或 `255.255.255.0`）。
-   - 若演控机通过 DHCP 拿到同网段其他地址，可用脚本追加 `10.88.10.5` 别名（把 `<iface>` 换成实测有线接口名，如 `en7`）：
+   - 若演控机通过 DHCP 拿到同网段其他地址（或 OM5P 拔插后 DHCP 卡在 `169.254.x.x`），可用脚本直接追加 `10.88.10.5/24` 静态别名（把 `<iface>` 换成实测有线接口名，如 `en7`），同时满足 `bench-8810-lan.json` 绑定要求并绕开 OM5P DHCP 假死：
      ```bash
      sudo ./scripts/setup-aliases.sh add <iface> 8810
      ./scripts/setup-aliases.sh status <iface> 8810
@@ -76,16 +83,16 @@ npm run ds -- \
 
 ## 5. 前半段：原车程序下的抓包与 multi-ds 安全验证
 
-### 5.1 官方 DS 抓包与 `ds-protocol-2026.md` 4 项待实测核对
+### 5.1 单机抓包与 `ds-protocol-2026.md` 4 项待实测核对
 
-先在保持失能状态下用官方 Driver Station（Windows 机）与 8810 建链，再用 `tcpdump` 或 Wireshark 抓包：
+若现场有 Windows 机运行官方 Driver Station，可在失能态先抓一段官方 DS 对话作对照；**若现场仅有一台 Mac（无 Windows 机）**，无需等待官方 DS，直接在 Mac 有线/USB 接口开 `tcpdump`，同步记录 RoboATC `multi-ds` 与 8810 roboRIO 2.0 的实机交互即可：
 
 ```bash
-sudo tcpdump -i <iface> -s 0 -w bench-8810-official-ds.pcap \
+sudo tcpdump -i <iface> -s 0 -w bench-8810-wire.pcap \
   'udp port 1110 or udp port 1150 or tcp port 1740'
 ```
 
-按 `docs/protocol/ds-protocol-2026.md`（中文版 `docs/protocol/ds-protocol-2026.zh-CN.md`）的 4 项待实测条目逐条记录实测结论：
+按 `docs/protocol/ds-protocol-2026.md`（中文版 `docs/protocol/ds-protocol-2026.zh-CN.md`）的 4 项待实测条目逐条记录实测结论（其中单 Mac 场景下重点核对 **无 TCP 1740 / 无 `0x0F`/`0x10` 日期 tag 的 6 字节裸 UDP 1110 Autonomous 使能** 与 **`restartCode (0x04)` 能否解除急停闩锁**）：
 
 | 序号 | 待实测条目 | 现场观察与核对方法 | 记录结论 |
 | --- | --- | --- | --- |
@@ -151,9 +158,9 @@ node --experimental-strip-types scripts/hw-nt-probe.mts 8810 172.22.11.2
    - 限速降速与 `yield_hold` 停车等待；
    - 冲突解除后回到允许续行状态；
    - 下发单停锁存（`single_stop_locked`）或全场急停锁存（`estop_locked`）时，`/roboatc/8810/yieldState` 明确反映锁存状态，且恢复指令绝不能触发自动续行。
-4. **`5900` 局域网多机位急停闭环**：
-   - 主控机启动带 `--lan-host`、`--lan-port 5900`、`--lan-token` 的 `multi-ds` 与主控界面；
-   - 第二台终端（或本机独立导演/后台监看窗口）连入 `5900` 端口验证实时进度同步；
+4. **`5900` 局域网多机位急停闭环（单 Mac 支持本机双窗口演练）**：
+   - 主控机启动带 `--lan-host`、`--lan-port 5900`、`--lan-token` 的 `multi-ds` 与主控界面（单 Mac 无第二台电脑时可直接设 `--lan-host 127.0.0.1 --lan-cidr 127.0.0.1/32`）；
+   - 在本机新开独立浏览器标签/窗口（或接入第二台终端），连入 `5900` 端口切只读监看角色验证实时进度同步；
    - 从只读监看端在不选中任何车辆的情况下一键点击全场急停；
    - 核实 `multi-ds` 立即下发 `eStop` 闩锁、8810 进入急停停机且所有终端同步告警；
    - 核实再次点击急停不会解除，只有主控完成两步确认解除后回到 `disabled`（绝不自动使能或续行）。
