@@ -8,9 +8,22 @@
  *  - 全部文案通过 `strings` prop（含中文默认表与英文预置表）注入，严格复用中性灰浅/深 CSS token。
  */
 import { useMemo, useRef, useState } from 'react';
-import { formatOscTimecode } from '@roboatc/field-model';
-import type { ReplayMediaSyncApi } from './useReplayMediaSync';
-import type { ReplayAlignedCue, ReplayClockMode } from './replayMediaSync';
+import {
+  formatOscTimecode,
+  type AudioTrack,
+  type VideoTrackConfig,
+} from '@roboatc/field-model';
+import {
+  useReplayMediaSync,
+  type ReplayMediaSyncApi,
+} from './useReplayMediaSync';
+import {
+  fromReplayControlSnapshot,
+  type ReplayAlignedCue,
+  type ReplayClockMode,
+} from './replayMediaSync';
+import type { ReplayControl, ReplayData } from './useReplay';
+import type { Strings } from './ui-strings';
 import './replayOsc.css';
 
 export interface ReplayMediaBarStrings {
@@ -105,6 +118,38 @@ export const REPLAY_MEDIA_BAR_STRINGS_EN: ReplayMediaBarStrings = {
   errorPrefix: 'Media error: ',
 };
 
+export function replayMediaBarStringsFromI18n(S: Strings): ReplayMediaBarStrings {
+  return {
+    title: S.rpmTitle,
+    clockRecording: S.rpmClockRecording,
+    clockShow: S.rpmClockShow,
+    playBtn: S.rpmPlayBtn,
+    pauseBtn: S.rpmPauseBtn,
+    resyncBtn: S.rpmResyncBtn,
+    audioLabel: S.rpmAudioLabel,
+    audioEmpty: S.rpmAudioEmpty,
+    audioImport: S.rpmAudioImport,
+    videoLabel: S.rpmVideoLabel,
+    videoEmpty: S.rpmVideoEmpty,
+    videoImport: S.rpmVideoImport,
+    clearBtn: S.rpmClearBtn,
+    offsetLabel: S.rpmOffsetLabel,
+    alignHereBtn: S.rpmAlignHereBtn,
+    mutedBtn: S.rpmMutedBtn,
+    unmutedBtn: S.rpmUnmutedBtn,
+    previewShow: S.rpmPreviewShow,
+    previewHide: S.rpmPreviewHide,
+    driftReadout: S.rpmDriftReadout,
+    scrubLabel: S.rpmScrubLabel,
+    cuesHeading: S.rpmCuesHeading,
+    cuesEmpty: S.rpmCuesEmpty,
+    sourceAudio: S.rpmSourceAudio,
+    sourceVideo: S.rpmSourceVideo,
+    sourceNote: S.rpmSourceNote,
+    errorPrefix: S.rpmErrorPrefix,
+  };
+}
+
 export interface ReplayMediaBarProps {
   media: ReplayMediaSyncApi;
   replayTimeS: number;
@@ -113,6 +158,7 @@ export interface ReplayMediaBarProps {
   rate: number;
   onSeek: (timeS: number) => void;
   onTogglePlay?: () => void;
+  i18n?: Strings;
   strings?: Partial<ReplayMediaBarStrings>;
   compact?: boolean;
 }
@@ -125,12 +171,16 @@ export function ReplayMediaBar({
   rate,
   onSeek,
   onTogglePlay,
+  i18n,
   strings,
   compact = false,
 }: ReplayMediaBarProps): JSX.Element {
   const S = useMemo<ReplayMediaBarStrings>(
-    () => ({ ...REPLAY_MEDIA_BAR_STRINGS_ZH, ...strings }),
-    [strings],
+    () => ({
+      ...(i18n ? replayMediaBarStringsFromI18n(i18n) : REPLAY_MEDIA_BAR_STRINGS_ZH),
+      ...strings,
+    }),
+    [i18n, strings],
   );
   const audioInputRef = useRef<HTMLInputElement | null>(null);
   const videoInputRef = useRef<HTMLInputElement | null>(null);
@@ -528,3 +578,60 @@ export function ReplayMediaBar({
     </section>
   );
 }
+
+export interface ReplayMediaPanelProps {
+  replay: ReplayControl;
+  replayData: ReplayData;
+  audioTrack?: AudioTrack;
+  videoTrack?: VideoTrackConfig;
+  i18n?: Strings;
+  strings?: Partial<ReplayMediaBarStrings>;
+  compact?: boolean;
+}
+
+/** 懒加载专用自包含入口：把 useReplayMediaSync + ReplayMediaBar 留在同一异步分包内，零膨胀首屏主包 */
+export function ReplayMediaPanel({
+  replay,
+  replayData,
+  audioTrack,
+  videoTrack,
+  i18n,
+  strings,
+  compact = false,
+}: ReplayMediaPanelProps): JSX.Element {
+  const clock = useMemo(
+    () =>
+      fromReplayControlSnapshot({
+        cursorMs: replay.cursorMs,
+        tShowAtCursor: replay.tShowAtCursor,
+        playing: replay.playing,
+        speed: replay.speed,
+        data: replayData,
+      }),
+    [replay.cursorMs, replay.tShowAtCursor, replay.playing, replay.speed, replayData],
+  );
+
+  const media = useReplayMediaSync({
+    active: true,
+    clock,
+    audioTrack,
+    videoTrack,
+    notes: replay.notes,
+  });
+
+  return (
+    <ReplayMediaBar
+      media={media}
+      replayTimeS={media.replayTimeS}
+      durationS={replayData.durationMs / 1000}
+      playing={replay.playing}
+      rate={replay.speed}
+      onSeek={(timeS) => replay.seek(Math.round(timeS * 1000))}
+      onTogglePlay={() => replay.setPlaying(!replay.playing)}
+      i18n={i18n}
+      strings={strings}
+      compact={compact}
+    />
+  );
+}
+

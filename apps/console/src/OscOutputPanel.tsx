@@ -15,18 +15,23 @@ import {
   OSC_TARGET_PRESETS,
   OscTimecodeScheduler,
   QLAB_DEFAULT_OSC_PORT,
+  audioCuesToOscCues,
   buildOscCueMessage,
   buildQlabCueStartMessage,
   encodeOscMessage,
   formatOscMessageSummary,
   formatOscTimecode,
   validateOscTargetConfig,
+  videoCuesToOscCues,
+  type AudioTrack,
   type OscCueDescriptor,
   type OscMessage,
   type OscShowState,
   type OscTargetConfig,
   type OscTargetPreset,
+  type VideoTrackConfig,
 } from '@roboatc/field-model';
+import type { Strings } from './ui-strings';
 import './replayOsc.css';
 
 const MAX_MONITOR_ENTRIES = 80;
@@ -65,6 +70,7 @@ export interface OscOutputPanelStrings {
   testCueBtn: string;
   estopBtn: string;
   estopLatchedBanner: string;
+  estopUpstreamHint: string;
   unlockStep1Btn: string;
   unlockConfirmBtn: string;
   unlockCancelBtn: string;
@@ -77,6 +83,10 @@ export interface OscOutputPanelStrings {
   clearLogBtn: string;
   monitorEmpty: string;
   statsReadout: (packets: number, cues: number, estops: number, suppressed: number) => string;
+  errBridgeUrl: string;
+  errBridgeConnect: string;
+  errBridgeRemoteLatched: string;
+  errBridgeBlocked: (addr: string, reason: string) => string;
 }
 
 export const OSC_OUTPUT_PANEL_STRINGS_ZH: OscOutputPanelStrings = {
@@ -103,6 +113,7 @@ export const OSC_OUTPUT_PANEL_STRINGS_ZH: OscOutputPanelStrings = {
   testCueBtn: '发测试卡点',
   estopBtn: '急停 / QLab /panic',
   estopLatchedBanner: '急停已锁存：已立即发送 /roboatc/estop 与 /panic，禁止自动恢复，须两步确认解除。',
+  estopUpstreamHint: '请先在主控台解除全局急停，再两步确认解除 OSC 锁存。',
   unlockStep1Btn: '解除 OSC 急停锁存…',
   unlockConfirmBtn: '确认解除（不自动恢复播放）',
   unlockCancelBtn: '取消',
@@ -116,6 +127,10 @@ export const OSC_OUTPUT_PANEL_STRINGS_ZH: OscOutputPanelStrings = {
   monitorEmpty: '暂无 OSC 发送记录',
   statsReadout: (packets, cues, estops, suppressed) =>
     `发包 ${packets} · 卡点 ${cues} · 急停 ${estops}${suppressed > 0 ? ` · 拦截 ${suppressed}` : ''}`,
+  errBridgeUrl: '桥接 WebSocket 地址必须以 ws:// 或 wss:// 开头',
+  errBridgeConnect: '无法连接到本地 osc-udp-bridge 侧车',
+  errBridgeRemoteLatched: '远端 UDP 桥接处于急停锁存态，已同步锁定本地输出（须两步确认解除）',
+  errBridgeBlocked: (addr, reason) => `桥接已拦截 ${addr}（原因：${reason}）`,
 };
 
 export const OSC_OUTPUT_PANEL_STRINGS_EN: OscOutputPanelStrings = {
@@ -143,6 +158,7 @@ export const OSC_OUTPUT_PANEL_STRINGS_EN: OscOutputPanelStrings = {
   estopBtn: 'E-STOP / QLab /panic',
   estopLatchedBanner:
     'E-Stop latched: /roboatc/estop & /panic sent immediately. Auto-resume blocked; two-step confirmation required.',
+  estopUpstreamHint: 'Clear global e-stop on the console first before unlocking the OSC latch.',
   unlockStep1Btn: 'Clear OSC E-Stop Latch…',
   unlockConfirmBtn: 'Confirm Clear (No Auto-Resume)',
   unlockCancelBtn: 'Cancel',
@@ -156,7 +172,56 @@ export const OSC_OUTPUT_PANEL_STRINGS_EN: OscOutputPanelStrings = {
   monitorEmpty: 'No OSC packets transmitted yet',
   statsReadout: (packets, cues, estops, suppressed) =>
     `Packets ${packets} · Cues ${cues} · E-Stops ${estops}${suppressed > 0 ? ` · Blocked ${suppressed}` : ''}`,
+  errBridgeUrl: 'Bridge WebSocket URL must start with ws:// or wss://',
+  errBridgeConnect: 'Unable to connect to local osc-udp-bridge sidecar',
+  errBridgeRemoteLatched: 'Remote UDP bridge is e-stop latched; local output locked until two-step clear.',
+  errBridgeBlocked: (addr, reason) => `Bridge blocked ${addr} (reason: ${reason})`,
 };
+
+export function oscOutputPanelStringsFromI18n(S: Strings): OscOutputPanelStrings {
+  return {
+    title: S.oscTitle,
+    statusConnected: S.oscStatusConnected,
+    statusConnecting: S.oscStatusConnecting,
+    statusOffline: S.oscStatusOffline,
+    outputEnabled: S.oscOutputEnabled,
+    outputPaused: S.oscOutputPaused,
+    bridgeUrlLabel: S.oscBridgeUrlLabel,
+    connectBtn: S.oscConnectBtn,
+    disconnectBtn: S.oscDisconnectBtn,
+    presetLabel: S.oscPresetLabel,
+    presetDual: S.oscPresetDual,
+    presetQlab: S.oscPresetQlab,
+    presetRoboatc: S.oscPresetRoboatc,
+    hostLabel: S.oscHostLabel,
+    portLabel: S.oscPortLabel,
+    fpsLabel: S.oscFpsLabel,
+    hzLabel: S.oscHzLabel,
+    workspaceLabel: S.oscWorkspaceLabel,
+    workspacePh: S.oscWorkspacePh,
+    bundleModeLabel: S.oscBundleModeLabel,
+    testCueBtn: S.oscTestCueBtn,
+    estopBtn: S.oscEstopBtn,
+    estopLatchedBanner: S.oscEstopLatchedBanner,
+    estopUpstreamHint: S.oscEstopUpstreamHint,
+    unlockStep1Btn: S.oscUnlockStep1Btn,
+    unlockConfirmBtn: S.oscUnlockConfirmBtn,
+    unlockCancelBtn: S.oscUnlockCancelBtn,
+    monitorTitle: S.oscMonitorTitle,
+    filterAll: S.oscFilterAll,
+    filterCue: S.oscFilterCue,
+    filterEstop: S.oscFilterEstop,
+    pauseLogBtn: S.oscPauseLogBtn,
+    resumeLogBtn: S.oscResumeLogBtn,
+    clearLogBtn: S.oscClearLogBtn,
+    monitorEmpty: S.oscMonitorEmpty,
+    statsReadout: S.oscStatsReadout,
+    errBridgeUrl: S.oscErrBridgeUrl,
+    errBridgeConnect: S.oscErrBridgeConnect,
+    errBridgeRemoteLatched: S.oscErrBridgeRemoteLatched,
+    errBridgeBlocked: S.oscErrBridgeBlocked,
+  };
+}
 
 export interface OscOutputPanelProps {
   showId?: string;
@@ -166,9 +231,13 @@ export interface OscOutputPanelProps {
   speedScale?: number;
   estopActive?: boolean;
   cues?: readonly OscCueDescriptor[];
+  /** 可选直接传入工程音轨/视频轨，在懒分包内自动映射卡点（不膨胀首屏主包） */
+  audioTrack?: AudioTrack;
+  videoTrack?: VideoTrackConfig;
   bridgeUrl?: string;
   initialTarget?: Partial<OscTargetConfig>;
   onTriggerGlobalEstop?: () => void;
+  i18n?: Strings;
   strings?: Partial<OscOutputPanelStrings>;
   compact?: boolean;
 }
@@ -193,16 +262,37 @@ export function OscOutputPanel({
   speedScale = 1.0,
   estopActive = false,
   cues,
+  audioTrack,
+  videoTrack,
   bridgeUrl: initialBridgeUrl = 'ws://127.0.0.1:18320',
   initialTarget,
   onTriggerGlobalEstop,
+  i18n,
   strings,
   compact = false,
 }: OscOutputPanelProps): JSX.Element {
   const S = useMemo<OscOutputPanelStrings>(
-    () => ({ ...OSC_OUTPUT_PANEL_STRINGS_ZH, ...strings }),
-    [strings],
+    () => ({
+      ...(i18n ? oscOutputPanelStringsFromI18n(i18n) : OSC_OUTPUT_PANEL_STRINGS_ZH),
+      ...strings,
+    }),
+    [i18n, strings],
   );
+  const stringsRef = useRef(S);
+  stringsRef.current = S;
+
+  const resolvedCues = useMemo<readonly OscCueDescriptor[]>(() => {
+    const merged: OscCueDescriptor[] = [];
+    if (cues && cues.length > 0) merged.push(...cues);
+    if (audioTrack && audioTrack.cues.length > 0) {
+      merged.push(...audioCuesToOscCues(audioTrack.cues, audioTrack.offsetS));
+    }
+    if (videoTrack && videoTrack.cues.length > 0) {
+      merged.push(...videoCuesToOscCues(videoTrack.cues, videoTrack.offsetS));
+    }
+    merged.sort((a, b) => a.showTimeS - b.showTimeS);
+    return merged;
+  }, [cues, audioTrack, videoTrack]);
 
   const [bridgeUrl, setBridgeUrl] = useState(initialBridgeUrl);
   const [bridgeStatus, setBridgeStatus] = useState<BridgeStatus>('offline');
@@ -323,7 +413,7 @@ export function OscOutputPanel({
     setBridgeError(null);
     const trimmed = bridgeUrl.trim();
     if (!/^wss?:\/\/[^\s]+$/.test(trimmed)) {
-      setBridgeError('桥接 WebSocket 地址必须以 ws:// 或 wss:// 开头');
+      setBridgeError(stringsRef.current.errBridgeUrl);
       return;
     }
     setBridgeStatus('connecting');
@@ -363,7 +453,7 @@ export function OscOutputPanel({
               scheduler.latchExternalEstop();
               setEstopLatched(true);
               setConfirmingUnlock(false);
-              setBridgeError('远端 UDP 桥接处于急停锁存态，已同步锁定本地输出（须两步确认解除）');
+              setBridgeError(stringsRef.current.errBridgeRemoteLatched);
               setStatsTick((n) => n + 1);
             }
           } else if (msg.type === 'blocked') {
@@ -374,7 +464,7 @@ export function OscOutputPanel({
             }
             const addr = typeof msg.address === 'string' && msg.address ? msg.address : '(unknown)';
             const reason = typeof msg.reason === 'string' && msg.reason ? msg.reason : 'blocked';
-            setBridgeError(`桥接已拦截 ${addr}（原因：${reason}）`);
+            setBridgeError(stringsRef.current.errBridgeBlocked(addr, reason));
             if (!monitorPausedRef.current) {
               const nowMs = Date.now();
               setMonitorEntries((prev) => {
@@ -423,7 +513,7 @@ export function OscOutputPanel({
 
       ws.addEventListener('error', () => {
         if (wsRef.current === ws) {
-          setBridgeError('无法连接到本地 osc-udp-bridge 侧车');
+          setBridgeError(stringsRef.current.errBridgeConnect);
           setBridgeStatus('offline');
         }
       });
@@ -447,7 +537,7 @@ export function OscOutputPanel({
       speedScale,
       wallNowMs: Date.now(),
       estopActive,
-      cues,
+      cues: resolvedCues,
     });
     const snap = scheduler.getSnapshot();
     setEstopLatched(snap.estopLatched);
@@ -460,10 +550,10 @@ export function OscOutputPanel({
     }
   }, [
     appendMonitor,
-    cues,
     estopActive,
     outputEnabled,
     playing,
+    resolvedCues,
     scheduler,
     sendPacketsToBridge,
     showId,
@@ -627,6 +717,7 @@ export function OscOutputPanel({
                 type="button"
                 className="ro-btn"
                 disabled={estopActive}
+                title={estopActive ? S.estopUpstreamHint : undefined}
                 onClick={() => setConfirmingUnlock(true)}
                 data-testid="osc-unlock-step1"
               >
@@ -638,6 +729,7 @@ export function OscOutputPanel({
                   type="button"
                   className="ro-btn ro-btn-warn"
                   disabled={estopActive}
+                  title={estopActive ? S.estopUpstreamHint : undefined}
                   onClick={handleConfirmClearLatch}
                   data-testid="osc-unlock-confirm"
                 >
@@ -688,16 +780,27 @@ export function OscOutputPanel({
             <input
               type="text"
               className="ro-text-input"
+              data-testid="osc-bridge-url-input"
               value={bridgeUrl}
               onChange={(e) => setBridgeUrl(e.target.value)}
             />
           </label>
           {bridgeStatus === 'connected' ? (
-            <button type="button" className="ro-btn" onClick={disconnectBridge}>
+            <button
+              type="button"
+              className="ro-btn"
+              data-testid="osc-disconnect-btn"
+              onClick={disconnectBridge}
+            >
               {S.disconnectBtn}
             </button>
           ) : (
-            <button type="button" className="ro-btn ro-btn-accent" onClick={connectBridge}>
+            <button
+              type="button"
+              className="ro-btn ro-btn-accent"
+              data-testid="osc-connect-btn"
+              onClick={connectBridge}
+            >
               {S.connectBtn}
             </button>
           )}
@@ -706,6 +809,7 @@ export function OscOutputPanel({
             <input
               type="text"
               className="ro-text-input is-short"
+              data-testid="osc-host-input"
               value={host}
               onChange={(e) => setHost(e.target.value)}
             />
@@ -715,6 +819,7 @@ export function OscOutputPanel({
             <input
               type="number"
               className="ro-num-input"
+              data-testid="osc-port-input"
               min={1}
               max={65535}
               value={portText}
