@@ -31,6 +31,14 @@ import {
   trajectoryToShowPath,
   type RobotScenarioScript,
 } from './scenarios.ts';
+import {
+  EXTRA_MECH_CHANNELS,
+  MechCueEngine,
+  extractMechCuesFromShowPath,
+  sanitizeMechCueEvent,
+  type MechCueEvent,
+  type MechTelemetrySnapshot,
+} from './mechCues.ts';
 
 export interface FakeRobotOptions {
   team: RobotId;
@@ -41,6 +49,10 @@ export interface FakeRobotOptions {
   dsPort?: number;
   /** 可选 §10.26 可复现场景脚本（YOLO 捡球改线 / 吸球失败） */
   scenario?: RobotScenarioScript;
+  /** 可选 §10.12 初始机构卡点序列 */
+  mechCues?: readonly MechCueEvent[];
+  /** 可选自定义初始位姿 [xM, yM, headingRad] */
+  initialPose?: [number, number, number];
   /** 是否启动 50ms 内部定时器（默认 true；确定性步进测试可设 false 改为手动 stepSimulation） */
   autoTick?: boolean;
 }
@@ -67,6 +79,12 @@ export class FakeRobot {
   private curPose: [number, number, number];
   private mechTick = 0;
   private hwSent = false;
+  /** §10.12 卡点/事件驱动机构姿态与遥测引擎 */
+  private readonly mechEngine: MechCueEngine;
+  /** 托管/软件急停锁存与急停后防自动复活保持（fail-closed） */
+  private manualEstopLatched = false;
+  private postEstopHold = false;
+  private lastShowState: 'idle' | 'armed' | 'running' | 'held' | 'stopped' = 'idle';
 
   // ---- §10.26 运行时调度、让行与视觉/吸球场景状态 ----
   private dispatchEngaged = false;
@@ -85,6 +103,7 @@ export class FakeRobot {
   private healthEntry!: ReturnType<Nt4ServerCore['addIntrinsicTopic']>;
   private dispatchStateEntry!: ReturnType<Nt4ServerCore['addIntrinsicTopic']>;
   private mechEntries: Array<ReturnType<Nt4ServerCore['addIntrinsicTopic']>> = [];
+  private extraMechEntries: Array<ReturnType<Nt4ServerCore['addIntrinsicTopic']>> = [];
   private compsEntry: ReturnType<Nt4ServerCore['addIntrinsicTopic']> | null = null;
   private hwEntry: ReturnType<Nt4ServerCore['addIntrinsicTopic']> | null = null;
   private lastHealthJson = '';
@@ -93,11 +112,15 @@ export class FakeRobot {
 
   constructor(opts: FakeRobotOptions) {
     this.opts = opts;
+    this.mechEngine = new MechCueEngine(opts.team, opts.mechCues);
     if (opts.scenario) {
       const startPt = opts.scenario.plannedTrajectory.points[0]!;
-      this.curPose = [startPt.xM, startPt.yM, startPt.headingRad];
+      this.curPose = opts.initialPose ? [...opts.initialPose] : [startPt.xM, startPt.yM, startPt.headingRad];
       this.activeTrajectory = opts.scenario.plannedTrajectory;
       this.dispatchEngaged = true;
+    } else if (opts.initialPose) {
+      this.curPose = [...opts.initialPose];
+      this.activeTrajectory = this.staticHoldTrajectory(0);
     } else {
       // 待命位 = 全队待命纵列中本机位（standbyFormation 单一来源;9 台自适应间距）
       const home =
@@ -138,20 +161,34 @@ export class FakeRobot {
       'json',
       JSON.stringify(this.getDispatchReport()),
     );
-    // 机构遥测（报告 §8.2）：炮塔速度目标/实测 + 电压;组件姿态
+    // 机构遥测（报告 §8.2 / §10.12）：炮塔速度目标/实测 + 电压 + 发射/吸球/机械臂扩展通道 + 5 节点组件姿态
     this.mechEntries = MECH_CHANNELS.map((ch) => this.core.addIntrinsicTopic(ntTopics.mech(this.opts.team, ch), 'double', 0));
-    this.compsEntry = this.core.addIntrinsicTopic(ntTopics.componentPoses(this.opts.team), 'json', '[]');
+    this.extraMechEntries = EXTRA_MECH_CHANNELS.map((ch) =>
+      this.core.addIntrinsicTopic(ntTopics.mech(this.opts.team, ch), 'double', 0),
+    );
+    this.compsEntry = this.core.addIntrinsicTopic(
+      ntTopics.componentPoses(this.opts.team),
+      'json',
+      JSON.stringify(this.mechEngine.getSnapshot().componentPoses),
+    );
     // 硬件画像（§10.15:sim 模拟 roboRIO 2.0;真机端读 device-tree 上报）
     this.hwEntry = this.core.addIntrinsicTopic(ntTopics.hardware(this.opts.team), 'json', '{}');
 
     await this.core.start();
 
     if (!this.opts.freeRun) {
-      this.ds = new DsEndpoint({
+      const ds = new DsEndpoint({
         host: this.opts.host,
         port: this.opts.dsPort ?? simTopology.robotDsControlPort(this.opts.team),
       });
-      await this.ds.start();
+      try {
+        await ds.start();
+        this.ds = ds;
+      } catch (err) {
+        await ds.stop().catch(() => {});
+        await this.core.closeAsync().catch(() => {});
+        throw err;
+      }
     }
 
     if (this.opts.autoTick !== false) {
@@ -174,8 +211,8 @@ export class FakeRobot {
 
   /** 获取当前机器人调度上报快照（位姿、路径进度、动态轨迹、任务与吸球状态） */
   getDispatchReport(tShowUs = Math.round(this.lastTShowUs)): RobotDispatchReport {
-    const estopped = this.ds?.estopped ?? false;
-    const enabled = this.opts.freeRun ? true : (this.ds?.enabled ?? false);
+    const estopped = this.isEstopped();
+    const enabled = !estopped && !this.postEstopHold && (this.opts.freeRun ? true : (this.ds?.enabled ?? false));
     return {
       robot: this.opts.team,
       tShowUs,
@@ -198,6 +235,119 @@ export class FakeRobot {
         targetBall: this.taskState.targetBall ? { ...this.taskState.targetBall } : null,
       },
     };
+  }
+
+  /** 是否处于急停锁存态（DS 硬件急停 ∨ 托管软件急停） */
+  isEstopped(): boolean {
+    return this.manualEstopLatched || (this.ds?.estopped ?? false);
+  }
+
+  /** 是否处于急停清除后的防自动复活保持态 */
+  isPostEstopHold(): boolean {
+    return this.postEstopHold;
+  }
+
+  /** 当前演出状态只读查询 */
+  getShowState(): 'idle' | 'armed' | 'running' | 'held' | 'stopped' {
+    return this.lastShowState;
+  }
+
+  /** 获取当前机构姿态与遥测快照（§10.12） */
+  getMechanismSnapshot(): MechTelemetrySnapshot {
+    return this.mechEngine.getSnapshot();
+  }
+
+  /** 触发软件/托管急停（fail-closed：立即冻结底盘与全部机构、归零速度/电压，重复调用绝不解除） */
+  triggerEstop(reason?: string): void {
+    this.manualEstopLatched = true;
+    this.postEstopHold = true;
+    this.frozen = true;
+    this.currentSpeedMps = 0;
+    this.fault = reason && reason.trim().length > 0 ? `急停锁存：${reason.trim()}` : '托管急停锁存';
+    this.lastShowState = this.showPath === null ? (this.showStopped ? 'stopped' : 'idle') : 'held';
+    const snap = this.mechEngine.evaluate({
+      tShowUs: this.lastTShowUs,
+      nowS: Number(process.hrtime.bigint() - this.startNs) / 1e9,
+      nowMs: performance.now(),
+      estopped: true,
+      enabled: false,
+      showActive: false,
+      taskPhase: this.taskState.phase,
+    });
+    if (this.compsEntry && this.healthEntry) {
+      const ts = this.core.serverUs();
+      this.publishMechanismSnapshot(ts, snap);
+      this.publishHealthIfChanged(ts, false, true, this.lastShowState);
+      const reportJson = JSON.stringify(this.getDispatchReport(Math.round(this.lastTShowUs)));
+      if (reportJson !== this.lastDispatchReportJson && this.dispatchStateEntry) {
+        this.lastDispatchReportJson = reportJson;
+        this.core.broadcastIntrinsic(this.dispatchStateEntry, ts, reportJson);
+      }
+    }
+  }
+
+  /** 人工确认复位托管软件急停（未传 confirmed:true 一律拒绝；复位后保持 postEstopHold 绝不自动恢复行驶） */
+  clearEstop(opts: { confirmed: boolean }): { ok: boolean; reason?: string } {
+    if (opts?.confirmed !== true) {
+      return { ok: false, reason: 'confirmation_required' };
+    }
+    if (this.ds?.estopped) {
+      return { ok: false, reason: 'ds_estop_active' };
+    }
+    this.manualEstopLatched = false;
+    this.postEstopHold = true;
+    this.frozen = true;
+    if (this.fault?.startsWith('急停锁存') || this.fault === '托管急停锁存') {
+      this.fault = null;
+    }
+    if (this.healthEntry) {
+      const ts = this.core.serverUs();
+      const clockFresh =
+        this.clock !== null && performance.now() - this.clock.arrivalMs < SHOW_CLOCK_TIMEOUT_MS;
+      this.publishHealthIfChanged(ts, clockFresh, false, this.lastShowState);
+    }
+    return { ok: true };
+  }
+
+  /** 显式解除急停后的保持锁定（仅在未急停且人工确认时允许） */
+  releasePostEstopHold(opts: { confirmed: boolean }): { ok: boolean; reason?: string } {
+    if (opts?.confirmed !== true) {
+      return { ok: false, reason: 'confirmation_required' };
+    }
+    if (this.isEstopped()) {
+      return { ok: false, reason: 'estop_latched' };
+    }
+    this.postEstopHold = false;
+    return { ok: true };
+  }
+
+  /** 设置演出卡点机构事件时间轴（§10.12） */
+  setMechCues(cues: readonly MechCueEvent[]): void {
+    this.mechEngine.setExplicitCues(cues);
+  }
+
+  /** 触发单次机构卡点预览（急停期间 fail-closed 拒绝，成功时立即发布 NT4 帧） */
+  triggerMechCuePreview(
+    cue: MechCueEvent,
+    nowMs = performance.now(),
+  ): { ok: boolean; reason?: string; snapshot?: MechTelemetrySnapshot } {
+    if (this.isEstopped()) {
+      return { ok: false, reason: 'estop_latched' };
+    }
+    this.mechEngine.triggerPreview(cue, nowMs);
+    const snap = this.mechEngine.evaluate({
+      tShowUs: this.lastTShowUs,
+      nowS: Number(process.hrtime.bigint() - this.startNs) / 1e9,
+      nowMs,
+      estopped: false,
+      enabled: this.opts.freeRun ? !this.postEstopHold : (this.ds?.enabled ?? false),
+      showActive: this.showStarted,
+      taskPhase: this.taskState.phase,
+    });
+    if (this.compsEntry) {
+      this.publishMechanismSnapshot(this.core.serverUs(), snap);
+    }
+    return { ok: true, snapshot: snap };
   }
 
   /** 受理演控侧下发的调度指令（经 NT4 robotDispatchCmd 或测试直调） */
@@ -264,10 +414,11 @@ export class FakeRobot {
       this.showStarted = true;
       this.frozen = false;
     }
-    const estopped = params.estopped === true;
+    const estopped = params.estopped === true || this.manualEstopLatched;
     const moving =
       params.enabled &&
       !estopped &&
+      !this.postEstopHold &&
       !this.frozen &&
       this.showPath !== null &&
       this.showStarted &&
@@ -277,8 +428,18 @@ export class FakeRobot {
     this.lastTShowUs = params.tShowUs;
     this.advanceMotion(params.tShowUs, params.dtS, moving, estopped);
 
+    this.mechEngine.evaluate({
+      tShowUs: params.tShowUs,
+      nowS: params.tShowUs / 1e6,
+      nowMs: params.tShowUs / 1000,
+      estopped,
+      enabled: params.enabled && !estopped && !this.postEstopHold,
+      showActive: this.showStarted,
+      taskPhase: this.taskState.phase,
+    });
+
     const report = this.getDispatchReport(params.tShowUs);
-    report.enabled = params.enabled && !estopped;
+    report.enabled = params.enabled && !estopped && !this.postEstopHold;
     report.estopped = estopped;
     return report;
   }
@@ -311,6 +472,16 @@ export class FakeRobot {
       const parsed = parseRobotDispatchCommand(value);
       if (parsed.ok) {
         this.applyDispatchCommand(parsed.value);
+      }
+    } else if (name === `/roboatc/${this.opts.team}/mechCueCmd`) {
+      try {
+        const raw = JSON.parse(value) as unknown;
+        const sanitized = sanitizeMechCueEvent(raw, `nt-cue-${this.opts.team}`);
+        if (sanitized) {
+          this.triggerMechCuePreview(sanitized);
+        }
+      } catch {
+        // 坏卡点 JSON 直接忽略
       }
     }
   }
@@ -356,6 +527,7 @@ export class FakeRobot {
           this.tStartShowUs = 0;
           this.fault = null;
           this.currentSpeedMps = 0;
+          this.mechEngine.clearPreview();
           this.taskState = {
             ...this.taskState,
             phase: 'stopped',
@@ -365,9 +537,14 @@ export class FakeRobot {
         }
         break;
       case 'resume':
+        if (this.isEstopped() || this.postEstopHold) break;
         this.frozen = false;
         break;
       case 'arm': {
+        if (this.isEstopped()) {
+          this.fault = 'arm 被拒绝：急停锁存中';
+          break;
+        }
         // arm 可携带编辑器路径（RobotShowPath JSON）;无 path 时若绑定场景则装场景路径，否则内置演示
         const cmdPath = (cmd as { path?: unknown }).path;
         if (isValidRobotPath(cmdPath)) {
@@ -405,12 +582,27 @@ export class FakeRobot {
           );
           this.pathTimeUs = this.activeTrajectory.points[0]!.tShowUs;
         }
+        this.mechEngine.clearPreview();
+        this.mechEngine.setPathCues(this.showPath ? extractMechCuesFromShowPath(this.showPath) : []);
+        const rawCues = (cmd as { mechCues?: unknown }).mechCues;
+        if (Array.isArray(rawCues)) {
+          const validCues: MechCueEvent[] = [];
+          for (let i = 0; i < rawCues.length; i++) {
+            const c = sanitizeMechCueEvent(rawCues[i], `arm-cue-${i}`);
+            if (c) validCues.push(c);
+          }
+          this.mechEngine.setExplicitCues(validCues);
+        }
         this.showStarted = false;
         this.showStopped = false;
         this.fault = null;
         break;
       }
       case 'start': {
+        if (this.isEstopped() || this.postEstopHold) {
+          this.fault = 'start 被拒绝：急停或急停保持锁定中';
+          break;
+        }
         // 开演前置检查：必须已 arm（迟到的 start 不得让闲置机器人入场）+ 就位检查（≤0.15m）
         if (!this.showPath) {
           this.fault = 'start 被拒绝：未先 arm';
@@ -641,9 +833,9 @@ export class FakeRobot {
 
     const clockFresh =
       this.clock !== null && performance.now() - this.clock.arrivalMs < SHOW_CLOCK_TIMEOUT_MS;
-    const estopped = this.ds?.estopped ?? false;
-    // 运动许可链（多重与，任何一环断即停，兜底方向单调）：DS 使能 ∧ NT 未冻结 ∧ 演出进行中
-    const dsPermits = this.opts.freeRun || (this.ds?.enabled ?? false);
+    const estopped = this.isEstopped();
+    // 运动许可链（多重与，任何一环断即停，兜底方向单调）：未急停 ∧ 未急停保持 ∧ DS 使能 ∧ NT 未冻结 ∧ 演出进行中
+    const dsPermits = !estopped && !this.postEstopHold && (this.opts.freeRun || (this.ds?.enabled ?? false));
     const showPermits =
       this.showPath !== null &&
       this.showStarted &&
@@ -654,9 +846,11 @@ export class FakeRobot {
     const moving = dsPermits && !this.frozen && showPermits;
 
     if (this.opts.freeRun) {
-      // 调试旁路：无视演出与时钟，椭圆漫游
-      if (!this.frozen && dsPermits) this.simSeconds += dt;
-      this.curPose = [...this.poseAt(this.simSeconds)] as [number, number, number];
+      // 调试旁路：无视演出与时钟，椭圆漫游（急停/保持时依然严格冻结）
+      if (!this.frozen && dsPermits) {
+        this.simSeconds += dt;
+        this.curPose = [...this.poseAt(this.simSeconds)] as [number, number, number];
+      }
     } else if (this.showPath !== null && moving) {
       // 演出时钟驱动：样本间隔内本地推进，保持 20Hz 平滑
       const nextTShowUs = this.clock!.tShowUs + (performance.now() - this.clock!.arrivalMs) * 1000;
@@ -687,24 +881,11 @@ export class FakeRobot {
       : !this.showStarted ? 'armed'
       : moving ? 'running'
       : 'held';
-    const hJson = JSON.stringify({
-      dsLinked: this.ds?.dsLinked ?? false,
-      enabled: this.opts.freeRun ? true : (this.ds?.enabled ?? false),
-      estopped,
-      clockLinked: clockFresh,
-      showState,
-      codeVersion: 'sim-0.6',
-      fault: this.fault,
-    });
-    if (hJson !== this.lastHealthJson) {
-      this.lastHealthJson = hJson;
-      this.core.broadcastIntrinsic(this.healthEntry, ts, hJson);
-    }
+    this.lastShowState = showState;
+    this.publishHealthIfChanged(ts, clockFresh, estopped, showState);
 
     // ---- 机构遥测（10Hz = 每 2 个 50ms tick）----
-    // 炮塔 yaw 源（§10.12 模拟侧机构数据）:有路径事件标记时按事件序列内插;
-    // 无事件（空闲/旧编排）退回正弦扫描——演示与排障仍有动感
-    // 硬件画像:只发一次(静态;用 lastHealthJson 复用 dirty 逻辑——首 tick 发)
+    // 硬件画像:只发一次(静态;首 tick 发)
     if (this.hwEntry && !this.hwSent) {
       this.hwSent = true;
       this.core.broadcastIntrinsic(this.hwEntry, ts, JSON.stringify({
@@ -715,50 +896,55 @@ export class FakeRobot {
     this.mechTick = (this.mechTick + 1) % 2;
     if (this.mechTick === 0 && this.compsEntry) {
       const nowS = Number(nowNs - this.startNs) / 1e9;
-      const i = (this.opts.team % 100) - 1;
-      const w = 0.5 + 0.07 * i;
-      let yaw = 0.6 * Math.sin(2 * Math.PI * w * nowS);
-      const evYaw = this.turretYawAtEvents(this.lastTShowUs);
-      if (evYaw !== null) yaw = evYaw;
-      const speedTarget = 0.6 * 2 * Math.PI * w * Math.cos(2 * Math.PI * w * nowS);
-      const speedActual = speedTarget + 0.04 * Math.sin(2 * Math.PI * 8.3 * nowS);
-      const voltage = 6.5 + 2.5 * Math.sin(2 * Math.PI * w * nowS + 0.8);
-      this.core.broadcastIntrinsic(this.mechEntries[0]!, ts, speedTarget);
-      this.core.broadcastIntrinsic(this.mechEntries[1]!, ts, speedActual);
-      this.core.broadcastIntrinsic(this.mechEntries[2]!, ts, voltage);
-      // 组件姿态:base（原点）+ turret（局部安装位, yaw 四元数）——AS Pose3d 约定
-      const halfYaw = yaw / 2;
-      const comps = [
-        { name: 'base', xM: 0, yM: 0, zM: 0, qx: 0, qy: 0, qz: 0, qw: 1 },
-        { name: 'turret', xM: 0.15, yM: 0, zM: 0.35, qx: 0, qy: 0, qz: Math.sin(halfYaw), qw: Math.cos(halfYaw) },
-      ];
-      this.core.broadcastIntrinsic(this.compsEntry, ts, JSON.stringify(comps));
+      const mechSnap = this.mechEngine.evaluate({
+        tShowUs: this.lastTShowUs,
+        nowS,
+        nowMs: performance.now(),
+        estopped,
+        enabled: dsPermits,
+        showActive: this.showStarted,
+        taskPhase: this.taskState.phase,
+      });
+      this.publishMechanismSnapshot(ts, mechSnap);
     }
   }
 
-  /**
-   * 路径事件序列的炮塔 yaw 内插（§9.2 事件标记→§10.12 模拟侧机构数据）。
-   * 事件 waypoint.event={kind:'turret',angleRad} 视为关键帧,演出时钟在两帧间
-   * 线性过渡（1s 过渡时间——机械感的平滑,非瞬跳）;首帧前保持上帧值。
-   */
-  private lastTurretYaw = 0;
-  private turretYawAtEvents(tShowUs: number): number | null {
-    const path = this.showPath;
-    if (!path) return null;
-    const frames = path.waypoints.filter((w) => w.event?.kind === 'turret');
-    if (frames.length === 0) return null;
-    const sorted = frames.map((w) => ({ t: w.tShowUs, a: (w.event as { angleRad: number }).angleRad }));
-    for (let k = 0; k < sorted.length; k++) {
-      const f = sorted[k]!;
-      if (tShowUs < f.t) {
-        const prev = sorted[k - 1];
-        if (!prev || tShowUs >= prev.t + 1_000_000) return this.lastTurretYaw; // 过渡窗外保持
-        const frac = Math.max(0, (tShowUs - prev.t) / 1_000_000);
-        return prev.a + (f.a - prev.a) * frac;
-      }
-      this.lastTurretYaw = f.a;
+  private publishHealthIfChanged(
+    ts: number,
+    clockFresh: boolean,
+    estopped: boolean,
+    showState: 'idle' | 'armed' | 'running' | 'held' | 'stopped',
+  ): void {
+    const hJson = JSON.stringify({
+      dsLinked: this.ds?.dsLinked ?? false,
+      enabled: !estopped && !this.postEstopHold && (this.opts.freeRun ? true : (this.ds?.enabled ?? false)),
+      estopped,
+      clockLinked: clockFresh,
+      showState,
+      codeVersion: 'sim-0.6',
+      fault: this.fault,
+    });
+    if (hJson !== this.lastHealthJson) {
+      this.lastHealthJson = hJson;
+      this.core.broadcastIntrinsic(this.healthEntry, ts, hJson);
     }
-    return this.lastTurretYaw;
+  }
+
+  private publishMechanismSnapshot(ts: number, snap: MechTelemetrySnapshot): void {
+    if (this.mechEntries.length >= 3) {
+      this.core.broadcastIntrinsic(this.mechEntries[0]!, ts, snap.turretSpeedTarget);
+      this.core.broadcastIntrinsic(this.mechEntries[1]!, ts, snap.turretSpeedActual);
+      this.core.broadcastIntrinsic(this.mechEntries[2]!, ts, snap.turretVoltage);
+    }
+    if (this.extraMechEntries.length >= 4) {
+      this.core.broadcastIntrinsic(this.extraMechEntries[0]!, ts, snap.shooterPitchRad);
+      this.core.broadcastIntrinsic(this.extraMechEntries[1]!, ts, snap.shooterRpm);
+      this.core.broadcastIntrinsic(this.extraMechEntries[2]!, ts, snap.intakeCurrentA);
+      this.core.broadcastIntrinsic(this.extraMechEntries[3]!, ts, snap.armAngleRad);
+    }
+    if (this.compsEntry) {
+      this.core.broadcastIntrinsic(this.compsEntry, ts, JSON.stringify(snap.componentPoses));
+    }
   }
 
   /** 椭圆漫游位姿（世界坐标：+x 右、+y 向观众、原点舞台中心、米/弧度） */
