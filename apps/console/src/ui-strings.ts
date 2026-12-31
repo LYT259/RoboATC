@@ -809,6 +809,11 @@ export const S = {
   exZoneGap: (g: number) => `净距 ${g.toFixed(2)}m`,
   exImportedMsg: (robot: number, l: number, w: number) => `已导入 #${robot} 外部路径（绑定保险杠 ${l.toFixed(2)} × ${w.toFixed(2)} m）`,
 
+  // 3D 舞台四区与巡边叠加层开关
+  view3dZones: '舞台四区',
+  view3dPerimeter: '巡边',
+  view3dOverlaysTip: '3D 舞台四区与巡边叠加层',
+
   // 错误边界（ErrorBoundary——类组件,经 getCurrentStrings() 读取）
   ebTitle: '⚠ UI 渲染异常',
   ebBody: 'multi-DS 与机器人不受影响（独立进程）。点击下方恢复,或刷新页面。',

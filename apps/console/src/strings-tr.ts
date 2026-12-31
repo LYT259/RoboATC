@@ -802,6 +802,11 @@ export const TR: Strings = {
   exZoneGap: (g: number) => `boşluk ${g.toFixed(2)}m`,
   exImportedMsg: (robot: number, l: number, w: number) => `#${robot} için harici yol içe aktarıldı (tampon ${l.toFixed(2)} × ${w.toFixed(2)} m)`,
 
+  // 3B sahne bölgeleri ve çevre katmanları
+  view3dZones: 'Bölgeler',
+  view3dPerimeter: 'Çevre',
+  view3dOverlaysTip: '3B sahne bölgeleri ve çevre katmanları',
+
   // 错误边界（ErrorBoundary——类组件,经 getCurrentStrings() 读取）
   ebTitle: '⚠ UI oluşturma hatası',
   ebBody: 'multi-DS ve robotlar etkilenmez (ayrı süreçler). Kurtarmak için aşağıya dokunun ya da sayfayı yenileyin.',

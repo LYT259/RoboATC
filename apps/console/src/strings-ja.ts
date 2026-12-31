@@ -802,6 +802,11 @@ export const JA: Strings = {
   exZoneGap: (g: number) => `離隔 ${g.toFixed(2)}m`,
   exImportedMsg: (robot: number, l: number, w: number) => `#${robot} の外部パスを取り込みました (バンパー ${l.toFixed(2)} × ${w.toFixed(2)} m)`,
 
+  // 3D ステージゾーン・周回オーバーレイ
+  view3dZones: 'ゾーン',
+  view3dPerimeter: '周回',
+  view3dOverlaysTip: '3D ステージゾーン・周回オーバーレイ',
+
   // 错误边界（ErrorBoundary——类组件,经 getCurrentStrings() 读取）
   ebTitle: '⚠ UI 描画エラー',
   ebBody: 'multi-DS とロボットには影響ありません (独立したプロセスです)。下のボタンを押して復元するか、ページを再読み込みしてください。',

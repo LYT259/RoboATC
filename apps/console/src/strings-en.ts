@@ -802,6 +802,11 @@ export const EN: Strings = {
   exZoneGap: (g: number) => `gap ${g.toFixed(2)}m`,
   exImportedMsg: (robot: number, l: number, w: number) => `Imported external path for #${robot} (bumper ${l.toFixed(2)} × ${w.toFixed(2)} m)`,
 
+  // 3D stage zones & perimeter overlays
+  view3dZones: 'Zones',
+  view3dPerimeter: 'Perimeter',
+  view3dOverlaysTip: '3D stage zones & perimeter overlays',
+
   // 错误边界
   ebTitle: '⚠ UI Render Error',
   ebBody: 'multi-DS and the robots are unaffected (separate processes). Click below to recover, or reload the page.',

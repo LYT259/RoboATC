@@ -802,6 +802,11 @@ export const HE: Strings = {
   exZoneGap: (g: number) => `פער ${g.toFixed(2)}m`,
   exImportedMsg: (robot: number, l: number, w: number) => `מסלול חיצוני יובא עבור #${robot} (פגוש ${l.toFixed(2)} × ${w.toFixed(2)} מ׳)`,
 
+  // שכבות תלת-ממד של אזורים והיקף
+  view3dZones: 'אזורים',
+  view3dPerimeter: 'היקף',
+  view3dOverlaysTip: 'שכבות תלת-ממד של אזורים והיקף',
+
   // 错误边界（ErrorBoundary——类组件,经 getCurrentStrings() 读取）
   ebTitle: '⚠ שגיאת רינדור של הממשק',
   ebBody: 'multi-DS והרובוטים אינם מושפעים (תהליכים נפרדים). לחץ למטה לשחזור, או רענן את הדף.',

@@ -802,6 +802,11 @@ export const ES: Strings = {
   exZoneGap: (g: number) => `holgura ${g.toFixed(2)}m`,
   exImportedMsg: (robot: number, l: number, w: number) => `Ruta externa importada para #${robot} (bumper ${l.toFixed(2)} × ${w.toFixed(2)} m)`,
 
+  // Capas 3D de zonas y perímetro
+  view3dZones: 'Zonas',
+  view3dPerimeter: 'Perímetro',
+  view3dOverlaysTip: 'Capas 3D de zonas y perímetro',
+
   // 错误边界（ErrorBoundary——类组件,经 getCurrentStrings() 读取）
   ebTitle: '⚠ Error de renderizado de la interfaz',
   ebBody: 'multi-DS y los robots no se ven afectados (son procesos independientes). Pulsa recuperar o recarga la página.',
