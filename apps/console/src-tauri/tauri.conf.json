@@ -54,7 +54,8 @@
     "externalBin": [
       "binaries/node",
       "binaries/roboatc-sim.cjs",
-      "binaries/roboatc-multids.cjs"
+      "binaries/roboatc-multids.cjs",
+      "binaries/roboatc-radio.cjs"
     ]
   },
   "plugins": {

@@ -89,3 +89,16 @@ export function SparkIcon(): JSX.Element {
     </svg>
   );
 }
+
+/** 无线电刷写:双弧射频波 + 中心收发节点 */
+export function RadioIcon(): JSX.Element {
+  return (
+    <Svg>
+      <circle cx="12" cy="12" r="2" fill="currentColor" stroke="none" />
+      <path d="M8.5 8.5a5 5 0 0 0 0 7" />
+      <path d="M15.5 8.5a5 5 0 0 1 0 7" />
+      <path d="M5.6 5.6a9 9 0 0 0 0 12.8" />
+      <path d="M18.4 5.6a9 9 0 0 1 0 12.8" />
+    </Svg>
+  );
+}

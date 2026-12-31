@@ -125,6 +125,7 @@ export function main() {
     // .cjs 后缀：CJS 语义不受目录内 package.json 的 type:module 影响（repo 内与分发后一致）
     { src: 'sim/fake-robot/src/main.ts', name: 'roboatc-sim.cjs' },
     { src: 'packages/multi-ds/src/main.ts', name: 'roboatc-multids.cjs' },
+    { src: 'packages/radio-flasher/src/main.ts', name: 'roboatc-radio.cjs' },
   ];
   const cjsNames = cjsEntries.map((e) => e.name);
 
