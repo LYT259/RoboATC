@@ -49,6 +49,7 @@ import {
   type DispatchTrajectory,
   type KeypadCommandAck,
   type KeypadDispatchCommand,
+  type KeypadInputSource,
   type LadderLevel,
   type LanGlobalEstopAudit,
   type LanGlobalEstopState,
@@ -190,10 +191,12 @@ export interface RadarDispatchApi {
   protocolIssueCount: number;
 
   /** 按键板交互（仅 master 允许执行） */
-  assignPriority: (conflictId: string, priorityRobot: RobotId) => KeypadCommandAck;
-  cancelIntakeAndSwitchTask: (robot: RobotId, nextTaskKind: SwitchTaskKind) => KeypadCommandAck;
-  stopSingleRobot: (robot: RobotId) => KeypadCommandAck;
-  clearSingleStop: (robot: RobotId) => KeypadCommandAck;
+  assignPriority: (conflictId: string, priorityRobot: RobotId, source?: KeypadInputSource) => KeypadCommandAck;
+  cancelIntakeAndSwitchTask: (robot: RobotId, nextTaskKind: SwitchTaskKind, source?: KeypadInputSource) => KeypadCommandAck;
+  stopSingleRobot: (robot: RobotId, source?: KeypadInputSource) => KeypadCommandAck;
+  clearSingleStop: (robot: RobotId, source?: KeypadInputSource) => KeypadCommandAck;
+  /** 统一执行来自物理按键板/宏键盘/WebHID 的协议级 KeypadDispatchCommand（global_estop 全角色生效） */
+  executeKeypadCommand: (cmd: KeypadDispatchCommand) => KeypadCommandAck;
 
   /** 全场急停（任意角色可一键触发；解除仅 master 经显式两步确认） */
   triggerGlobalEstop: (reason?: string, opts?: { notifyExternal?: boolean }) => void;
@@ -1999,7 +2002,7 @@ export function useRadarDispatch({
 
   /** 按键板：指定冲突先行车（live 模式直通 DispatchController + NT4；mock 模式走本地仿真） */
   const assignPriority = useCallback(
-    (conflictId: string, priorityRobot: RobotId): KeypadCommandAck => {
+    (conflictId: string, priorityRobot: RobotId, source: KeypadInputSource = 'soft_keypad'): KeypadCommandAck => {
       const s = simRef.current;
       const nowMs = Date.now();
       const commandId = `kp-pri-${s.cmdCounter++}`;
@@ -2049,7 +2052,7 @@ export function useRadarDispatch({
           conflictId,
           priorityRobot,
           yieldingRobot: guard.yieldingRobot,
-          source: 'soft_keypad',
+          source,
           issuedAtMs: nowMs,
           operatorTerminalId: terminalId,
         };
@@ -2105,7 +2108,7 @@ export function useRadarDispatch({
         conflictId,
         priorityRobot,
         yieldingRobot: guard.yieldingRobot,
-        source: 'soft_keypad',
+        source,
         issuedAtMs: nowMs,
         operatorTerminalId: terminalId,
       };
@@ -2165,7 +2168,7 @@ export function useRadarDispatch({
 
   /** 按键板：取消吸球并切换到其他任务 */
   const cancelIntakeAndSwitchTask = useCallback(
-    (robot: RobotId, nextTaskKind: SwitchTaskKind): KeypadCommandAck => {
+    (robot: RobotId, nextTaskKind: SwitchTaskKind, source: KeypadInputSource = 'soft_keypad'): KeypadCommandAck => {
       const s = simRef.current;
       const nowMs = Date.now();
       const commandId = `kp-sw-${s.cmdCounter++}`;
@@ -2215,7 +2218,7 @@ export function useRadarDispatch({
           nextTaskId,
           nextTaskKind,
           reason: 'operator_cancel_intake',
-          source: 'soft_keypad',
+          source,
           issuedAtMs: nowMs,
           operatorTerminalId: terminalId,
         };
@@ -2250,7 +2253,7 @@ export function useRadarDispatch({
         nextTaskId,
         nextTaskKind,
         reason: 'operator_cancel_intake',
-        source: 'soft_keypad',
+        source,
         issuedAtMs: nowMs,
         operatorTerminalId: terminalId,
       };
@@ -2317,7 +2320,7 @@ export function useRadarDispatch({
 
   /** 按键板：可选单机停止（与全场急停分键隔离，不触发让行自动续行） */
   const stopSingleRobot = useCallback(
-    (robot: RobotId): KeypadCommandAck => {
+    (robot: RobotId, source: KeypadInputSource = 'soft_keypad'): KeypadCommandAck => {
       const s = simRef.current;
       const nowMs = Date.now();
       const commandId = `kp-stop-${s.cmdCounter++}`;
@@ -2329,7 +2332,7 @@ export function useRadarDispatch({
         robot,
         scope: 'single',
         reason: 'operator_single_stop',
-        source: 'soft_keypad',
+        source,
         issuedAtMs: nowMs,
         operatorTerminalId: terminalId,
       };
@@ -2392,7 +2395,7 @@ export function useRadarDispatch({
 
   /** 按键板：显式确认解除单机停止（绝不解除全局急停） */
   const clearSingleStop = useCallback(
-    (robot: RobotId): KeypadCommandAck => {
+    (robot: RobotId, source: KeypadInputSource = 'soft_keypad'): KeypadCommandAck => {
       const s = simRef.current;
       const nowMs = Date.now();
       const commandId = `kp-clr-stop-${s.cmdCounter++}`;
@@ -2404,7 +2407,7 @@ export function useRadarDispatch({
         robot,
         scope: 'single',
         confirmed: true,
-        source: 'soft_keypad',
+        source,
         issuedAtMs: nowMs,
         operatorTerminalId: terminalId,
       };
@@ -2904,6 +2907,45 @@ export function useRadarDispatch({
     [displayName, lanEnabled, lanMonitor.error, lanMonitor.rttMs, lanMonitor.status, lanToken, lanUrl, terminalId],
   );
 
+  const executeKeypadCommand = useCallback(
+    (cmd: KeypadDispatchCommand): KeypadCommandAck => {
+      const nowMs = Date.now();
+      const errs = validateKeypadDispatchCommand(cmd);
+      if (errs.length > 0) {
+        const ack: KeypadCommandAck = {
+          commandId: typeof cmd.commandId === 'string' ? cmd.commandId : `kp-err-${nowMs}`,
+          accepted: false,
+          rejectReason: errs[0],
+          processedAtMs: nowMs,
+        };
+        setLastAck(ack);
+        return ack;
+      }
+      switch (cmd.kind) {
+        case 'global_estop': {
+          // 物理按键板/WebHID 全场急停：无视单机选中，无视只读机位，立即急停全队
+          triggerGlobalEstop(cmd.reason ?? `physical_${cmd.source}_global_estop`);
+          const ack: KeypadCommandAck = {
+            commandId: cmd.commandId,
+            accepted: true,
+            processedAtMs: nowMs,
+          };
+          setLastAck(ack);
+          return ack;
+        }
+        case 'assign_priority':
+          return assignPriority(cmd.conflictId, cmd.priorityRobot, cmd.source);
+        case 'switch_task':
+          return cancelIntakeAndSwitchTask(cmd.robot, cmd.nextTaskKind, cmd.source);
+        case 'stop_single_robot':
+          return stopSingleRobot(cmd.robot, cmd.source);
+        case 'clear_single_stop':
+          return clearSingleStop(cmd.robot, cmd.source);
+      }
+    },
+    [assignPriority, cancelIntakeAndSwitchTask, clearSingleStop, stopSingleRobot, triggerGlobalEstop],
+  );
+
   return {
     role,
     setRole,
@@ -2935,6 +2977,7 @@ export function useRadarDispatch({
     cancelIntakeAndSwitchTask,
     stopSingleRobot,
     clearSingleStop,
+    executeKeypadCommand,
     triggerGlobalEstop,
     clearGlobalEstopConfirmed,
     triggerYoloConflictScenario,

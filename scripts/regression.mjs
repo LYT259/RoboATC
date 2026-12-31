@@ -54,7 +54,7 @@ run('console build', () => sh('build', 'npm run build', { tail: 2 }));
 // ---- 3. 单元检查（show-protocol 单测 + console esbuild 单元检查）----
 run('单元 show-protocol', () => sh('show-protocol test', 'npm test -w @roboatc/show-protocol', { tail: 6 }));
 
-const unitChecks = ['i18n-check', 'fieldmap-check', 'glb-check', 'formation-check', 'updatechannel-check'];
+const unitChecks = ['i18n-check', 'fieldmap-check', 'glb-check', 'formation-check', 'updatechannel-check', 'keypad-check'];
 for (const c of unitChecks) {
   run(`单元 ${c}`, () => {
     if (!sh(`${c} bundle`, `npx esbuild scripts/${c}.mjs --bundle --format=esm --platform=node --outfile=scripts/.${c}.bundle.mjs --log-level=error`, { cwd: CONSOLE, tail: 1 })) return false;
@@ -110,7 +110,7 @@ if (!skipGui) {
     waitHttp('http://localhost:5173/', 15_000);
     spawnSync('sleep 6', { shell: true }); // sim/ds 端口就绪余量
     let allOk = true;
-    for (const s of ['i18n-gui-smoke', 'fieldmap-smoke', 'editor-undo-smoke', 'formation-smoke', 'editor-preview-smoke', 'rehearse-smoke', 'heading-smoke', 'time-drag-smoke', 'preflight-smoke', 'firstrun-smoke', 'sim-realism-smoke', 'showbundle-smoke', 'batch1-smoke', 'batch2-smoke', 'batch3-smoke', 'v14-smoke', 'v16-smoke', 'v17-smoke', 'export-replay-roundtrip', 'drytest-smoke', 'ladder-smoke', 'diag-smoke', 'fourelements-smoke', 'audio-sync-smoke', 'robots-custom-smoke', 'e2e-four-modules-smoke']) {
+    for (const s of ['i18n-gui-smoke', 'fieldmap-smoke', 'editor-undo-smoke', 'formation-smoke', 'editor-preview-smoke', 'rehearse-smoke', 'heading-smoke', 'time-drag-smoke', 'preflight-smoke', 'firstrun-smoke', 'sim-realism-smoke', 'showbundle-smoke', 'batch1-smoke', 'batch2-smoke', 'batch3-smoke', 'v14-smoke', 'v16-smoke', 'v17-smoke', 'export-replay-roundtrip', 'drytest-smoke', 'ladder-smoke', 'diag-smoke', 'fourelements-smoke', 'audio-sync-smoke', 'keypad-mapping-smoke', 'robots-custom-smoke', 'e2e-four-modules-smoke']) {
       const r = spawnSync(`node scripts/${s}.mjs`, {
         shell: true,
         cwd: CONSOLE,

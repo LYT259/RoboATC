@@ -6,7 +6,6 @@
  *  - 不含全场急停键——全场急停位于物理隔离的独立急停坞（.atc-global-estop-dock），
  *    任何单机选中均绝不影响全场急停的作用范围。
  */
-import { useState } from 'react';
 import {
   SWITCH_TASK_KINDS,
   type ConflictPrediction,
@@ -17,6 +16,8 @@ import {
   type SwitchTaskKind,
 } from '@roboatc/show-protocol';
 import { useI18n } from './i18n';
+import { PhysicalKeypadPanel } from './PhysicalKeypadPanel';
+import type { PhysicalKeypadApi } from './usePhysicalKeypad';
 
 export interface OperatorDeckProps {
   robots: LanRobotSummary[];
@@ -26,6 +27,9 @@ export interface OperatorDeckProps {
   estopLatched: boolean;
   isMockMode: boolean;
   lastAck: KeypadCommandAck | null;
+  targetTaskKind: SwitchTaskKind;
+  onTargetTaskKindChange: (kind: SwitchTaskKind) => void;
+  physicalKeypad: PhysicalKeypadApi;
   onSelectRobot: (robot: RobotId) => void;
   onAssignPriority: (conflictId: string, priorityRobot: RobotId) => void;
   onCancelIntakeSwitch: (robot: RobotId, nextTaskKind: SwitchTaskKind) => void;
@@ -44,6 +48,9 @@ export function OperatorDeck({
   estopLatched,
   isMockMode,
   lastAck,
+  targetTaskKind,
+  onTargetTaskKindChange,
+  physicalKeypad,
   onSelectRobot,
   onAssignPriority,
   onCancelIntakeSwitch,
@@ -54,7 +61,6 @@ export function OperatorDeck({
   onTriggerPerimeterCheck,
 }: OperatorDeckProps): JSX.Element {
   const { S } = useI18n();
-  const [targetTaskKind, setTargetTaskKind] = useState<SwitchTaskKind>('alternate_show');
 
   const selected = robots.find((r) => r.robot === selectedRobot) ?? robots[0] ?? null;
   const robotName = (id: RobotId): string =>
@@ -183,7 +189,7 @@ export function OperatorDeck({
           <select
             aria-label={S.atcDeckTaskTitle}
             value={targetTaskKind}
-            onChange={(e) => setTargetTaskKind(e.target.value as SwitchTaskKind)}
+            onChange={(e) => onTargetTaskKindChange(e.target.value as SwitchTaskKind)}
           >
             {SWITCH_TASK_KINDS.map((k) => (
               <option key={k} value={k}>
@@ -232,7 +238,10 @@ export function OperatorDeck({
         )}
       </div>
 
-      {/* 5. 本地模拟演练快捷触发（无需外部机器人即可演示全部交互链路） */}
+      {/* 5. 实体按键板 / 外接小键盘 / 宏键盘 / WebHID 键位图与自定义映射 */}
+      <PhysicalKeypadPanel keypad={physicalKeypad} readonlyMode={false} />
+
+      {/* 6. 本地模拟演练快捷触发（无需外部机器人即可演示全部交互链路） */}
       {isMockMode && (
         <div className="atc-subblock atc-sim-scenarios">
           <div className="atc-subhead">{S.atcDeckScenarioTitle}</div>

@@ -16,6 +16,7 @@ import {
   type StagePoint2D,
   type StageZoneKind,
   type StageZonePolygon,
+  type SwitchTaskKind,
 } from '@roboatc/show-protocol';
 import type { FieldMap } from '@roboatc/field-model';
 import { FieldBackdrop } from './FieldBackdrop';
@@ -26,6 +27,8 @@ import type { UnitPref } from './unitPref';
 import { FT_M, IN_M } from './unitPref';
 import type { DispatchViewRole, RadarDispatchApi } from './useRadarDispatch';
 import { polygonLabelPoint, rectPolygon, zoneToSvgPath } from './stageZoneGeometry';
+import { usePhysicalKeypad } from './usePhysicalKeypad';
+import { formatKeyCodeLabel } from './keypadMapping';
 import './radar.css';
 
 export interface RadarDispatchViewProps {
@@ -74,6 +77,12 @@ export function RadarDispatchView({
     index: number;
   } | null>(null);
   const [clearConfirmPending, setClearConfirmPending] = useState<boolean>(false);
+  const [targetTaskKind, setTargetTaskKind] = useState<SwitchTaskKind>('alternate_show');
+  const physicalKeypad = usePhysicalKeypad({
+    enabled: true,
+    dispatch,
+    targetTaskKind,
+  });
 
   const { snapshot, routes, stageZones, zoneErrors, perimeterLoop, perimeterError, lan } = dispatch;
   const [lanBarOpen, setLanBarOpen] = useState<boolean>(() => dispatch.readonlyMode || lan.enabled);
@@ -1019,6 +1028,9 @@ export function RadarDispatchView({
                   estopLatched={snapshot.estop.latched}
                   isMockMode={dispatch.dataSource === 'mock'}
                   lastAck={dispatch.lastAck}
+                  targetTaskKind={targetTaskKind}
+                  onTargetTaskKindChange={setTargetTaskKind}
+                  physicalKeypad={physicalKeypad}
                   onSelectRobot={dispatch.selectRobot}
                   onAssignPriority={(cid, pri) => dispatch.assignPriority(cid, pri)}
                   onCancelIntakeSwitch={(robot, nextKind) =>
@@ -1129,7 +1141,10 @@ export function RadarDispatchView({
           >
             <div className="atc-estop-dock-head">
               <strong>{S.atcEstopDockTitle}</strong>
-              <kbd>Space</kbd>
+              <span className="kp-estop-keys">
+                <kbd>Space</kbd>
+                <kbd>{formatKeyCodeLabel(physicalKeypad.bindings.global_estop[0] ?? 'F12')}</kbd>
+              </span>
             </div>
             <button
               type="button"
