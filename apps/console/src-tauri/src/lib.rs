@@ -151,8 +151,8 @@ extern "C" fn on_exit_signal(_sig: i32) {
 /// 谁先到谁清;两者都错过时 SIGKILL 兜底在 terminate_gracefully 内。
 fn spawn_signal_exit_watcher(app: AppHandle) {
     unsafe {
-        signal(SIGTERM, on_exit_signal as usize);
-        signal(SIGINT, on_exit_signal as usize);
+        signal(SIGTERM, on_exit_signal as *const () as usize);
+        signal(SIGINT, on_exit_signal as *const () as usize);
     }
     thread::spawn(move || loop {
         if SIGNAL_EXIT_SEEN.load(std::sync::atomic::Ordering::SeqCst) {
