@@ -7,11 +7,11 @@
 ## Project layout
 
 ```
-ghpaths-robot/
+roboatc-robot/
 ├── build.gradle                  GradleRIO 2026.1.1 (deploy DSL per the real 2026 API; see engineering log 2026.8.28 cont. 3)
 ├── gradle.properties             teamNumber (deploy target's team number)
 ├── vendordeps/PathplannerLib.json (2026.1.2, official coordinates; domain/artifactId fixes ibid.)
-├── src/main/java/frc/ghpaths/
+├── src/main/java/frc/roboatc/
 │   ├── Main.java / Robot.java    entry + 20 ms main loop
 │   ├── Constants.java            topics/stage/fence/safety limits (aligned with show-protocol, field-model)
 │   └── show/
@@ -21,13 +21,13 @@ ghpaths-robot/
 │       ├── ShowTrajectory.java     trajectory layer: anchor-exact trapezoid planning with hard speed/accel limits (Phase 2)
 │       ├── KinematicDrive.java     hardware-free DriveInterface (clamped servo + pose integration; real robots swap in DriveSubsystem)
 │       └── TelemetryPublisher.java pose [tShowUs,x,y,heading] + health JSON publishing
-└── src/test/java/frc/ghpaths/show/  10 JUnit cases (trajectory contract + drive behavior; `gradle test`)
+└── src/test/java/frc/roboatc/show/  10 JUnit cases (trajectory contract + drive behavior; `gradle test`)
 ```
 
 ## Interface to the console (only the NT4 topics defined by show-protocol)
 
-- Subscribes: `/ghpaths/clock` (show clock), `/ghpaths/<team>/cmd` (show commands)
-- Publishes: `/ghpaths/<team>/pose` (double[], 20 ms), `/ghpaths/<team>/health` (JSON)
+- Subscribes: `/roboatc/clock` (show clock), `/roboatc/<team>/cmd` (show commands)
+- Publishes: `/roboatc/<team>/pose` (double[], 20 ms), `/roboatc/<team>/health` (JSON)
 - Semantics **exactly match** sim/fake-robot (same probe-verified behavior: clock loss 750 ms → stop, jump latch, 0.15 m at-start check, fence → immediate stop)
 
 ## Show safety items (report §6.4; written into Constants and enforced by ShowTrajectory/KinematicDrive)

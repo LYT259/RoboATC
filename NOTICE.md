@@ -1,4 +1,4 @@
-# GHPaths — Third-Party Notices
+# RoboATC — Third-Party Notices
 
 This product includes software and assets developed by third parties:
 
@@ -43,4 +43,4 @@ This product includes software and assets developed by third parties:
 
 ## Copyright
 
-GHPaths own code: Copyright 2026 GH-FRC. Licensed under Apache-2.0 (see LICENSE).
+RoboATC own code (formerly GHPaths): Copyright 2026 LYT259 / GH-FRC. Licensed under Apache-2.0 (see LICENSE).

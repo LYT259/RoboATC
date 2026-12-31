@@ -9,7 +9,7 @@ import { writeFileSync, readFileSync, mkdirSync } from 'node:fs';
 import { deflateSync } from 'node:zlib';
 
 const BASE = 'http://localhost:5173/';
-const OUT = '/tmp/ghpaths-fieldmap-test';
+const OUT = '/tmp/roboatc-fieldmap-test';
 mkdirSync(OUT, { recursive: true });
 
 let pass = 0, fail = 0;
@@ -89,7 +89,7 @@ writeFileSync(pkgPath, pkgJson);
 /* ---- 跑 ---- */
 const browser = await launchChromium();
 const ctx = await browser.newContext({ acceptDownloads: true });
-await ctx.addInitScript(() => { localStorage.setItem('ghpaths.lang', 'zh-CN'); localStorage.setItem('ghpaths.firstrun.v1', 'done'); });
+await ctx.addInitScript(() => { localStorage.setItem('roboatc.lang', 'zh-CN'); localStorage.setItem('roboatc.firstrun.v1', 'done'); });
 const page = await ctx.newPage();
 await page.goto(BASE);
 await page.locator('.rail').waitFor();

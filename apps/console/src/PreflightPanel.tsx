@@ -4,9 +4,9 @@
  * 全绿才建议开演;✗/⚠ 项给出具体定位。真机时代扩展:本地网络授权、6 IP alias。
  */
 import { useI18n } from './i18n';
-import type { MultiDsRobotStatus } from '@ghpaths/show-protocol';
+import type { MultiDsRobotStatus } from '@roboatc/show-protocol';
 import type { RobotState } from './useRobots';
-import type { Show } from '@ghpaths/field-model';
+import type { Show } from '@roboatc/field-model';
 
 export type PfState = 'ok' | 'warn' | 'fail';
 
@@ -176,7 +176,7 @@ export function TelemetryTable({ robots, dsMap }: {
 
 /**
  * TopicBrowser —— 通用 NT topic 浏览器（§9.4 AS"任意 topic 绘图"的排障起步形态）。
- * 列出当前订阅到的全部 /ghpaths/ topic + 最近值 + 更新频率;后续接通用绘图。
+ * 列出当前订阅到的全部 /roboatc/ topic + 最近值 + 更新频率;后续接通用绘图。
  */
 export function TopicBrowser({ robots }: { robots: RobotState[] }): JSX.Element {
   const topics: Array<{ name: string; value: string; hz: string }> = [];
@@ -184,29 +184,29 @@ export function TopicBrowser({ robots }: { robots: RobotState[] }): JSX.Element 
     const ds = r.robot;
     if (r.pose) {
       topics.push({
-        name: `/ghpaths/${ds}/pose`,
+        name: `/roboatc/${ds}/pose`,
         value: `${r.pose.xM.toFixed(2)},${r.pose.yM.toFixed(2)}`,
         hz: r.live ? '20Hz' : '—',
       });
     }
     if (r.health) {
       topics.push({
-        name: `/ghpaths/${ds}/health`,
+        name: `/roboatc/${ds}/health`,
         value: r.health.showState,
         hz: 'on-change',
       });
     }
-    topics.push({ name: `/ghpaths/${ds}/telemetry/turretSpeedTarget`, value: 'mech', hz: '10Hz' });
-    topics.push({ name: `/ghpaths/${ds}/telemetry/turretSpeedActual`, value: 'mech', hz: '10Hz' });
-    topics.push({ name: `/ghpaths/${ds}/telemetry/turretVoltage`, value: 'mech', hz: '10Hz' });
-    topics.push({ name: `/ghpaths/${ds}/componentPoses`, value: 'json', hz: '10Hz' });
+    topics.push({ name: `/roboatc/${ds}/telemetry/turretSpeedTarget`, value: 'mech', hz: '10Hz' });
+    topics.push({ name: `/roboatc/${ds}/telemetry/turretSpeedActual`, value: 'mech', hz: '10Hz' });
+    topics.push({ name: `/roboatc/${ds}/telemetry/turretVoltage`, value: 'mech', hz: '10Hz' });
+    topics.push({ name: `/roboatc/${ds}/componentPoses`, value: 'json', hz: '10Hz' });
     topics.push({
-      name: `/ghpaths/${ds}/hardware`,
+      name: `/roboatc/${ds}/hardware`,
       value: r.hardware ? `${r.hardware.rioModel}` : '—',
       hz: 'on-boot',
     });
   }
-  topics.push({ name: '/ghpaths/clock', value: 'show-clock', hz: '10Hz' });
+  topics.push({ name: '/roboatc/clock', value: 'show-clock', hz: '10Hz' });
   return (
     <details className="topic-browser">
       <summary>NT Topics（{topics.length} 活跃）</summary>

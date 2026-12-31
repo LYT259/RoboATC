@@ -1,6 +1,6 @@
 **简体中文** | [English](./RELEASE.md)
 
-# GHPaths 发布与安装（ADR-0007 v2:免费分发,三渠道）
+# RoboATC 发布与安装（ADR-0007 v2:免费分发,三渠道）
 
 > 面向演出装机/借机场景。 Releases 页固定含:安装包(dmg) + `latest.json` + 三渠道教程(本文件)。
 
@@ -8,22 +8,22 @@
 
 ## 渠道一:浏览器下载（主渠道,约 1 分钟）
 
-1. 打开 Releases 页,下载 `GHPaths_<版本>_universal.dmg`;
-2. 双击 dmg,把 GHPaths 拖进 Applications;
+1. 打开 Releases 页,下载 `RoboATC_<版本>_universal.dmg`;
+2. 双击 dmg,把 RoboATC 拖进 Applications;
 3. 首次打开:macOS 会提示"无法验证开发者"（未付费公证的预期行为）——
    **系统设置 → 隐私与安全性 → 仍要打开**（需密码/Face ID,一次性,之后永久正常）;
 4. 首次运行会弹"本地网络"权限——点**允许**（应用内弹窗,不用进设置）。
 
-> 校验（可选）:`shasum -a 256 GHPaths_*.dmg` 对照 Release 页 SHA256SUMS。
+> 校验（可选）:`shasum -a 256 RoboATC_*.dmg` 对照 Release 页 SHA256SUMS。
 
 ## 渠道二:终端一行安装（零弹窗）
 
 ```bash
-curl -L https://github.com/LYT259/ghpaths/releases/latest/download/GHPaths_universal.dmg -o /tmp/ghpaths.dmg \
-  && hdiutil attach /tmp/ghpaths.dmg -nobrowse -quiet \
-  && cp -R "/Volumes/GHPaths/GHPaths.app" /Applications/ \
-  && hdiutil detach "/Volumes/GHPaths" -quiet \
-  && xattr -dr com.apple.quarantine /Applications/GHPaths.app
+curl -L https://github.com/LYT259/RoboATC/releases/latest/download/RoboATC_universal.dmg -o /tmp/roboatc.dmg \
+  && hdiutil attach /tmp/roboatc.dmg -nobrowse -quiet \
+  && cp -R "/Volumes/RoboATC/RoboATC.app" /Applications/ \
+  && hdiutil detach "/Volumes/RoboATC" -quiet \
+  && xattr -dr com.apple.quarantine /Applications/RoboATC.app
 ```
 
 最后一行移除隔离属性 = 跳过"仍要打开"仪式（**仅对自己信任的下载使用**）。
@@ -31,12 +31,12 @@ curl -L https://github.com/LYT259/ghpaths/releases/latest/download/GHPaths_unive
 ## 渠道三:Homebrew（tap 建立后;零弹窗,升级一条命令）
 
 ```bash
-brew tap lyt259/ghpaths https://github.com/LYT259/homebrew-ghpaths
-brew install --cask ghpaths
-brew upgrade --cask ghpaths   # 升级
+brew tap lyt259/roboatc https://github.com/LYT259/homebrew-roboatc
+brew install --cask roboatc
+brew upgrade --cask roboatc   # 升级
 ```
 
-> tap 仓库与 Cask 见 `packaging/homebrew/ghpaths.rb`（模板已备,等 GitHub 恢复后建仓推送）。
+> tap 仓库与 Cask 见 `packaging/homebrew/roboatc.rb`（模板已备,等 GitHub 恢复后建仓推送）。
 
 ## 应用内更新（装好后的日常升级,免再批准）
 
@@ -59,5 +59,5 @@ beta:常青标签 `beta` 打在 beta 分支顶、标记**预发布**,每次滚�
 覆盖上传。版本号须**大于 stable 现行版且大于上一 beta 构建**（semver:
 `0.2.1-pre.2 > 0.2.1-pre > 0.2.0`——pre-release 后缀反而排得更小）。
 
-- 签名:更新包用 `.tauri/ghpaths-updater.key`（**私钥绝不入库**;公钥已入 tauri.conf）;
+- 签名:更新包用 `.tauri/roboatc-updater.key`（**私钥绝不入库**;公钥已入 tauri.conf）;
 - 检查清单:发版前 `npm run regression` 全绿;公开发布前复查当赛季场地素材条款（ADR-0008）。

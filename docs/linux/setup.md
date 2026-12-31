@@ -1,6 +1,6 @@
 # Linux（Ubuntu）环境搭建与平台差异
 
-> Linux 平台会话维护（2026-08-26 起）。定位：GHPaths 是**同一代码库的 Ubuntu 平台支持**，不是产品分叉——
+> Linux 平台会话维护（2026-08-26 起）。定位：RoboATC 是**同一代码库的 Ubuntu 平台支持**，不是产品分叉——
 > Mac 是演控主力机（报告 §7.1 矩阵），Linux 给队里用 Ubuntu 的成员 / 廉价备用机提供演控台与开发环境。
 > 配套 CI：`.github/workflows/ci-ubuntu.yml`（Windows 会话另有 ci-windows.yml，互不改对方文件）；
 > 分发决策见 ADR-0025。
@@ -83,7 +83,7 @@ dbus-run-session -- <命令>        # npm run tauri:dev / 打包产物实跑均�
 - **裸 SSH 无 D-Bus 会话**：`dbus-run-session` 包一层（portal/gvfs 服务按需拉起，实测 webkit 初始化依赖它）。
 - 中文窗口标题在 C locale 下是 `UTF8_STRING→ANSI` 转换失败告警（无害）；`LANG=C.UTF-8` 消掉。
 - 验证窗口出现用 `xlsclients` / `xwininfo -root -tree`；截图 `import -window root out.png`。
-  注意 **AppImage 以 `APPIMAGE_EXTRACT_AND_RUN=1` 运行时 X 客户端名是 `AppRun`**，别按 `ghpaths` 匹配。
+  注意 **AppImage 以 `APPIMAGE_EXTRACT_AND_RUN=1` 运行时 X 客户端名是 `AppRun`**，别按 `roboatc` 匹配。
 
 ## 4. 演控机 secondary IP 别名
 
@@ -128,7 +128,7 @@ sudo ./scripts/setup-aliases-linux.sh unpersist        # 撤销持久化
 npm run tauri:build          # 产物在 apps/console/src-tauri/target/release/bundle/
 ```
 
-- **.deb**：海外网络一次成型；`sudo apt install ./GHPaths_0.1.0_amd64.deb` 实测即装即用。
+- **.deb**：海外网络一次成型；`sudo apt install ./RoboATC_0.1.0_amd64.deb` 实测即装即用。
 - **AppImage**：Tauri 需从 GitHub 下载 linuxdeploy / AppRun / plugin-{gtk,gstreamer,appimage} / type2-runtime，
   **大陆网络会 Connection reset**。离线备胎链路（实测可用）：
   1. 有代理的机器下载上述材料（URL 见 tauri 构建日志 `Downloading` 行）；
@@ -137,7 +137,7 @@ npm run tauri:build          # 产物在 apps/console/src-tauri/target/release/b
      `appimagetool <AppDir> <out>.AppImage --runtime-file <runtime-x86_64>`（AppRun-x86_64 需在 AppDir 或 PATH）。
 - **AppImage 运行**：需 libfuse2（Ubuntu 24.04+ 默认无，`sudo apt install libfuse2`）；
   无 fuse 环境用 `APPIMAGE_EXTRACT_AND_RUN=1`。
-- **AppStream 元数据**：`src-tauri/org.ghfrc.ghpaths.appdata.xml` 已随包进 `usr/share/metainfo`（经
+- **AppStream 元数据**：`src-tauri/org.ghfrc.roboatc.appdata.xml` 已随包进 `usr/share/metainfo`（经
   `bundle.linux.deb.files` 注入；**files 方向 = 包内路径 → 源文件（相对 src-tauri），已重打包+落盘实测**）。
   合规坑：ID 须 rDNS 且段内无连字符、`<developer id>` 新标签、`<launchable>` 关联桌面文件；**appstreamcli
   校验不过则 appimagetool 拒出包**——改完 appdata 先本地 `appstreamcli validate` 再打包（详见 ADR-0025 决策 7）。

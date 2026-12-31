@@ -1,6 +1,6 @@
 #!/bin/zsh
 # Compile the Icon-Composer-style AppIcon.icon bundle (light + dark layers)
-# and inject it into a built GHPaths.app, so macOS swaps the dock/Finder icon
+# and inject it into a built RoboATC.app, so macOS swaps the dock/Finder icon
 # with the system appearance (light = shipped stage artwork on the system
 # baseplate; dark = same artwork on a full-bleed pure #000000 background).
 #
@@ -24,11 +24,11 @@
 # Run this BEFORE signing — the caller's codesign step then covers the
 # injected resources (see make-release.mjs).
 #
-# Usage: scripts/apply-dark-icon.sh <path-to-GHPaths.app>
+# Usage: scripts/apply-dark-icon.sh <path-to-RoboATC.app>
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-APP="${1:?usage: apply-dark-icon.sh <path-to-GHPaths.app>}"
+APP="${1:?usage: apply-dark-icon.sh <path-to-RoboATC.app>}"
 [[ -d "$APP/Contents/MacOS" ]] || { echo "apply-dark-icon.sh: not a macOS app bundle: $APP" >&2; exit 1; }
 
 ICON_BUNDLE="apps/console/src-tauri/icons/AppIcon.icon"

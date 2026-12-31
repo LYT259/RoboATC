@@ -1,8 +1,8 @@
 [简体中文](./architecture.zh-CN.md) | **English**
 
-# GHPaths — Overall Architecture
+# RoboATC — Overall Architecture
 
-Source: *GHPaths Feasibility Study Report* §6 (v1.14). The report argues the case; this file is the repository's **authoritative engineering contract**.
+Source: *RoboATC Feasibility Study Report* §6 (v1.14). The report argues the case; this file is the repository's **authoritative engineering contract**.
 
 ## Component diagram
 
@@ -47,9 +47,9 @@ During development there is also `sim/fake-robot` (plus `sim/aggregator`, an AS 
 | Show protocol | `packages/show-protocol` | Topic naming, message types (Pose/Health/Mech/ComponentPoses/Hardware/ShowClock/ShowCommand/LogRecord incl. note rows), clock semantics | Pure types, single source of truth |
 | Field model | `packages/field-model` | Stage/footprint/path/fence + FieldMap (WPILib AprilTag conversion) + formation template generation (safe-by-default assertions) + OBB-SAT collision + Catmull-Rom smoothing + static obstacles + annotation layer + robot profiles | Pure types + pure functions |
 | multi-DS | `packages/multi-ds` | DS protocol heartbeat, enable/e-stop + **protocol backend abstraction** (DsBackend interface; prepares the trigger-based Systemcore track, §10.14) | Own process + localhost WS control API (:5899) |
-| Tauri shell | `apps/console/src-tauri` | Desktop window + sidecar process management + dialog/fs/shell/updater/store plugins | GHPaths.app + DMG + in-app update (ADR-0007) |
+| Tauri shell | `apps/console/src-tauri` | Desktop window + sidecar process management + dialog/fs/shell/updater/store plugins | RoboATC.app + DMG + in-app update (ADR-0007) |
 | Simulated robot | `sim/fake-robot` | Hardware-free loop (NT4 server + DS endpoint + mech telemetry + battery drain + hardware profile) | CLI |
-| AS aggregation forwarder | `sim/aggregator` | Forwards every robot's /ghpaths/ prefixes into a single NT4 server (:15810) — one AdvantageScope instance watches the whole field | CLI |
+| AS aggregation forwarder | `sim/aggregator` | Forwards every robot's /roboatc/ prefixes into a single NT4 server (:15810) — one AdvantageScope instance watches the whole field | CLI |
 | Robot code | `robot/` | roboRIO WPILib 2026: permission chain / clock / fence + ShowTrajectory (anchor-exact, limit-clamped trajectories, ADR-0026) + KinematicDrive + HardwareReporter (§10.15 RIO model/image reporting) | NT topics of show-protocol |
 
 > **Regression gate**: `npm run regression` runs the whole suite in one command (typecheck/build/five unit groups/robot gradle/**twenty-four GUI smoke suites, 246 checkpoints**/~5 min (green path; a red suite burns 30 s of timeouts each, so a broken gate reads ~16 min)) — the beta-verification and stable-promotion bar of the two-stage discipline. `npm run release -- <version>` ships a release (signing + latest.json + SHA256SUMS).
@@ -73,13 +73,13 @@ FMS-side ports (1160/1750/1121 etc.) are not used by this project; they are reco
 
 | Topic | Type | Direction | Contents |
 |---|---|---|---|
-| `/ghpaths/<N>/pose` | double[] | robot → console | [tShowUs, x, y, heading] (20 Hz) |
-| `/ghpaths/<N>/health` | JSON | robot → console | {dsLinked, enabled, estopped, clockLinked, showState, fault} |
-| `/ghpaths/<N>/cmd` | JSON | console → robot | arm (may carry path) / start / hold / resume / stop |
-| `/ghpaths/clock` | JSON | console → all | {tMonotonicUs, tShowUs, running} (10 Hz; rate scaling applies here) |
-| `/ghpaths/<N>/componentPoses` | JSON | robot → console | [{name,x,y,z,qx,qy,qz,qw}] (10 Hz; AS Pose3d convention) |
-| `/ghpaths/<N>/telemetry/<ch>` | double | robot → console | Mechanism telemetry channel (turret speed target/actual/voltage, 10 Hz) |
-| `/ghpaths/<N>/hardware` | JSON | robot → console | {rioModel, rioImage} (once at startup; §10.15) |
+| `/roboatc/<N>/pose` | double[] | robot → console | [tShowUs, x, y, heading] (20 Hz) |
+| `/roboatc/<N>/health` | JSON | robot → console | {dsLinked, enabled, estopped, clockLinked, showState, fault} |
+| `/roboatc/<N>/cmd` | JSON | console → robot | arm (may carry path) / start / hold / resume / stop |
+| `/roboatc/clock` | JSON | console → all | {tMonotonicUs, tShowUs, running} (10 Hz; rate scaling applies here) |
+| `/roboatc/<N>/componentPoses` | JSON | robot → console | [{name,x,y,z,qx,qy,qz,qw}] (10 Hz; AS Pose3d convention) |
+| `/roboatc/<N>/telemetry/<ch>` | double | robot → console | Mechanism telemetry channel (turret speed target/actual/voltage, 10 Hz) |
+| `/roboatc/<N>/hardware` | JSON | robot → console | {rioModel, rioImage} (once at startup; §10.15) |
 
 ## Show-start data flow
 
@@ -122,7 +122,7 @@ npm run release -- 0.1.1   # build + sign + latest.json + SHA256SUMS → dist/re
 
 - Three channels: browser dmg / one-line terminal / Homebrew tap (docs/RELEASE.md);
 - In-app update (§10.13): silent check at startup → automatic background download → progress badge → idle-only one-click restart (show-safety gate);
-- See docs/RELEASE.md + packaging/homebrew/ghpaths.rb for details.
+- See docs/RELEASE.md + packaging/homebrew/roboatc.rb for details.
 
 ## Key ADR index
 
@@ -152,11 +152,13 @@ npm run release -- 0.1.1   # build + sign + latest.json + SHA256SUMS → dist/re
 | 0026 | Write our own robot trajectory layer (anchor-trapezoid) — renumbered from a 0009 collision |
 | 0027 | AI agent UI shipped dark — one feature flag (`aiFeature.ts`), implementation kept |
 | 0028 | Nine-language UI — language registry, English-name sort key, RTL boundary |
+| 0029 | Local multi-harness task coordination board |
+| 0030 | Collaboration rules triage |
+| 0031 | Project rename from GHPaths to RoboATC and compatibility boundaries |
 
 > **Numbering notes.** ADR-0009 was issued twice on parallel sessions (feature-parity triage 2026-08-21
 > and the robot trajectory layer 2026-08-23); per the ADR discipline the first-merged one keeps the
 > number and the later one is now **ADR-0026**. **ADR-0025** and `docs/linux/setup.md` were written on the
 > Linux dev machine's `feat/linux-stable-adapt` branch and ported into this repository on 2026-09-18 — they
 > exist there in Chinese only, so the English variants are still owed under the repo-wide bilingual pass.
-> That branch still carries the pre-renumber duplicate `0009-robot-trajectory-layer`; when the branches next
-> merge, keep ADR-0026 here and drop theirs. Next free number: **0029**.
+> Next free number: **0032**.

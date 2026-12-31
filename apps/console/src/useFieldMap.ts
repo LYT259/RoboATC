@@ -1,7 +1,7 @@
 /**
  * useFieldMap —— 场地地图状态（ADR-0008 §8.8）。
  *  - 默认内置舞台模板（DEFAULT_FIELD_MAP,纯矢量）
- *  - 用户导入：GHPaths 场地包 JSON（单文件,底图 data URL 内嵌）/
+ *  - 用户导入：RoboATC 场地包 JSON（单文件,底图 data URL 内嵌）/
  *    WPILib AprilTagFieldLayout JSON（官方格式,PhotonVision 同款）/
  *    PNG 底图（配尺寸输入;满铺标定,精细角点标定 Phase 3）
  *  - 持久化 localStorage（底图 data URL 体积大,配额溢出时退内存并提示）
@@ -11,7 +11,7 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   DEFAULT_FIELD_MAP, exportAprilTagLayout, parseAprilTagLayout, validateFieldMap,
   type FieldMap,
-} from '@ghpaths/field-model';
+} from '@roboatc/field-model';
 import { BUILTIN_FIELDS as SEASON_BUILTIN_FIELDS, type BuiltinField } from './fields/builtin-fields';
 import { useI18n } from './i18n';
 import { persistedSet } from './appStorage';
@@ -34,9 +34,9 @@ const FRC_EMPTY_FIELD: BuiltinField = {
 
 export const BUILTIN_FIELDS: BuiltinField[] = [...SEASON_BUILTIN_FIELDS, FRC_EMPTY_FIELD];
 
-const STORAGE_KEY = 'ghpaths.fieldmap';
+const STORAGE_KEY = 'roboatc.fieldmap';
 
-/** GHPaths 场地包 JSON（导入格式;与 FieldMap 同构,image.url 为 data URL） */
+/** RoboATC 场地包 JSON（导入格式;与 FieldMap 同构,image.url 为 data URL） */
 function isPackageFormat(v: unknown): v is FieldMap {
   return (
     typeof v === 'object' && v !== null &&
@@ -47,7 +47,7 @@ function isPackageFormat(v: unknown): v is FieldMap {
 function loadStored(): FieldMap {
   try {
     // 默认场地偏好（Preferences;仅决定启动时加载什么）优先于"上次场地"
-    const pref = localStorage.getItem('ghpaths.defaultField');
+    const pref = localStorage.getItem('roboatc.defaultField');
     if (pref === 'default-stage') return DEFAULT_FIELD_MAP;
     if (pref && pref !== 'last') {
       const b = BUILTIN_FIELDS.find((x) => x.map.id === pref);
@@ -65,7 +65,7 @@ function loadStored(): FieldMap {
 
 export interface FieldMapApi {
   map: FieldMap;
-  /** 导入 GHPaths 场地包或 WPILib AprilTag 布局（按内容嗅探）;返回错误文案或 null */
+  /** 导入 RoboATC 场地包或 WPILib AprilTag 布局（按内容嗅探）;返回错误文案或 null */
   importJson: (text: string) => string | null;
   /** 导入 PNG 底图（满铺标定;尺寸米由调用方收集） */
   importPng: (dataUrl: string, widthPx: number, heightPx: number, widthM: number, depthM: number) => string | null;

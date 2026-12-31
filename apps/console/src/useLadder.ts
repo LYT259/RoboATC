@@ -6,13 +6,13 @@
  *  - 解锁仪式（LadderCeremony）完成后强制回 P1——不存在直接全性能路径。
  */
 import { useSyncExternalStore } from 'react';
-import { LADDER_SCALE, isLadderLevel, type LadderLevel } from '@ghpaths/show-protocol';
+import { LADDER_SCALE, isLadderLevel, type LadderLevel } from '@roboatc/show-protocol';
 
 export { LADDER_SCALE, type LadderLevel };
 
-const KEY = 'ghpaths.ladder';
-const EVT = 'ghpaths:ladder-change';
-const AUDIT_KEY = 'ghpaths.ladder.log';
+const KEY = 'roboatc.ladder';
+const EVT = 'roboatc:ladder-change';
+const AUDIT_KEY = 'roboatc.ladder.log';
 const AUDIT_MAX = 50;
 
 export type LadderAuditEvent = 'ceremony' | 'up' | 'down' | 'boot';

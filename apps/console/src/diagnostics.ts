@@ -41,7 +41,7 @@ export function buildDiagFiles(ctx: DiagContext): Array<[string, string]> {
   // manifest 一页速览（§10.22:时间/机型/现象速记）
   const macOs = macOsVersion();
   files.push(['manifest.md', [
-    '# GHPaths 诊断包',
+    '# RoboATC 诊断包',
     '',
     `- 导出时间: ${now.toLocaleString()}`,
     `- 应用版本: ${ctx.appVersion}`,
@@ -169,7 +169,7 @@ export function buildZip(files: Array<[string, string]>): Uint8Array {
 export function diagSanityCheck(files: Array<[string, string]>): string | null {
   for (const [name, text] of files) {
     if (/sk-[A-Za-z0-9]{16,}/.test(text)) return `${name} 疑似含 API 密钥`;
-    if (/ghpaths\.ai\.key/.test(text)) return `${name} 引用了密钥存储键`;
+    if (/(?:roboatc|ghpaths)\.ai\.key/.test(text)) return `${name} 引用了密钥存储键`;
   }
   return null;
 }
@@ -180,7 +180,7 @@ export async function exportDiagnostics(ctx: DiagContext): Promise<string | null
   const bad = diagSanityCheck(files);
   if (bad) return `脱敏检查未通过:${bad}`;
   const zip = buildZip(files);
-  const name = `ghpaths-diag-${ctx.appVersion}-${new Date().toISOString().slice(0, 10)}.zip`;
+  const name = `roboatc-diag-${ctx.appVersion}-${new Date().toISOString().slice(0, 10)}.zip`;
   const okSaved = await saveBytes(zip, name, 'application/zip');
   return okSaved ? null : '保存取消';
 }

@@ -1,12 +1,12 @@
 [package]
-name = "ghpaths-console"
+name = "roboatc-console"
 version = "0.2.3-pre.1"
-description = "GHPaths 演控台 —— FRC 多机器人表演演控系统"
+description = "RoboATC 演控台 —— FRC 多机器人表演演控系统"
 edition = "2021"
 
 # Tauri v2 标准模板的 lib 目标（桌面 + 预留 mobile）
 [lib]
-name = "ghpaths_console_lib"
+name = "roboatc_console_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

@@ -2,12 +2,12 @@
  * make-release —— 发版打包脚本（ADR-0007 v2:免费分发,Releases 三渠道;§10.13 双通道）。
  *
  * 产物（dist/release/）：
- *  - stable: GHPaths_<ver>_universal.dmg + .app.tar.gz（后者 = updater 制品,签名后推 Releases）
- *  - beta:   常青名 GHPaths_beta_universal.{dmg,app.tar.gz}——随 beta 分支构建滚动,
+ *  - stable: RoboATC_<ver>_universal.dmg + .app.tar.gz（后者 = updater 制品,签名后推 Releases）
+ *  - beta:   常青名 RoboATC_beta_universal.{dmg,app.tar.gz}——随 beta 分支构建滚动,
  *            上传时 --clobber 覆盖,latest.json 的 url 恒指 /releases/download/beta/
  *  - latest.json（updater 端点文件——stable 推「最新」固定名下载位;beta 推 beta 标签位）
  *  - SHA256SUMS.txt
- * 前置：TAURI_SIGNING_PRIVATE_KEY 环境变量（或 .tauri/ghpaths-updater.key 的内容）。
+ * 前置：TAURI_SIGNING_PRIVATE_KEY 环境变量（或 .tauri/roboatc-updater.key 的内容）。
  * 运行：npm run release -- <版本号> [beta]（版本号写入 tauri.conf 后构建;
  *       beta 版本号须 > stable 现行版,且 > 上一个 beta 构建——semver pre-release 反而更小）
  */
@@ -28,7 +28,7 @@ if (!version) {
   process.exit(1);
 }
 // beta 通道资产名不带版本(常青,clobber 滚动);stable 保持版本名(历史 Release 可追溯)
-const dmgName = channel === 'beta' ? 'GHPaths_beta_universal.dmg' : `GHPaths_${version}_universal.dmg`;
+const dmgName = channel === 'beta' ? 'RoboATC_beta_universal.dmg' : `RoboATC_${version}_universal.dmg`;
 
 /**
  * 外围版本面回填（2026-09-18 补):Cargo.toml / Homebrew cask 过去靠手改,
@@ -43,21 +43,21 @@ function replaceOnce(path, re, replacement, label) {
   console.log(`回填 ${label} → ${replacement.includes(version) ? version : 'ok'}`);
 }
 
-/** 同步 Rust crate 版本（package 段 + Cargo.lock 里 ghpaths-console 那一条） */
+/** 同步 Rust crate 版本（package 段 + Cargo.lock 里 roboatc-console 那一条） */
 function syncCrateVersions(ver) {
   const dir = join(ROOT, 'apps', 'console', 'src-tauri');
   replaceOnce(join(dir, 'Cargo.toml'), /^version = "[^"]*"/m, `version = "${ver}"`, 'Cargo.toml package.version');
   replaceOnce(
     join(dir, 'Cargo.lock'),
-    /(name = "ghpaths-console"\nversion = ")[^"]*(")/,
+    /(name = "roboatc-console"\nversion = ")[^"]*(")/,
     `$1${ver}$2`,
-    'Cargo.lock ghpaths-console',
+    'Cargo.lock roboatc-console',
   );
 }
 
 /** 同步 Homebrew cask 的版本与 dmg 校验和（stable 通道专属——beta 走应用内更新,不进 cask） */
 function syncHomebrewCask(ver, dmgSha256) {
-  const p = join(ROOT, 'packaging', 'homebrew', 'ghpaths.rb');
+  const p = join(ROOT, 'packaging', 'homebrew', 'roboatc.rb');
   replaceOnce(p, /^  version "[^"]*"/m, `  version "${ver}"`, 'cask version');
   replaceOnce(p, /^  sha256 "[^"]*"/m, `  sha256 "${dmgSha256}"`, 'cask sha256');
 }
@@ -71,7 +71,9 @@ console.log(`版本 → ${version}`);
 syncCrateVersions(version);
 
 // 2) 构建（updater 制品由 createUpdaterArtifacts 生成,签名需私钥环境变量）
-const keyPath = join(ROOT, '.tauri', 'ghpaths-updater.key');
+const primaryKeyPath = join(ROOT, '.tauri', 'roboatc-updater.key');
+const legacyKeyPath = join(ROOT, '.tauri', 'ghpaths-updater.key');
+const keyPath = existsSync(primaryKeyPath) ? primaryKeyPath : legacyKeyPath;
 if (!process.env.TAURI_SIGNING_PRIVATE_KEY && existsSync(keyPath)) {
   process.env.TAURI_SIGNING_PRIVATE_KEY = readFileSync(keyPath, 'utf8');
   process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD = '';
@@ -87,7 +89,7 @@ execSync(`npx tauri build --target ${TGT} --bundles app`, { cwd: join(ROOT, 'app
 // 2026-09-07 修复:tauri 的 linker-signed adhoc 签名只 seal 主二进制,Resources(icon.icns 等)
 // 在 seal 之外——quarantine 下 Gatekeeper 报"已损坏"而非"仍要打开"。
 // 修复:--deep ad-hoc 重签,把 Resources 一并 seal 进签名。
-const builtApp = join(STU, 'bundle', 'macos', 'GHPaths.app');
+const builtApp = join(STU, 'bundle', 'macos', 'RoboATC.app');
 if (!existsSync(builtApp)) throw new Error(`构建产物缺失: ${builtApp}`);
 
 // sidecar 脚本挪出 Contents/MacOS/(2026-09-27 密封加固):MacOS/ 里的非 Mach-O 文件会被
@@ -96,7 +98,7 @@ if (!existsSync(builtApp)) throw new Error(`构建产物缺失: ${builtApp}`);
 // sidecar 由 bundled node 解释执行,不靠执行位/所在目录(lib.rs 已做 Resources 回退查找)。
 const resDir = join(builtApp, 'Contents', 'Resources');
 mkdirSync(resDir, { recursive: true });
-for (const f of ['ghpaths-sim.cjs', 'ghpaths-multids.cjs']) {
+for (const f of ['roboatc-sim.cjs', 'roboatc-multids.cjs']) {
   const from = join(builtApp, 'Contents', 'MacOS', f);
   if (existsSync(from)) {
     renameSync(from, join(resDir, f));
@@ -125,22 +127,22 @@ let dmgSrc = join(STU, 'bundle', 'dmg', dmgName);
 {
   // 2026-09-07 修复:无条件重打——此前 existsSync 判断会命中历史残留 dmg
   // (如 0.1.1),导致"发 0.2.0 实际装出 0.1.1"的错版事故
-  console.log('hdiutil 打 dmg(含 GHPaths.app + Applications 符号链接)…');
+  console.log('hdiutil 打 dmg(含 RoboATC.app + Applications 符号链接)…');
   mkdirSync(dirname(dmgSrc), { recursive: true });
   // 2026-09-06 复查修复:兜底源必须是本次 universal 构建产物。此前指向 target/release
   // （宿主架构历史构建）,打出来的"universal" dmg 实为过期单架构旧版——Intel Mac 直接不可运行。
-  const dmgAppSrc = join(STU, 'bundle', 'macos', 'GHPaths.app');
+  const dmgAppSrc = join(STU, 'bundle', 'macos', 'RoboATC.app');
   if (!existsSync(dmgAppSrc)) throw new Error(`未找到 universal 构建产物 ${dmgAppSrc}`);
-  // 2026-09-07 修复:先组装"GHPaths.app + Applications 符号链接"的暂存目录,
+  // 2026-09-07 修复:先组装"RoboATC.app + Applications 符号链接"的暂存目录,
   // 用户打开 dmg 后可拖拽安装(此前只有裸 .app,无拖拽目标)。
   const dmgStage = join(STU, 'bundle', 'dmg', 'stage');
   rmSync(dmgStage, { recursive: true, force: true });
   mkdirSync(dmgStage, { recursive: true });
-  execSync(`cp -R ${JSON.stringify(dmgAppSrc)} ${JSON.stringify(join(dmgStage, 'GHPaths.app'))}`);
-  execSync(`xattr -dr com.apple.FinderInfo ${JSON.stringify(join(dmgStage, 'GHPaths.app'))} || true`); // iCloud 区再挂的 FinderInfo 不能进 dmg
+  execSync(`cp -R ${JSON.stringify(dmgAppSrc)} ${JSON.stringify(join(dmgStage, 'RoboATC.app'))}`);
+  execSync(`xattr -dr com.apple.FinderInfo ${JSON.stringify(join(dmgStage, 'RoboATC.app'))} || true`); // iCloud 区再挂的 FinderInfo 不能进 dmg
   execSync(`ln -s /Applications ${JSON.stringify(join(dmgStage, 'Applications'))}`);
   execSync(
-    `hdiutil create -volname GHPaths -srcfolder ${JSON.stringify(dmgStage)} -ov -format UDZO ${JSON.stringify(dmgSrc)}`,
+    `hdiutil create -volname RoboATC -srcfolder ${JSON.stringify(dmgStage)} -ov -format UDZO ${JSON.stringify(dmgSrc)}`,
     { stdio: 'inherit' },
   );
 }
@@ -149,37 +151,37 @@ copyFileSync(dmgSrc, join(OUT, dmgName));
 // dmg 内容校验（2026-09-06 补:tar.gz 一直有 lipo 断言,dmg 此前裸奔——装进 dmg 的
 // 同样必须版本一致 + 双架构,防"文件名 universal、内容过期宿主构建"再次溜出去）
 console.log('校验 dmg 内容（版本 + 双架构）…');
-// 先卸载可能残留的同名旧卷(避免挂到 "GHPaths 1" 导致校验路径不匹配)
-try { execSync('hdiutil detach -quiet /Volumes/GHPaths'); } catch { /* 没挂载就算了 */ }
+// 先卸载可能残留的同名旧卷(避免挂到 "RoboATC 1" 导致校验路径不匹配)
+try { execSync('hdiutil detach -quiet /Volumes/RoboATC'); } catch { /* 没挂载就算了 */ }
 execSync(`hdiutil attach -nobrowse -readonly -quiet ${JSON.stringify(join(OUT, dmgName))}`);
 try {
-  const dmgApp = '/Volumes/GHPaths/GHPaths.app';
+  const dmgApp = '/Volumes/RoboATC/RoboATC.app';
   const dmgVer = execSync(`defaults read ${dmgApp}/Contents/Info.plist CFBundleShortVersionString`).toString().trim();
-  const dmgArchs = execSync(`lipo -archs ${dmgApp}/Contents/MacOS/ghpaths-console`).toString().trim();
+  const dmgArchs = execSync(`lipo -archs ${dmgApp}/Contents/MacOS/roboatc-console`).toString().trim();
   if (dmgVer !== version || !dmgArchs.includes('x86_64') || !dmgArchs.includes('arm64')) {
     throw new Error(`dmg 内容与产物不符: version=${dmgVer}(期望 ${version}) archs=${dmgArchs}`);
   }
   execSync(`codesign --verify --deep --strict ${dmgApp}`, { stdio: 'inherit' }); // 含 FinderInfo 污染检测
   console.log(`dmg 内容确认: ${dmgVer} ${dmgArchs}(严格校验过)`);
 } finally {
-  execSync('hdiutil detach -quiet /Volumes/GHPaths');
+  execSync('hdiutil detach -quiet /Volumes/RoboATC');
 }
 
 // updater 制品:自产（Tauri 的 createUpdaterArtifacts 在本机未产出——直接对 .app
 // 打 tar.gz 并用 tauri signer 签名,即 updater 制品的定义）
-const appDir = join(STU, 'bundle', 'macos', 'GHPaths.app');
+const appDir = join(STU, 'bundle', 'macos', 'RoboATC.app');
 if (!existsSync(appDir)) throw new Error(`未找到 ${appDir}`);
 // 双架构断言:universal 产物必须同时含 arm64+x86_64
-const lipo = execSync(`lipo -archs ${JSON.stringify(join(appDir, 'Contents', 'MacOS', 'ghpaths-console'))}`).toString().trim();
+const lipo = execSync(`lipo -archs ${JSON.stringify(join(appDir, 'Contents', 'MacOS', 'roboatc-console'))}`).toString().trim();
 if (!lipo.includes('x86_64') || !lipo.includes('arm64')) throw new Error(`非 universal 产物(archs=${lipo})`);
 console.log(`双架构确认: ${lipo}`);
-const tarSrc = join(STU, 'bundle', 'macos', 'GHPaths.app.tar.gz');
+const tarSrc = join(STU, 'bundle', 'macos', 'RoboATC.app.tar.gz');
 const sigSrc = tarSrc + '.sig';
 console.log('生成 updater 制品（tar.gz + minisign 签名）…');
 // COPYFILE_DISABLE=1(2026-09-27 E2E 实锤):macOS bsdtar 默认把签名等扩展属性存成
-// ._* AppleDouble 成员——updater 的 Rust tar 解包器遇到 `._GHPaths.app` 直接 unpack
+// ._* AppleDouble 成员——updater 的 Rust tar 解包器遇到 `._RoboATC.app` 直接 unpack
 // 失败(静默装不上);9-18 起 codesign --deep 重签让载荷必带 12 条 ._ 成员,必须禁掉。
-execSync(`tar -czf ${JSON.stringify(tarSrc)} -C ${JSON.stringify(join(STU, 'bundle', 'macos'))} GHPaths.app`, {
+execSync(`tar -czf ${JSON.stringify(tarSrc)} -C ${JSON.stringify(join(STU, 'bundle', 'macos'))} RoboATC.app`, {
   env: { ...process.env, COPYFILE_DISABLE: '1' },
 });
 // 制品断言:tar 成员里不得有任何 AppleDouble 残留(tar -t 会隐藏 ._,必须走 python 原始列表)
@@ -195,7 +197,7 @@ execSync(
   { cwd: join(ROOT, 'apps', 'console'), stdio: 'inherit', env: signEnv },
 );
 if (!existsSync(sigSrc)) throw new Error('签名文件未生成');
-const tarName = channel === 'beta' ? 'GHPaths_beta_universal.app.tar.gz' : `GHPaths_${version}_universal.app.tar.gz`;
+const tarName = channel === 'beta' ? 'RoboATC_beta_universal.app.tar.gz' : `RoboATC_${version}_universal.app.tar.gz`;
 copyFileSync(tarSrc, join(OUT, tarName));
 const signature = readFileSync(sigSrc, 'utf8').trim();
 
@@ -205,9 +207,9 @@ const signature = readFileSync(sigSrc, 'utf8').trim();
 {
   // 解包校验必须在 iCloud 树外——Documents 内 fileproviderd 会给解出目录秒挂
   // FinderInfo,strict verify 必假阳性(2026-09-27 实测:删掉后秒被挂回)
-  const sealtmp = mkdtempSync(join(tmpdir(), 'ghpaths-sealcheck-'));
+  const sealtmp = mkdtempSync(join(tmpdir(), 'roboatc-sealcheck-'));
   execSync(`tar -xzf ${JSON.stringify(join(OUT, tarName))} -C ${JSON.stringify(sealtmp)}`);
-  execSync(`codesign --verify --deep --strict ${JSON.stringify(join(sealtmp, 'GHPaths.app'))}`, { stdio: 'inherit' });
+  execSync(`codesign --verify --deep --strict ${JSON.stringify(join(sealtmp, 'RoboATC.app'))}`, { stdio: 'inherit' });
   rmSync(sealtmp, { recursive: true, force: true });
   console.log('解包侧严格校验通过(纯文件解包后仍满足密封)');
 }
@@ -219,7 +221,7 @@ const sha256 = (p) => createHash('sha256').update(readFileSync(p)).digest('hex')
 // 节内出现大写 Z 会被截断,改用真结尾锚 $(?![\s\S]);②版本号加正则转义 + 边界断言,
 // 防发 0.2.1 时误取排在前面的 0.2.1-pre 节。
 const changelogPath = join(ROOT, 'CHANGELOG.md');
-let notes = `GHPaths ${version}`;
+let notes = `RoboATC ${version}`;
 if (existsSync(changelogPath)) {
   const cl = readFileSync(changelogPath, 'utf8');
   const esc = version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -239,8 +241,8 @@ const latest = {
       signature,
       // stable 资产在 v<version> Release;beta 资产在常青 beta 标签 Release(clobber 滚动)
       url: channel === 'beta'
-        ? `https://github.com/LYT259/ghpaths/releases/download/beta/${tarName}`
-        : `https://github.com/LYT259/ghpaths/releases/download/v${version}/${tarName}`,
+        ? `https://github.com/LYT259/RoboATC/releases/download/beta/${tarName}`
+        : `https://github.com/LYT259/RoboATC/releases/download/v${version}/${tarName}`,
     }]),
   ),
 };

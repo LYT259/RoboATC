@@ -9,8 +9,8 @@ import { useSyncExternalStore } from 'react';
 export type ThemePref = 'auto' | 'light' | 'dark';
 export type ResolvedTheme = 'light' | 'dark';
 
-const KEY = 'ghpaths.theme';
-const EVT = 'ghpaths:theme-change';
+const KEY = 'roboatc.theme';
+const EVT = 'roboatc:theme-change';
 
 export function getThemePref(): ThemePref {
   try {

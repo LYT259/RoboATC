@@ -10,8 +10,8 @@ import { useSyncExternalStore } from 'react';
 
 export type UpdateChannel = 'stable' | 'beta';
 
-const KEY = 'ghpaths.update.channel';
-const EVT = 'ghpaths:update-channel-change';
+const KEY = 'roboatc.update.channel';
+const EVT = 'roboatc:update-channel-change';
 
 // 旧版 preview 值一次性迁移为 beta——放在模块加载期,保持 getSnapshot 纯净
 // (useSyncExternalStore 约定 getSnapshot 不得有副作用)

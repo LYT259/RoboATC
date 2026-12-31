@@ -1,9 +1,9 @@
-package frc.ghpaths.show;
+package frc.roboatc.show;
 
 import edu.wpi.first.networktables.DoubleArrayPublisher;
 import edu.wpi.first.networktables.NetworkTableInstance;
 import edu.wpi.first.networktables.StringPublisher;
-import frc.ghpaths.Robot;
+import frc.roboatc.Robot;
 
 /**
  * 遥测发布器——show-protocol 的 NT4 topics 机器人侧实现。
@@ -25,8 +25,8 @@ public final class TelemetryPublisher {
 
     public TelemetryPublisher() {
         NetworkTableInstance nt = NetworkTableInstance.getDefault();
-        posePub = nt.getDoubleArrayTopic(frc.ghpaths.Constants.poseTopic()).publish();
-        healthPub = nt.getStringTopic(frc.ghpaths.Constants.healthTopic()).publish();
+        posePub = nt.getDoubleArrayTopic(frc.roboatc.Constants.poseTopic()).publish();
+        healthPub = nt.getStringTopic(frc.roboatc.Constants.healthTopic()).publish();
     }
 
     public void tick() {

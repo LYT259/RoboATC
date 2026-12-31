@@ -1,11 +1,11 @@
 // probe —— sim 回路集成自检（演出驱动全流程：DS 使能 × 演出时钟 × 路径跟随 × 安全链）。
 // 前提：npm run sim 在跑（默认 DS 门控模式）且 multi-DS 进程已停（探针自带逻辑 DS 绑 15001 会冲突）。
-// 运行：npm run probe -w @ghpaths/fake-robot（或根目录 npm run probe）
+// 运行：npm run probe -w @roboatc/fake-robot（或根目录 npm run probe）
 // 排障：报"start 被拒绝"多为上一轮探针把机器人开到路径中途——重启 npm run sim 即复位就位。
-import { createNtLink } from '@ghpaths/nt-link';
-import { LogicalDs } from '@ghpaths/multi-ds';
-import { simTopology, LADDER_SCALE, type PoseSample, type RobotHealth } from '@ghpaths/show-protocol';
-import { createDemoShow, poseOnPathAt, standbyFormation } from '@ghpaths/field-model';
+import { createNtLink } from '@roboatc/nt-link';
+import { LogicalDs } from '@roboatc/multi-ds';
+import { simTopology, LADDER_SCALE, type PoseSample, type RobotHealth } from '@roboatc/show-protocol';
+import { createDemoShow, poseOnPathAt, standbyFormation } from '@roboatc/field-model';
 
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));

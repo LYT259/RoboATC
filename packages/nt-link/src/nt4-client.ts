@@ -2,7 +2,7 @@
  * NT4 薄客户端 —— 按 NetworkTables 协议规范 4.1 实现。
  * 规范原文：allwpilib v2026.2.1 `ntcore/doc/networktables4.adoc`（与本仓库冻结栈同版）。
  *
- * 实现子集（GHPaths 所需）：连接（子协议协商 v4.1/v4.0）、订阅（前缀 + cached 初值）、
+ * 实现子集（RoboATC 所需）：连接（子协议协商 v4.1/v4.0）、订阅（前缀 + cached 初值）、
  * 接收二进制 MessagePack 值帧、发布、RTT 时间同步（Cristian 算法）、自动重连。
  * 浏览器与 Node ≥22 通用（依赖全局 WebSocket 与 performance）。
  */

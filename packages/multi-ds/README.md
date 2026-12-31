@@ -1,13 +1,13 @@
 [简体中文](./README.zh-CN.md) | **English**
 
-# @ghpaths/multi-ds
+# @roboatc/multi-ds
 
 A homegrown multi-DS: one process runs N logical Driver Stations (default = the sim topology's 9001–9009 band; the show requirement is a 4–6 robot fleet), each sending enable heartbeats (FRC DS protocol) to its roboRIO.
 
 ## Process contract (ADR-0002)
 
 - Independent Node process: `npm run ds` (entry `src/main.ts`; for real-robot addressing add `-- --config <file>`, see below);
-- Exposes a localhost WebSocket control API to the UI (port **5899**); message types in `@ghpaths/show-protocol`: `MultiDsControl` / `MultiDsStatusMsg` (UI→DS: enable/disable/estop/clearEstop/…/uiPing; DS→UI: 10 Hz status broadcast including battery voltage);
+- Exposes a localhost WebSocket control API to the UI (port **5899**); message types in `@roboatc/show-protocol`: `MultiDsControl` / `MultiDsStatusMsg` (UI→DS: enable/disable/estop/clearEstop/…/uiPing; DS→UI: 10 Hz status broadcast including battery voltage);
 - Does not depend on the UI staying alive: after the UI crashes/disconnects beyond the grace period (default 2 s, tunable via `--grace-ms`) all robots are automatically disabled;
 - The protocol implementation references only facts from `docs/protocol/ds-protocol-2026.md` and FRCture / ds-rs (MIT/Apache-2.0);
   **Copying OpenDS code is forbidden** — a license red line, see CLAUDE.md.

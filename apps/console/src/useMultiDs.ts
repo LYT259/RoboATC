@@ -4,7 +4,7 @@
  * （ADR-0002 安全链：UI 崩溃/断连 → multi-DS 宽限期后自动全停。）
  */
 import { useEffect, useRef, useState } from 'react';
-import { MULTI_DS_CONTROL_PORT, type MultiDsControl, type MultiDsRobotStatus } from '@ghpaths/show-protocol';
+import { MULTI_DS_CONTROL_PORT, type MultiDsControl, type MultiDsRobotStatus } from '@roboatc/show-protocol';
 import { subscribeTicks } from './tick-source';
 
 export type MultiDsCommand =

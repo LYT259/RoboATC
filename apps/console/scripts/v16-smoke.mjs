@@ -15,8 +15,8 @@ const ok = (name, cond, detail = '') => {
 const demoShowJson = readFileSync(new URL('./fixtures/demo-show.json', import.meta.url), 'utf8');
 const browser = await launchChromium();
 const ctx = await browser.newContext({ acceptDownloads: true, viewport: { width: 1320, height: 900 } });
-await ctx.addInitScript(() => { localStorage.setItem('ghpaths.lang', 'zh-CN'); localStorage.setItem('ghpaths.firstrun.v1', 'done'); localStorage.setItem('ghpaths.robots.active', '[9001,9002,9003,9004,9005,9006]'); });
-await ctx.addInitScript((d) => localStorage.setItem('ghpaths.show.autosave', d), demoShowJson);
+await ctx.addInitScript(() => { localStorage.setItem('roboatc.lang', 'zh-CN'); localStorage.setItem('roboatc.firstrun.v1', 'done'); localStorage.setItem('roboatc.robots.active', '[9001,9002,9003,9004,9005,9006]'); });
+await ctx.addInitScript((d) => localStorage.setItem('roboatc.show.autosave', d), demoShowJson);
 const page = await ctx.newPage();
 await page.goto('http://localhost:5173/');
 await page.locator('.rail').waitFor();
@@ -58,8 +58,8 @@ await page.locator('.settings-window').waitFor();
 const navTexts = (await page.locator('.settings-nav-item').allTextContents()).join('/');
 ok('偏好设置无「AI 助手」分组', !/AI\s*助手/.test(navTexts), navTexts);
 await page.keyboard.press('Escape');
-// 开关拨回 on(ghpaths.ai.ui=on):入口、抽屉、设置分组一起回来——证明只撤了界面、代码没删
-await page.evaluate(() => localStorage.setItem('ghpaths.ai.ui', 'on'));
+// 开关拨回 on(roboatc.ai.ui=on):入口、抽屉、设置分组一起回来——证明只撤了界面、代码没删
+await page.evaluate(() => localStorage.setItem('roboatc.ai.ui', 'on'));
 await page.reload();
 await page.locator('.workspace-sidebar .ai-entry').waitFor();
 ok('开关置 on 后侧栏入口回来', (await page.locator('.workspace-sidebar .ai-entry').count()) === 1);

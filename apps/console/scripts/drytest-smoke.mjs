@@ -15,14 +15,14 @@ const ok = (name, cond, detail = '') => {
 const browser = await launchChromium();
 const ctx = await browser.newContext({ viewport: { width: 1320, height: 860 } });
 await ctx.addInitScript(() => {
-  localStorage.setItem('ghpaths.lang', 'zh-CN');
-  localStorage.setItem('ghpaths.firstrun.v1', 'done');
-  localStorage.setItem('ghpaths.robots.active', '[9001,9002,9003]');
+  localStorage.setItem('roboatc.lang', 'zh-CN');
+  localStorage.setItem('roboatc.firstrun.v1', 'done');
+  localStorage.setItem('roboatc.robots.active', '[9001,9002,9003]');
   // 注意:drytest 不走 initScript——addInitScript 每次 reload 都会重跑,会把"关锁"重置回 on
 });
 const page = await ctx.newPage();
 await page.goto('http://localhost:5173/');
-await page.evaluate(() => localStorage.setItem('ghpaths.drytest', 'on'));
+await page.evaluate(() => localStorage.setItem('roboatc.drytest', 'on'));
 await page.reload();
 await page.locator('.rail').waitFor();
 

@@ -1,6 +1,6 @@
 [简体中文](./RELEASE.zh-CN.md) | **English**
 
-# GHPaths Release & Install (ADR-0007 v2: free distribution, three channels)
+# RoboATC Release & Install (ADR-0007 v2: free distribution, three channels)
 
 > For show-day machines and borrowed Macs. The Releases page always carries: the installer (dmg) + `latest.json` + this three-channel guide.
 
@@ -8,22 +8,22 @@
 
 ## Channel 1: browser download (primary, ~1 minute)
 
-1. Open the Releases page and download `GHPaths_<version>_universal.dmg`;
-2. Double-click the dmg and drag GHPaths into Applications;
+1. Open the Releases page and download `RoboATC_<version>_universal.dmg`;
+2. Double-click the dmg and drag RoboATC into Applications;
 3. First launch: macOS warns "cannot verify developer" (expected for un-notarized free apps) —
    **System Settings → Privacy & Security → Open Anyway** (password/Face ID, one time only);
 4. On first run, grant the **Local Network** permission when prompted (in-app dialog, no Settings trip needed).
 
-> Optional verification: `shasum -a 256 GHPaths_*.dmg` against SHA256SUMS on the Release page.
+> Optional verification: `shasum -a 256 RoboATC_*.dmg` against SHA256SUMS on the Release page.
 
 ## Channel 2: one-line terminal install (zero dialogs)
 
 ```bash
-curl -L https://github.com/LYT259/ghpaths/releases/latest/download/GHPaths_universal.dmg -o /tmp/ghpaths.dmg \
-  && hdiutil attach /tmp/ghpaths.dmg -nobrowse -quiet \
-  && cp -R "/Volumes/GHPaths/GHPaths.app" /Applications/ \
-  && hdiutil detach "/Volumes/GHPaths" -quiet \
-  && xattr -dr com.apple.quarantine /Applications/GHPaths.app
+curl -L https://github.com/LYT259/RoboATC/releases/latest/download/RoboATC_universal.dmg -o /tmp/roboatc.dmg \
+  && hdiutil attach /tmp/roboatc.dmg -nobrowse -quiet \
+  && cp -R "/Volumes/RoboATC/RoboATC.app" /Applications/ \
+  && hdiutil detach "/Volumes/RoboATC" -quiet \
+  && xattr -dr com.apple.quarantine /Applications/RoboATC.app
 ```
 
 The last line removes the quarantine attribute, skipping the "Open Anyway" ritual (**only for downloads you trust**).
@@ -31,12 +31,12 @@ The last line removes the quarantine attribute, skipping the "Open Anyway" ritua
 ## Channel 3: Homebrew (once the tap exists; zero dialogs, one-command upgrades)
 
 ```bash
-brew tap lyt259/ghpaths https://github.com/LYT259/homebrew-ghpaths
-brew install --cask ghpaths
-brew upgrade --cask ghpaths   # upgrade
+brew tap lyt259/roboatc https://github.com/LYT259/homebrew-roboatc
+brew install --cask roboatc
+brew upgrade --cask roboatc   # upgrade
 ```
 
-> The tap repo and Cask live in `packaging/homebrew/ghpaths.rb` (template ready; push once the tap repo is created).
+> The tap repo and Cask live in `packaging/homebrew/roboatc.rb` (template ready; push once the tap repo is created).
 
 ## In-app update (day-to-day upgrades after installing, no re-approval)
 
@@ -61,5 +61,5 @@ artifacts with `--clobber` on every rolling build. Version must be **greater tha
 stable AND the previous beta build** (semver: `0.2.1-pre.2 > 0.2.1-pre > 0.2.0` — pre-release
 suffixes sort *below* their release).
 
-- Signing: update packages use `.tauri/ghpaths-updater.key` (**the private key never enters the repo**; the public key is in tauri.conf);
+- Signing: update packages use `.tauri/roboatc-updater.key` (**the private key never enters the repo**; the public key is in tauri.conf);
 - Checklist: `npm run regression` all green before releasing; re-check season field-asset terms before a public release (ADR-0008).

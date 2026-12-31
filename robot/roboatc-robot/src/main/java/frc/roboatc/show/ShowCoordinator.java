@@ -1,10 +1,10 @@
-package frc.ghpaths.show;
+package frc.roboatc.show;
 
 import edu.wpi.first.networktables.NetworkTableInstance;
 import edu.wpi.first.wpilibj.DriverStation;
-import frc.ghpaths.Constants;
-import frc.ghpaths.show.ShowCommandReceiver.RobotPath;
-import frc.ghpaths.show.ShowCommandReceiver.ShowState;
+import frc.roboatc.Constants;
+import frc.roboatc.show.ShowCommandReceiver.RobotPath;
+import frc.roboatc.show.ShowCommandReceiver.ShowState;
 
 /**
  * ShowCoordinator —— 机器人侧演出总协调（每 20ms 由 Robot.robotPeriodic 调用）。
@@ -121,7 +121,7 @@ public final class ShowCoordinator {
         // §10.21:规划限幅 × 阶梯系数（P1=5% 只验链路与极低速动向）
         trajectory = ShowTrajectory.from(path, ladder.scale());
         for (String w : trajectory.warnings()) {
-            System.out.println("[ghpaths] 轨迹告警: " + w);
+            System.out.println("[roboatc] 轨迹告警: " + w);
         }
         var start = trajectory.startPoint();
         if (drive instanceof KinematicDrive k) {

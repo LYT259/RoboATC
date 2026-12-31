@@ -15,7 +15,7 @@
  * tag 下同名文件）,跑 npm run fields:pack 重新生成。
  * 运行：npm run fields:pack（esbuild bundle 后 node——与 scripts/ 各检查脚本同套路）
  */
-import { parseAprilTagLayout } from '@ghpaths/field-model';
+import { parseAprilTagLayout } from '@roboatc/field-model';
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -94,7 +94,7 @@ const ts = `/* eslint-disable */
  * 来源：WPILib allwpilib v2026.2.2 官方资产（BSD-3;AprilTagFieldLayout + fieldImages）。
  * 重新生成：npm run fields:pack。自用无版权障碍;公开发布前复查当赛季素材条款（ADR-0008）。
  */
-import type { FieldMap } from '@ghpaths/field-model';
+import type { FieldMap } from '@roboatc/field-model';
 
 export interface BuiltinField {
   /** 展示分组（赛季） */

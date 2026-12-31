@@ -5,7 +5,7 @@
  *  - 维护位姿/健康/轨迹状态,定时器节流刷新到 React（20Hz 位姿流不逐帧 setState）
  */
 import { useEffect, useRef, useState } from 'react';
-import { createNtLink, type NtLink, type RobotConnection } from '@ghpaths/nt-link';
+import { createNtLink, type NtLink, type RobotConnection } from '@roboatc/nt-link';
 import {
   simTopology,
   type PoseSample,
@@ -13,15 +13,15 @@ import {
   type RobotHealth,
   type RobotId,
   type ShowClockSample,
-} from '@ghpaths/show-protocol';
+} from '@roboatc/show-protocol';
 import { targetAddr, type RobotTarget } from './robotRegistry';
 
 /** 数据流引出（录制等），实现须为稳定引用（存 ref 内部轮换，不进 effect 依赖） */
 export interface RobotsTap {
   onPose?: (robot: RobotId, pose: PoseSample) => void;
   onHealth?: (robot: RobotId, health: RobotHealth) => void;
-  onMech?: (robot: RobotId, sample: { channel: import('@ghpaths/show-protocol').MechChannel; value: number }) => void;
-  onComponentPoses?: (robot: RobotId, poses: import('@ghpaths/show-protocol').MechComponentPose[]) => void;
+  onMech?: (robot: RobotId, sample: { channel: import('@roboatc/show-protocol').MechChannel; value: number }) => void;
+  onComponentPoses?: (robot: RobotId, poses: import('@roboatc/show-protocol').MechComponentPose[]) => void;
   onHardware?: (robot: RobotId, hw: RobotHardware) => void;
 }
 

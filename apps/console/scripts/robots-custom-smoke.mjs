@@ -14,8 +14,8 @@ const ok = (name, cond, detail = '') => {
 const browser = await launchChromium();
 const ctx = await browser.newContext({ viewport: { width: 1320, height: 860 } });
 await ctx.addInitScript(() => {
-  localStorage.setItem('ghpaths.lang', 'zh-CN');
-  localStorage.setItem('ghpaths.firstrun.v1', 'done');
+  localStorage.setItem('roboatc.lang', 'zh-CN');
+  localStorage.setItem('roboatc.firstrun.v1', 'done');
 });
 const page = await ctx.newPage();
 await page.goto('http://localhost:5173/');
@@ -50,7 +50,7 @@ await page.getByRole('button', { name: '机器' }).click();
 ok('reload 后 11019 还在', (await page.locator('.robot-card', { hasText: '19' }).count()) === 1);
 
 // ---- 5. 七台时第七台颜色取模(不缺色) ----
-const stored = await page.evaluate(() => localStorage.getItem('ghpaths.robots.active'));
+const stored = await page.evaluate(() => localStorage.getItem('roboatc.robots.active'));
 ok('机队持久化 JSON', Array.isArray(JSON.parse(stored)) && JSON.parse(stored).includes(11019), stored);
 
 await browser.close();

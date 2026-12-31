@@ -1,8 +1,8 @@
 **简体中文** | [English](./architecture.md)
 
-# GHPaths 总体架构
+# RoboATC 总体架构
 
-来源：《GHPaths_可行性研究报告.md》§六（v1.14）。报告侧重论证，本文件是仓库内的**权威工程契约**。
+来源：《RoboATC_可行性研究报告.md》§六（v1.14）。报告侧重论证，本文件是仓库内的**权威工程契约**。
 
 ## 组件图
 
@@ -42,9 +42,9 @@
 | 演出协议 | `packages/show-protocol` | topic 命名、消息类型（Pose/Health/Mech/ComponentPoses/Hardware/ShowClock/ShowCommand/LogRecord 含 note 行）、时钟语义 | 纯类型，单一事实来源 |
 | 场地模型 | `packages/field-model` | 舞台/足迹/路径/围栏 + FieldMap（WPILib AprilTag 互转）+ 队形模板生成（出厂安全断言）+ OBB-SAT 碰撞 + Catmull-Rom 平滑 + 静态障碍 + 标注层 + 机器人档案 | 纯类型 + 纯函数 |
 | multi-DS | `packages/multi-ds` | DS 协议心跳、使能/急停 + **协议后端抽象**（DsBackend 接口;Systemcore 触发式轨道架构准备,§10.14） | 独立进程 + localhost WS 控制 API（:5899） |
-| Tauri 壳 | `apps/console/src-tauri` | 桌面窗口 + sidecar 进程管理 + dialog/fs/shell/updater/store 插件 | GHPaths.app + DMG + 应用内更新（ADR-0007） |
+| Tauri 壳 | `apps/console/src-tauri` | 桌面窗口 + sidecar 进程管理 + dialog/fs/shell/updater/store 插件 | RoboATC.app + DMG + 应用内更新（ADR-0007） |
 | 模拟机器人 | `sim/fake-robot` | 无硬件回路（NT4 服务端 + DS 端点 + 机构遥测 + 电池耗电 + 硬件画像） | CLI |
-| AS 聚合转发 | `sim/aggregator` | 6 机 /ghpaths/ 前缀转发到单一 NT4 服务端（:15810）——AdvantageScope 一个实例看全场 | CLI |
+| AS 聚合转发 | `sim/aggregator` | 6 机 /roboatc/ 前缀转发到单一 NT4 服务端（:15810）——AdvantageScope 一个实例看全场 | CLI |
 | 机器人代码 | `robot/` | roboRIO WPILib 2026：许可链/时钟/围栏 + ShowTrajectory（锚点精确限幅轨迹,ADR-0026）+ KinematicDrive + HardwareReporter（§10.15 RIO 型号/镜像上报） | show-protocol 的 NT topics |
 
 > **回归门槛**：`npm run regression` 一条命令跑全套（typecheck/build/五组单元/robot gradle/**二十四套 GUI 冒烟 246 检查点**/~5min（全绿口径；套件一红就是 30s 超时下限，坏门禁实测 ~16min））——两段式纪律的 beta 验证与升 stable 门槛。`npm run release -- <版本>` 发版（签名+latest.json+SHA256SUMS）。
@@ -68,13 +68,13 @@ FMS 侧端口（1160/1750/1121 等）本项目不使用，记录在协议笔记�
 
 | topic | 类型 | 方向 | 内容 |
 |---|---|---|---|
-| `/ghpaths/<N>/pose` | double[] | 机器人→演控 | [tShowUs, x, y, heading]（20Hz） |
-| `/ghpaths/<N>/health` | JSON | 机器人→演控 | {dsLinked, enabled, estopped, clockLinked, showState, fault} |
-| `/ghpaths/<N>/cmd` | JSON | 演控→机器人 | arm（带路径）/ start / hold / resume / stop |
-| `/ghpaths/clock` | JSON | 演控→全部 | {tMonotonicUs, tShowUs, running}（10Hz;倍率在此生效） |
-| `/ghpaths/<N>/componentPoses` | JSON | 机器人→演控 | [{name,x,y,z,qx,qy,qz,qw}]（10Hz;AS Pose3d 约定） |
-| `/ghpaths/<N>/telemetry/<ch>` | double | 机器人→演控 | 机构遥测通道（炮塔速度目标/实测/电压,10Hz） |
-| `/ghpaths/<N>/hardware` | JSON | 机器人→演控 | {rioModel, rioImage}（启动一次;§10.15） |
+| `/roboatc/<N>/pose` | double[] | 机器人→演控 | [tShowUs, x, y, heading]（20Hz） |
+| `/roboatc/<N>/health` | JSON | 机器人→演控 | {dsLinked, enabled, estopped, clockLinked, showState, fault} |
+| `/roboatc/<N>/cmd` | JSON | 演控→机器人 | arm（带路径）/ start / hold / resume / stop |
+| `/roboatc/clock` | JSON | 演控→全部 | {tMonotonicUs, tShowUs, running}（10Hz;倍率在此生效） |
+| `/roboatc/<N>/componentPoses` | JSON | 机器人→演控 | [{name,x,y,z,qx,qy,qz,qw}]（10Hz;AS Pose3d 约定） |
+| `/roboatc/<N>/telemetry/<ch>` | double | 机器人→演控 | 机构遥测通道（炮塔速度目标/实测/电压,10Hz） |
+| `/roboatc/<N>/hardware` | JSON | 机器人→演控 | {rioModel, rioImage}（启动一次;§10.15） |
 
 ## 演出启动数据流
 
@@ -117,7 +117,7 @@ npm run release -- 0.1.1   # 构建+签名+latest.json+SHA256SUMS → dist/relea
 
 - 三渠道：浏览器 dmg / 终端一行 / Homebrew tap（docs/RELEASE.md）；
 - 应用内更新（§10.13）：启动静默检查 → 自动后台下载 → 进度角标 → idle-only 一键重启（演出安全门）;
-- 详见 docs/RELEASE.md + packaging/homebrew/ghpaths.rb。
+- 详见 docs/RELEASE.md + packaging/homebrew/roboatc.rb。
 
 ## 关键 ADR 索引
 
@@ -147,9 +147,11 @@ npm run release -- 0.1.1   # 构建+签名+latest.json+SHA256SUMS → dist/relea
 | 0026 | 机器人轨迹层自写（锚点梯形）——原 0009 撞号重编 |
 | 0027 | AI 助手界面暗发布——一个开关（`aiFeature.ts`），实现保留 |
 | 0028 | 九语言界面——语言注册表、英文名排序键、RTL 边界 |
+| 0029 | 本机多 AI 任务协调板 |
+| 0030 | 协作行为准则甄别吸收 |
+| 0031 | 项目更名为 RoboATC 与兼容边界 |
 
 > **编号说明。** ADR-0009 曾由并行会话开出两份（2026-08-21 三工具对标甄别、2026-08-23 机器人轨迹层）；
-> 按 ADR 编号纪律，先合入 beta 者保号，后者自本版起为 **ADR-0026**。**ADR-0025** 与 `docs/linux/setup.md`
+> 按 ADR 编号纪律，先合入 beta 者保号，后者为 **ADR-0026**。**ADR-0025** 与 `docs/linux/setup.md`
 > 由 Linux 开发机的 `feat/linux-stable-adapt` 分支写出，2026-09-18 移植入本仓库——那边只有中文原文，
-> 英文变体仍欠（全仓双语化口径的遗留项）；该分支尚带撞号重编前的 `0009-robot-trajectory-layer`，
-> 下次并枝时以本仓库 0026 为准、丢弃其重复件。下一个可用号：**0029**。
+> 英文变体仍欠（全仓双语化口径的遗留项）。下一个可用号：**0032**。

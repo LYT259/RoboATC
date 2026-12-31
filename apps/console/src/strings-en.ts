@@ -55,7 +55,7 @@ export const EN: Strings = {
   wsReadyHint: 'Always verify the preflight checklist on site before starting.',
 
   // 标题与徽章
-  appName: 'GHPaths Show Console',
+  appName: 'RoboATC Show Console',
   showNotStarted: 'Show not started',
   showEnded: 'Show ended',
   showPaused: 'Paused',
@@ -392,7 +392,7 @@ export const EN: Strings = {
   updInstalling: (p) => p == null ? 'Downloading…' : `Downloading ${p}%`,
   updFailed: 'Update check failed (offline or service not ready) — app works fine',
   updBrowserHint: 'Updates work in the packaged app; skipped in browser dev mode',
-  frTitle: 'Welcome to GHPaths Show Console',
+  frTitle: 'Welcome to RoboATC Show Console',
   frLang: 'Language: follows your system by default — switch anytime in Settings (⌘,). The list is sorted A→Z by English name, and each language shows its own name.',
   frNetwork: 'On first connection to robots, macOS asks for "Local Network" permission — click Allow. If dismissed, enable it in System Settings → Privacy & Security → Local Network',
   frBackends: 'Add robots and manage connections in Robots. Use Choreography to preview paths without moving robots.',

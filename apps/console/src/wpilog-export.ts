@@ -6,7 +6,7 @@
  * 曲线 = 位姿/电池/时钟/状态的数值 entry）。时间戳用录制时钟（tRecMs×1000）,
  * AS 多文件对齐按此时间轴。
  */
-import type { RobotHealth, RobotId, ShowLogRecord } from '@ghpaths/show-protocol';
+import type { RobotHealth, RobotId, ShowLogRecord } from '@roboatc/show-protocol';
 import {
   WpilogWriter,
   POSE2D_SCHEMA,
@@ -22,7 +22,7 @@ interface HealthCache {
 }
 
 export function jsonlToWpilog(jsonl: string): Blob | null {
-  const writer = new WpilogWriter('GHPaths show log');
+  const writer = new WpilogWriter('RoboATC show log');
 
   // schema 登记（嵌套结构一并注册,与 NT4 惯例一致）
   writer.addSchema('Pose2d', POSE2D_SCHEMA);

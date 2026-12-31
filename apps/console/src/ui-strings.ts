@@ -62,7 +62,7 @@ export const S = {
   wsReadyHint: '所有项目准备完成后，请仍在现场核对预检清单。',
 
   // 标题与徽章
-  appName: 'GHPaths 演控台',
+  appName: 'RoboATC 演控台',
   showNotStarted: '演出未启动',
   showEnded: '演出结束',
   showPaused: '已暂停',
@@ -398,9 +398,9 @@ export const S = {
   updInstalling: (p: number | null) => p == null ? '下载中…' : `下载中 ${p}%`,
   updFailed: '更新失败（离线或服务未就绪）——不影响使用',
   updBrowserHint: '更新仅在打包应用内可用;浏览器开发模式跳过',
-  frTitle: '欢迎使用 GHPaths 演控台',
+  frTitle: '欢迎使用 RoboATC 演控台',
   frLang: '语言:默认跟随系统,可随时在「偏好设置」（⌘,）中切换——列表按英文名 A→Z 排列,每种语言用自己的写法显示',
-  frNetwork: 'macOS 首次连接机器人时系统会询问"本地网络"权限——请点「允许」;若不小心点了拒绝,到 系统设置 → 隐私与安全性 → 本地网络 中为 GHPaths 打开',
+  frNetwork: 'macOS 首次连接机器人时系统会询问"本地网络"权限——请点「允许」;若不小心点了拒绝,到 系统设置 → 隐私与安全性 → 本地网络 中为 RoboATC 打开',
   frBackends: '在「机器」页添加机队并管理连接；在「路径编排」页进行不会驱动机器的本地预演。',
   frPreflight: '按左侧的工作区准备演出，每次开演前进入「开演检查」核对就绪状态。',
   frStart: '开始使用',

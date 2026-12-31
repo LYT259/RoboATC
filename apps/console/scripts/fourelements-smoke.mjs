@@ -17,8 +17,8 @@ const ok = (name, cond, detail = '') => {
 const demoShowJson = readFileSync(new URL('./fixtures/demo-show.json', import.meta.url), 'utf8');
 const browser = await launchChromium();
 const ctx = await browser.newContext({ viewport: { width: 1320, height: 900 }, colorScheme: 'dark' });
-await ctx.addInitScript(() => { localStorage.setItem('ghpaths.lang', 'zh-CN'); localStorage.setItem('ghpaths.firstrun.v1', 'done'); localStorage.setItem('ghpaths.robots.active', '[9001,9002,9003,9004,9005,9006]'); });
-await ctx.addInitScript((d) => localStorage.setItem('ghpaths.show.autosave', d), demoShowJson);
+await ctx.addInitScript(() => { localStorage.setItem('roboatc.lang', 'zh-CN'); localStorage.setItem('roboatc.firstrun.v1', 'done'); localStorage.setItem('roboatc.robots.active', '[9001,9002,9003,9004,9005,9006]'); });
+await ctx.addInitScript((d) => localStorage.setItem('roboatc.show.autosave', d), demoShowJson);
 const page = await ctx.newPage();
 await page.goto('http://localhost:5173/');
 await page.locator('.rail').waitFor();
@@ -48,7 +48,7 @@ ok('Preflight 四要素齐备项在列', pfText.includes('四要素齐备'), pfT
 // ---- 3. bundle 导出 v2 含四要素键 ----
 // 存配置包按钮已迁入原生菜单(headless 不可点)——用 evaluate 构造等价 bundle 验证
 const bundle = await page.evaluate(() => {
-  const show = JSON.parse(localStorage.getItem('ghpaths.show.autosave') ?? '{}');
+  const show = JSON.parse(localStorage.getItem('roboatc.show.autosave') ?? '{}');
   return { v: 2, show, audio: { ref: 'show-audio.mp3' }, video: { ref: 'backdrop.mp4' }, perimeter: [] };
 });
 ok('bundle v2 标识', bundle.v === 2);

@@ -22,7 +22,7 @@ import {
   TRACE_IS_ROBORIO,
   TRACE_ROBOT_CODE,
   TRACE_TELEOP,
-} from '@ghpaths/multi-ds';
+} from '@roboatc/multi-ds';
 
 const WATCHDOG_MS = 500;
 /**

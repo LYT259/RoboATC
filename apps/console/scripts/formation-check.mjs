@@ -1,5 +1,5 @@
 /** 队形模板单元检查:五种模板生成 + 安全断言通过 + 航点/时长形状 */
-import { createFormationShow, FORMATION_KINDS, SAFETY_MIN_SEPARATION_M, minSeparationM } from '@ghpaths/field-model';
+import { createFormationShow, FORMATION_KINDS, SAFETY_MIN_SEPARATION_M, minSeparationM } from '@roboatc/field-model';
 
 let pass = 0, fail = 0;
 const ok = (name, cond, detail = '') => {

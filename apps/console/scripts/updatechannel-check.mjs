@@ -8,7 +8,7 @@ const ok = (name, cond, detail = '') => {
 };
 
 // —— localStorage 垫片（可控投障:setItemThrow / getItemThrow）——
-const KEY = 'ghpaths.update.channel';
+const KEY = 'roboatc.update.channel';
 const store = new Map();
 const storage = {
   getItem: (k) => { if (storage.getItemThrow) throw new Error('quota'); return store.has(k) ? store.get(k) : null; },

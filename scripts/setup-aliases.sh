@@ -2,7 +2,7 @@
 # 演控机 secondary IP 一键配置（macOS）——报告 §六.5。
 # 6 个逻辑 DS 各绑 10.TE.AM.5（DS 惯例地址）；队号 9001~9006 → 10.90.X.5。
 # 注意：alias 重启 / 网卡 bounce（WiFi 重连、DHCP 续租）后失效，属预期；
-# GHPaths 启动自检兜底（见 docs/architecture.md）。
+# RoboATC 启动自检兜底（见 docs/architecture.md）。
 #
 # 用法：sudo ./scripts/setup-aliases.sh add|remove|status [网卡名，默认 en0] [队号...]
 #   例：sudo ./scripts/setup-aliases.sh add en0 9001   # 只加 1 个队号（Phase 0 先单台验证）

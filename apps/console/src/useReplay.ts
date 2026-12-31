@@ -3,8 +3,8 @@
  * 播放推进用 rAF（暂停即停帧）；位姿查找为二分（每台机器人独立时间线）。
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { RobotId, ShowLogRecord } from '@ghpaths/show-protocol';
-import { minSeparationFromPositions } from '@ghpaths/field-model';
+import type { RobotId, ShowLogRecord } from '@roboatc/show-protocol';
+import { minSeparationFromPositions } from '@roboatc/field-model';
 
 export interface ReplayPose {
   tRecMs: number;

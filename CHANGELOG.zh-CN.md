@@ -4,6 +4,10 @@
 
 本文件记录面向用户的版本变化。格式约定：`## <版本>（日期）` 一节为一个版本，发布脚本自动取最新一节作为应用内更新说明。
 
+## Unreleased（未发布）
+
+- **项目正式更名为 RoboATC**（ADR-0031）：全面更新应用名、npm workspaces（`@roboatc/*`）、Tauri 产物（`RoboATC.app`）、机器人端 Java 包（`frc.roboatc`）、NT4 主题前缀（`/roboatc/`）、偏好存储键（`roboatc.*`，自动兼容迁移旧 `ghpaths.*`）及 Homebrew cask（`roboatc`）；旧版 `ghpaths-show-bundle` 演出配置包仍保持兼容导入。
+
 ## 0.2.3-pre.1（2026-09-27，beta 通道）
 
 - 0.2.2 的 beta 通道维护构建（含更新管线修复），无额外变更

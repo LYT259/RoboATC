@@ -7,7 +7,7 @@ let poseFrames = new Map(); // topic → 帧数
 let done = false;
 
 ws.on('open', () => {
-  ws.send(JSON.stringify({ method: 'subscribe', params: { subuid: 1, topics: ['/ghpaths/'], options: { prefix: true } } }));
+  ws.send(JSON.stringify({ method: 'subscribe', params: { subuid: 1, topics: ['/roboatc/'], options: { prefix: true } } }));
 });
 ws.on('message', (data, isBinary) => {
   const text = String(data);
@@ -25,8 +25,8 @@ let binFrames = 0;
 
 setTimeout(() => {
   done = true;
-  const robots = new Set([...announced].map((n) => n.match(/\/ghpaths\/(\d+)\//)?.[1]));
-  const hasPose = [...robots].every((r) => announced.has(`/ghpaths/${r}/pose`));
+  const robots = new Set([...announced].map((n) => n.match(/\/roboatc\/(\d+)\//)?.[1]));
+  const hasPose = [...robots].every((r) => announced.has(`/roboatc/${r}/pose`));
   console.log(`announce 数:${announced.size} 机器人数:${robots.size} 二进制帧:${binFrames}`);
   const okPass = robots.size >= 6 && hasPose && binFrames > 30;
   console.log(okPass ? 'PASS（一个连接看到 ≥6 机 pose announce + 数据帧流）' : 'FAIL');

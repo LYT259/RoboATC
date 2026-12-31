@@ -15,8 +15,8 @@ import { Canvas, useThree, useFrame } from '@react-three/fiber';
 import { OrbitControls as ThreeOrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import * as THREE from 'three';
-import { DEFAULT_FIELD_MAP, stageGeofence, DEFAULT_FOOTPRINT, type FieldMap } from '@ghpaths/field-model';
-import type { MechComponentPose, RobotId } from '@ghpaths/show-protocol';
+import { DEFAULT_FIELD_MAP, stageGeofence, DEFAULT_FOOTPRINT, type FieldMap } from '@roboatc/field-model';
+import type { MechComponentPose, RobotId } from '@roboatc/show-protocol';
 
 export interface Robot3DData {
   robot: RobotId;

@@ -1,7 +1,7 @@
 /**
  * Nt4ServerCore —— 从 FakeRobot 抽出的 NT4 服务端核心（规范 4.1）,可复用。
  * 聚合转发器（AS 备胎路径 1,报告 §8.5）以独立进程形态复用本核心:
- *  订阅 6 机的 /ghpaths/ 前缀 → 原值转发到自己服务端的同名 topic → AS 连一台看全场。
+ *  订阅 6 机的 /roboatc/ 前缀 → 原值转发到自己服务端的同名 topic → AS 连一台看全场。
  * 规范实现要点（与 FakeRobot 时期一致）:子协议协商、announce/subscribe/publish/
  *  unpublish、cached 初值与 retained 更新、值帧跨连接转发、topic 生命周期
  *  （发布者归零即删除 + unannounce,服务端固有 topic 除外）、properties、RTT、PING 活性。

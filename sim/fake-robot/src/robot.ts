@@ -5,8 +5,8 @@
  * 机器人语义:位姿（演出时钟驱动/椭圆漫游）、health、机构遥测（§8.2）、
  * ShowCommand 处理（就位检查/迟到 start 拒绝）、时钟跳变防护。
  */
-import { MECH_CHANNELS, ntTopics, simTopology, SHOW_CLOCK_TIMEOUT_MS, type RobotId } from '@ghpaths/show-protocol';
-import { createDemoShow, poseOnPathAt, standbyFormation, type RobotShowPath } from '@ghpaths/field-model';
+import { MECH_CHANNELS, ntTopics, simTopology, SHOW_CLOCK_TIMEOUT_MS, type RobotId } from '@roboatc/show-protocol';
+import { createDemoShow, poseOnPathAt, standbyFormation, type RobotShowPath } from '@roboatc/field-model';
 import { Nt4ServerCore } from './nt4-server.ts';
 import { DsEndpoint } from './ds-endpoint.ts';
 

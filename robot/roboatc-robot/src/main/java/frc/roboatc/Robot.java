@@ -1,13 +1,13 @@
-package frc.ghpaths;
+package frc.roboatc;
 
 import edu.wpi.first.wpilibj.TimedRobot;
 import edu.wpi.first.wpilibj.Timer;
-import frc.ghpaths.show.HardwareReporter;
-import frc.ghpaths.show.ShowCoordinator;
-import frc.ghpaths.show.TelemetryPublisher;
+import frc.roboatc.show.HardwareReporter;
+import frc.roboatc.show.ShowCoordinator;
+import frc.roboatc.show.TelemetryPublisher;
 
 /**
- * GHPaths 演出机器人主类。
+ * RoboATC 演出机器人主类。
  *
  * 职责边界（architecture.md）：
  *  - 只通过 show-protocol 定义的 NT4 topics 与演控交互；
@@ -23,7 +23,7 @@ public class Robot extends TimedRobot {
         HardwareReporter.publish(); // §10.15 硬件画像一次上报
         telemetry = new TelemetryPublisher();
         show = new ShowCoordinator(telemetry);
-        System.out.println("[ghpaths] robotInit: team=" + Constants.teamNumber()
+        System.out.println("[roboatc] robotInit: team=" + Constants.teamNumber()
             + " stage=" + Constants.STAGE_WIDTH_M + "×" + Constants.STAGE_DEPTH_M + "m");
     }
 
@@ -36,19 +36,19 @@ public class Robot extends TimedRobot {
 
     @Override
     public void autonomousInit() {
-        System.out.println("[ghpaths] autonomous enabled (DS)");
+        System.out.println("[roboatc] autonomous enabled (DS)");
     }
 
     @Override
     public void disabledInit() {
         // DS 失能（multi-DS disable/estop/看门狗）——运动许可自动收回,无需额外处理
-        System.out.println("[ghpaths] disabled (DS)");
+        System.out.println("[roboatc] disabled (DS)");
     }
 
     @Override
     public void teleopInit() {
         // 表演全自动驾驶:teleop 模式不应出现;出现则不动作（运动许可要求 autonomous）
-        System.out.println("[ghpaths] WARNING: teleop enabled — show expects autonomous mode only");
+        System.out.println("[roboatc] WARNING: teleop enabled — show expects autonomous mode only");
     }
 
     /** 本地时钟（诊断/日志用;轨迹驱动只用演出时钟） */

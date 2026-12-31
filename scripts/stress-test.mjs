@@ -128,7 +128,7 @@ async function runOneRound(i) {
   const deviations = robotsDuring;
 
   // 刷新（清状态,准备下一场）
-  await page.evaluate(() => localStorage.setItem('ghpaths.show.autosave', ''));
+  await page.evaluate(() => localStorage.setItem('roboatc.show.autosave', ''));
 
   return {
     round: i + 1,
@@ -149,9 +149,9 @@ try {
   browser = await chromium.launch({ channel: 'chrome', headless: true });
   const ctx = await browser.newContext({ viewport: { width: 1320, height: 900 } });
   await ctx.addInitScript(() => {
-    localStorage.setItem('ghpaths.lang', 'zh-CN');
-    localStorage.setItem('ghpaths.firstrun.v1', 'done');
-    localStorage.setItem('ghpaths.robots.active', '[9001,9002,9003,9004,9005,9006]');
+    localStorage.setItem('roboatc.lang', 'zh-CN');
+    localStorage.setItem('roboatc.firstrun.v1', 'done');
+    localStorage.setItem('roboatc.robots.active', '[9001,9002,9003,9004,9005,9006]');
   });
   page = await ctx.newPage();
 

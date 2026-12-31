@@ -29,7 +29,7 @@ anti-laziness gate, so leave nothing untranslated on purpose.
 
 ## Keep verbatim (do not translate)
 
-Product & brand: `GHPaths`, `PathBlender`, `FIRST`, `FRC`, `WPILib`, `AdvantageScope`, `Choreo`,
+Product & brand: `RoboATC`, `PathBlender`, `FIRST`, `FRC`, `WPILib`, `AdvantageScope`, `Choreo`,
 `PathPlanner`, `GhostAuto`, `roboRIO`, `AprilTag`, `OpenAI`, `Claude`, `DeepSeek`, `Kimi`,
 `macOS`, `Windows`, `Linux`, `Homebrew`, `Markdown`, `JSON`, `CSV`, `PNG`, `USB`.
 
@@ -41,8 +41,8 @@ language): `Enable`, `Disable`, `Enable All`, `Disable All`, `Enabled`, `Not Ena
 `2D`, `3D`, `P1`/`P2`/`P3`, `Beta`, `Stable`, `N` (the key), `Space`, `Esc`, `⌘,`, `⇧⌘Z`, `⌘Z`.
 
 Symbols and units: `⏱`, `●`, `⚠`, `✓`, `✕`, `↓`, `⟳`, `×`, `°`, `m`, `ft`, `in`, `s`, `V`,
-`ppm`, `GB`. `appName` is `GHPaths` + the localized word for the show-control console; never
-translate the `GHPaths` part.
+`ppm`, `GB`. `appName` is `RoboATC` + the localized word for the show-control console; never
+translate the `RoboATC` part.
 
 ## Terminology
 

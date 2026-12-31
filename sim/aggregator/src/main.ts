@@ -2,16 +2,16 @@
  * aggregator —— NT4 聚合转发器（报告 §8.5 备胎路径 1,ADR-0006）。
  *
  * 一个 AS（AdvantageScope）实例同时看全部 6 台：本进程作为 NT4 客户端订阅
- * 各机 /ghpaths/ 前缀,把位姿/健康/机构遥测/组件姿态转发到自己服务端的
+ * 各机 /roboatc/ 前缀,把位姿/健康/机构遥测/组件姿态转发到自己服务端的
  * **同名 topic**（Nt4ServerCore——从 FakeRobot 抽出的服务端实现）。
  * AS 的 Robot Address 填本机 IP（默认端口 5810 对应这里 15810,见下方参数）。
  *
  * 启动：npm run aggregate（根目录;需 sim 已在跑——转发器不生成数据）。
  * 真机时代:各机 NT 在 10.TE.AM.2:5810,本进程同构改地址即可。
  */
-import { createNtLink } from '@ghpaths/nt-link';
-import { Nt4ServerCore } from '@ghpaths/fake-robot/src/nt4-server.ts';
-import { ntTopics, simTopology, type MechChannel, type MechComponentPose, type PoseSample, type RobotHealth, type RobotId } from '@ghpaths/show-protocol';
+import { createNtLink } from '@roboatc/nt-link';
+import { Nt4ServerCore } from '@roboatc/fake-robot/src/nt4-server.ts';
+import { ntTopics, simTopology, type MechChannel, type MechComponentPose, type PoseSample, type RobotHealth, type RobotId } from '@roboatc/show-protocol';
 
 const SERVER_PORT = Number(process.env.AGG_PORT ?? 15810);
 const HOST = '127.0.0.1';

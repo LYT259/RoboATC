@@ -23,7 +23,7 @@ export class ErrorBoundary extends Component<Props, State> {
   }
 
   componentDidCatch(error: Error): void {
-    console.error('[GHPaths] UI 组件崩溃:', error);
+    console.error('[RoboATC] UI 组件崩溃:', error);
   }
 
   render(): ReactNode {

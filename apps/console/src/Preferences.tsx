@@ -18,7 +18,7 @@ import type { FieldMapApi } from './useFieldMap';
 import type { UpdateInfo } from './updater';
 import './preferences.css';
 
-const FIELD_PREF_KEY = 'ghpaths.defaultField';
+const FIELD_PREF_KEY = 'roboatc.defaultField';
 type Section = 'general' | 'field' | 'safety' | 'ai' | 'updates';
 // AI 助手分组随入口开关一并撤下（aiFeature.ts:恢复只需改那一行）
 const SECTIONS: Section[] = (['general', 'field', 'safety', 'ai', 'updates'] as Section[])
@@ -179,7 +179,7 @@ export function Preferences({ fieldMap, open: openProp, onClose, onRequestDryTes
                   document.getElementById(`${id}-tab-${nextSection}`)?.focus();
                 }}><span className="settings-nav-icon"><SettingsIcon section={item} /></span>{T[item]}</button>)}
             </div>
-            <p className="settings-sidebar-note">GHPaths</p>
+            <p className="settings-sidebar-note">RoboATC</p>
           </nav>
           <div className="settings-content" role="tabpanel" id={`${id}-panel`} aria-labelledby={`${id}-tab-${section}`} tabIndex={0}>
             <div className="settings-page-heading"><h2>{T[section]}</h2><p>{descriptions[section]}</p></div>

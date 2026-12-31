@@ -6,8 +6,8 @@
  */
 import { useSyncExternalStore } from 'react';
 
-const KEY = 'ghpaths.drytest';
-const EVT = 'ghpaths:drytest-change';
+const KEY = 'roboatc.drytest';
+const EVT = 'roboatc:drytest-change';
 
 export function isDryTest(): boolean {
   try {

@@ -15,8 +15,8 @@ const ok = (name, cond, detail = '') => {
 const demoShowJson = readFileSync(new URL('./fixtures/demo-show.json', import.meta.url), 'utf8');
 const browser = await launchChromium();
 const ctx = await browser.newContext({ viewport: { width: 1320, height: 900 } });
-await ctx.addInitScript(() => { localStorage.setItem('ghpaths.lang', 'zh-CN'); localStorage.setItem('ghpaths.firstrun.v1', 'done'); localStorage.setItem('ghpaths.robots.active', '[9001,9002,9003,9004,9005,9006]'); localStorage.setItem('ghpaths.ai.ui', 'on'); }); // 2026-09-23:AI 界面入口默认撤下——本套件用开关强制拉起,继续覆盖整条链路
-await ctx.addInitScript((d) => localStorage.setItem('ghpaths.show.autosave', d), demoShowJson);
+await ctx.addInitScript(() => { localStorage.setItem('roboatc.lang', 'zh-CN'); localStorage.setItem('roboatc.firstrun.v1', 'done'); localStorage.setItem('roboatc.robots.active', '[9001,9002,9003,9004,9005,9006]'); localStorage.setItem('roboatc.ai.ui', 'on'); }); // 2026-09-23:AI 界面入口默认撤下——本套件用开关强制拉起,继续覆盖整条链路
+await ctx.addInitScript((d) => localStorage.setItem('roboatc.show.autosave', d), demoShowJson);
 const page = await ctx.newPage();
 await page.goto('http://localhost:5173/');
 await page.locator('.rail').waitFor();
@@ -29,7 +29,7 @@ for (let i = 0; i < 40; i++) { if (await page.locator('.robot-card[data-live="tr
 // AI 侧栏（2026-08-30 重做:首页=对话列表;进对话才见 composer;自绘下拉替代原生 select）
 await page.locator('.workspace-nav .rail-btn', { hasText: '路径编排' }).click();
 await page.locator('.editor-bar').waitFor();
-await page.locator('.workspace-sidebar .ai-entry').click(); // AI 入口(默认撤下,本套件用 ghpaths.ai.ui=on 拉起)
+await page.locator('.workspace-sidebar .ai-entry').click(); // AI 入口(默认撤下,本套件用 roboatc.ai.ui=on 拉起)
 await page.locator('.ai-panel').waitFor();
 ok('AI 侧栏打开(并排非遮罩)', (await page.locator('.ai-overlay').count()) === 0);
 ok('首页=对话列表', (await page.locator('.ai-threads').count()) === 1);

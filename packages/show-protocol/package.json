@@ -1,5 +1,5 @@
 {
-  "name": "@ghpaths/show-protocol",
+  "name": "@roboatc/show-protocol",
   "private": true,
   "version": "0.0.1",
   "type": "module",

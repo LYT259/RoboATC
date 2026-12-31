@@ -4,7 +4,7 @@
  * 缓冲环形（60s @10Hz/通道）;5Hz 通知重渲。
  */
 import { useCallback, useRef, useState } from 'react';
-import type { MechChannel, MechComponentPose, RobotId } from '@ghpaths/show-protocol';
+import type { MechChannel, MechComponentPose, RobotId } from '@roboatc/show-protocol';
 
 export interface MechPoint {
   tMs: number;

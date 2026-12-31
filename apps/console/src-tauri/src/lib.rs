@@ -21,8 +21,8 @@ struct ManagedProcess {
 
 /// sidecar 名 → 打包后的（去 triple 后缀的）脚本文件名
 const SIDEKICKS: &[(&str, &str)] = &[
-    ("sim", "ghpaths-sim.cjs"),
-    ("multids", "ghpaths-multids.cjs"),
+    ("sim", "roboatc-sim.cjs"),
+    ("multids", "roboatc-multids.cjs"),
 ];
 
 type ProcMap = std::sync::Mutex<HashMap<String, ManagedProcess>>;
@@ -66,7 +66,7 @@ fn spawn_backend(app: &AppHandle, which: &str) -> Result<(), String> {
     }
 
     // 日志重定向到临时目录（GUI 进程无终端）
-    let log_dir = std::env::temp_dir().join("ghpaths");
+    let log_dir = std::env::temp_dir().join("roboatc");
     let _ = std::fs::create_dir_all(&log_dir);
     let log_file = std::fs::File::create(log_dir.join(format!("{which}.log")))
         .map_err(|e| format!("日志文件创建失败: {e}"))?;
@@ -169,14 +169,16 @@ fn spawn_signal_exit_watcher(app: AppHandle) {
 
 // ---- 更新通道（§10.13 扩展:stable 稳定 / beta 抢先——对应 stable/beta 分支构建）----
 // JS 插件的 check() 不支持运行时换端点——通道选择在 Rust 侧按通道构造 endpoints。
-// GH_UPDATER_ENDPOINT_OVERRIDE 环境变量可整体覆盖端点（仅本机私仓链路测试用;发布不设）。
-const ENDPOINT_STABLE: &str = "https://github.com/LYT259/ghpaths/releases/latest/download/latest.json";
-const ENDPOINT_BETA: &str = "https://github.com/LYT259/ghpaths/releases/download/beta/latest.json";
+// ROBOATC_UPDATER_ENDPOINT_OVERRIDE（兼容旧 GH_UPDATER_ENDPOINT_OVERRIDE）环境变量可整体覆盖端点（仅本机链路测试用;发布不设）。
+const ENDPOINT_STABLE: &str = "https://github.com/LYT259/RoboATC/releases/latest/download/latest.json";
+const ENDPOINT_BETA: &str = "https://github.com/LYT259/RoboATC/releases/download/beta/latest.json";
 
 fn updater_endpoints(channel: &str) -> Result<Vec<tauri::Url>, String> {
-    let base = std::env::var("GH_UPDATER_ENDPOINT_OVERRIDE").unwrap_or_else(|_| {
-        if channel == "beta" { ENDPOINT_BETA.to_string() } else { ENDPOINT_STABLE.to_string() }
-    });
+    let base = std::env::var("ROBOATC_UPDATER_ENDPOINT_OVERRIDE")
+        .or_else(|_| std::env::var("GH_UPDATER_ENDPOINT_OVERRIDE"))
+        .unwrap_or_else(|_| {
+            if channel == "beta" { ENDPOINT_BETA.to_string() } else { ENDPOINT_STABLE.to_string() }
+        });
     let url = tauri::Url::parse(&base).map_err(|e| format!("updater 端点 URL 无效: {e}"))?;
     Ok(vec![url])
 }
@@ -229,7 +231,7 @@ async fn updater_install_channel(app: AppHandle, channel: String) -> Result<(), 
     Ok(())
 }
 
-/// 读进程环境变量（前端无 process.env;测试钩子 GH_UPDATER_* 用）
+/// 读进程环境变量（前端无 process.env;测试钩子 ROBOATC_UPDATER_* 用）
 #[tauri::command]
 fn env_flag(name: String) -> Option<String> {
     std::env::var(name).ok()
@@ -271,7 +273,7 @@ struct BackendStatus {
     uptime_secs: u64,
 }
 
-/// GHPaths 演控台 Tauri 壳。
+/// RoboATC 演控台 Tauri 壳。
 /// 首个里程碑（ADR-0007 v2）：窗口壳 + ad-hoc 签名 + 本地网络权限声明。
 /// 本里程碑：sidecar 进程管理（sim / multi-DS 收进 .app,双击全搞定）;updater 属后续。
 /// Dock 图标运行时覆盖（2026-11-17，应用图标三态偏好 iconPref.ts）。
@@ -350,14 +352,14 @@ pub fn run() {
                     let _ = tauri::Emitter::emit(
                         app,
                         "menu:open-url",
-                        "https://github.com/LYT259/ghpaths#ghpaths",
+                        "https://github.com/LYT259/RoboATC#roboatc",
                     );
                 }
                 "help-issues" => {
                     let _ = tauri::Emitter::emit(
                         app,
                         "menu:open-url",
-                        "https://github.com/LYT259/ghpaths/issues",
+                        "https://github.com/LYT259/RoboATC/issues",
                     );
                 }
                 _ => {}
@@ -378,7 +380,7 @@ pub fn run() {
             use tauri::menu::{AboutMetadata, MenuBuilder, MenuItem, SubmenuBuilder};
             let check_update = MenuItem::with_id(app, "check-update", "检查更新…", true, None::<&str>)?;
             let preferences = MenuItem::with_id(app, "preferences", "偏好设置…", true, Some("CmdOrCtrl+,"))?;
-            let app_menu = SubmenuBuilder::new(app, "GHPaths")
+            let app_menu = SubmenuBuilder::new(app, "RoboATC")
                 .about(Some(AboutMetadata {
                     version: Some(app.package_info().version.to_string()),
                     copyright: Some("© 2026 LYT259 · Apache-2.0 · 第三方声明见仓库 NOTICE.md".into()),
@@ -439,7 +441,7 @@ pub fn run() {
                 .separator()
                 .close_window()
                 .build()?;
-            let help_docs = MenuItem::with_id(app, "help-docs", "GHPaths 文档", true, None::<&str>)?;
+            let help_docs = MenuItem::with_id(app, "help-docs", "RoboATC 文档", true, None::<&str>)?;
             let help_issues = MenuItem::with_id(app, "help-issues", "报告问题 / 反馈", true, None::<&str>)?;
             let help_menu = SubmenuBuilder::new(app, "帮助")
                 .item(&help_docs)
@@ -463,7 +465,7 @@ pub fn run() {
             set_dock_icon
         ])
         .build(tauri::generate_context!())
-        .expect("GHPaths 演控台启动失败");
+        .expect("RoboATC 演控台启动失败");
     app.run(|app_handle, event| {
         // RunEvent::Exit 是应用退出的保证钩子（窗口 Destroyed 在 AppleScript/系统退出
         // 路径上不触发——实测曾留孤儿）;在此优雅停掉全部子进程。
@@ -488,11 +490,12 @@ mod tests {
     #[test]
     fn channel_selects_endpoint() {
         let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::remove_var("ROBOATC_UPDATER_ENDPOINT_OVERRIDE");
         std::env::remove_var("GH_UPDATER_ENDPOINT_OVERRIDE");
         let stable = updater_endpoints("stable").expect("stable 端点").remove(0).to_string();
         let beta = updater_endpoints("beta").expect("beta 端点").remove(0).to_string();
-        assert_eq!(stable, "https://github.com/LYT259/ghpaths/releases/latest/download/latest.json");
-        assert_eq!(beta, "https://github.com/LYT259/ghpaths/releases/download/beta/latest.json");
+        assert_eq!(stable, "https://github.com/LYT259/RoboATC/releases/latest/download/latest.json");
+        assert_eq!(beta, "https://github.com/LYT259/RoboATC/releases/download/beta/latest.json");
         // 未知通道字符串（前端类型约束外的值）兜底落 stable,不 panic
         let unknown = updater_endpoints("garbage").expect("未知通道兜底").remove(0).to_string();
         assert_eq!(unknown, stable);
@@ -501,21 +504,28 @@ mod tests {
     #[test]
     fn endpoint_override_wins_for_both_channels() {
         let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        std::env::set_var("GH_UPDATER_ENDPOINT_OVERRIDE", "http://127.0.0.1:8787/latest.json");
+        std::env::remove_var("GH_UPDATER_ENDPOINT_OVERRIDE");
+        std::env::set_var("ROBOATC_UPDATER_ENDPOINT_OVERRIDE", "http://127.0.0.1:8787/latest.json");
         let a = updater_endpoints("stable").unwrap().remove(0).to_string();
         let b = updater_endpoints("beta").unwrap().remove(0).to_string();
-        std::env::remove_var("GH_UPDATER_ENDPOINT_OVERRIDE");
+        std::env::remove_var("ROBOATC_UPDATER_ENDPOINT_OVERRIDE");
         assert_eq!(a, "http://127.0.0.1:8787/latest.json");
         assert_eq!(b, a, "override 生效时不分通道（本机链路实测语义）");
+        // 兼容旧环境变量名
+        std::env::set_var("GH_UPDATER_ENDPOINT_OVERRIDE", "http://127.0.0.1:8788/latest.json");
+        let legacy = updater_endpoints("stable").unwrap().remove(0).to_string();
+        std::env::remove_var("GH_UPDATER_ENDPOINT_OVERRIDE");
+        assert_eq!(legacy, "http://127.0.0.1:8788/latest.json");
     }
 
     #[test]
     fn invalid_override_url_is_rejected_not_panicked() {
         let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::remove_var("GH_UPDATER_ENDPOINT_OVERRIDE");
         for bad in ["not a url", "http://<bad>", ""] {
-            std::env::set_var("GH_UPDATER_ENDPOINT_OVERRIDE", bad);
+            std::env::set_var("ROBOATC_UPDATER_ENDPOINT_OVERRIDE", bad);
             assert!(updater_endpoints("stable").is_err(), "应拒绝无效端点: {bad:?}");
         }
-        std::env::remove_var("GH_UPDATER_ENDPOINT_OVERRIDE");
+        std::env::remove_var("ROBOATC_UPDATER_ENDPOINT_OVERRIDE");
     }
 }

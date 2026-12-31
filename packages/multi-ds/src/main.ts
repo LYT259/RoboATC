@@ -16,7 +16,7 @@ import {
   simTopology,
   type MultiDsControl,
   type MultiDsRobotStatus,
-} from '@ghpaths/show-protocol';
+} from '@roboatc/show-protocol';
 
 interface Options {
   count: number;

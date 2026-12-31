@@ -1,9 +1,9 @@
-package frc.ghpaths.show;
+package frc.roboatc.show;
 
 import edu.wpi.first.networktables.NetworkTableInstance;
 import edu.wpi.first.networktables.PubSubOption;
 import edu.wpi.first.networktables.StringSubscriber;
-import frc.ghpaths.Constants;
+import frc.roboatc.Constants;
 
 /**
  * 演出命令接收端（show-protocol ShowCommand 的机器人侧实现）。

@@ -119,7 +119,7 @@ for (let mi = 0; mi < meshes.length; mi++) {
 }
 
 const gltf = {
-  asset: { version: '2.0', generator: 'GHPaths gen-robot-glb' },
+  asset: { version: '2.0', generator: 'RoboATC gen-robot-glb' },
   scene: 0,
   scenes: [{ nodes: meshes.map((_, i) => i) }],
   nodes: meshes.map((m, i) => ({ mesh: i, name: m.name })),

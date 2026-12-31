@@ -1,7 +1,7 @@
 /**
  * FieldMapDialog —— 场地地图管理窗口（ADR-0008 §8.8）。
  * 自包含：头部「场地」按钮 + 模态（Esc/遮罩关闭）。
- *  - 导入 JSON：GHPaths 场地包（含底图）或 WPILib AprilTagFieldLayout（官方格式,按内容嗅探）
+ *  - 导入 JSON：RoboATC 场地包（含底图）或 WPILib AprilTagFieldLayout（官方格式,按内容嗅探）
  *  - 导入 PNG：先读像素尺寸 → 表单收集场地米尺寸（满铺映射）→ 生成本地场地包
  *  - 导出 AprilTag 布局（WPILib 格式,给机器人侧 PhotonVision——单一事实来源）
  *  - 恢复默认舞台

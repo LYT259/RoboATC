@@ -1,10 +1,10 @@
 // ds-probe —— DS 使能链路自检（需 fake-robot 在跑且非 --free-run；multi-DS 进程须停，否则端口冲突）。
 // 四关：建链、使能→运动、心跳停止→看门狗失效（≤1s）、estop 闩锁与恢复。
-// 运行：npm run probe:ds -w @ghpaths/multi-ds（或根目录 npm run probe:ds）
+// 运行：npm run probe:ds -w @roboatc/multi-ds（或根目录 npm run probe:ds）
 // 排障：报"使能后未运动"多为 sim 里残留 estop 闩锁——重启 npm run sim 即恢复。
 import { LogicalDs } from './logical-ds.ts';
-import { createNtLink } from '@ghpaths/nt-link';
-import { simTopology, type RobotHealth } from '@ghpaths/show-protocol';
+import { createNtLink } from '@roboatc/nt-link';
+import { simTopology, type RobotHealth } from '@roboatc/show-protocol';
 
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
