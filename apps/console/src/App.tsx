@@ -17,7 +17,13 @@ import { useTelemetry } from './useTelemetry';
 import { usePathEditor } from './usePathEditor';
 import { EditorCanvas } from './EditorCanvas';
 import { ShowTimeline } from './ShowTimeline';
-import { Stage3D, type CameraPreset, type Robot3DData } from './Stage3D';
+import {
+  Stage3D,
+  type CameraPreset,
+  type Robot3DData,
+  type Robot3DStatusLike,
+  type Stage3DPerimeterOverlayInput,
+} from './Stage3D';
 import { useMech } from './useMech';
 import { useDiskFree } from './useDiskFree';
 import { poseOnPathAt, minSeparationFromPositions } from '@roboatc/field-model';
@@ -39,7 +45,18 @@ import { useResolvedTheme } from './themePref';
 import { useDryTest } from './dryTest';
 import { useLadder, setLadder, auditLadder, LADDER_SCALE, type LadderLevel } from './useLadder';
 import { LadderCeremony } from './LadderCeremony';
-import { exportDiagnostics, type DiagContext } from './diagnostics';
+import {
+  buildPostShowReportMarkdown,
+  exportDiagnostics,
+  perimeterSnapshotToDiag,
+  type DiagContext,
+  type DiagDispatchEventSummary,
+  type DiagDispatchSummary,
+  type DiagEstopAuditRecord,
+  type DiagPostShowExtensions,
+  type DiagRobotFootprintEntry,
+  type PostShowReportContext,
+} from './diagnostics';
 import { useUpdateChannel } from './updateChannel';
 import { ReplayIcon } from './NavIcons';
 import { RadarDispatchView } from './RadarDispatchView';
@@ -173,45 +190,17 @@ function downloadCsv(jsonl: string): void {
   downloadBlob(new Blob([rows.join('\n')], { type: 'text/csv' }), `showlog-${timestampForFilename()}.csv`);
 }
 
-/** JSONL → Markdown 演出报告（§10.6-6:复盘会直接用） */
-function downloadShowReport(jsonl: string, lineCount: number): void {
-  const events: string[] = [];
-  const notes: string[] = [];
-  const batts = new Map<number, { min: number; last: number }>();
-  for (const line of jsonl.split('\n')) {
-    const s = line.trim();
-    if (!s) continue;
-    try {
-      const r = JSON.parse(s) as Record<string, unknown>;
-      if (r.type === 'show') events.push(`- ${(Number(r.tRecMs) / 1000).toFixed(1)}s ${r.event}`);
-      else if (r.type === 'note') notes.push(`- ${(Number(r.tShowUs) / 1e6).toFixed(1)}s ${r.text}`);
-      else if (r.type === 'ds' && r.linked === true && typeof r.batteryVolts === 'number') {
-        const b = batts.get(Number(r.team)) ?? { min: r.batteryVolts, last: r.batteryVolts };
-        b.min = Math.min(b.min, r.batteryVolts);
-        b.last = r.batteryVolts;
-        batts.set(Number(r.team), b);
-      }
-    } catch { /* 坏行跳过 */ }
-  }
-  const battLines = [...batts.entries()].map(([tm, b]) => `| ${tm} | ${b.min.toFixed(1)}V | ${b.last.toFixed(1)}V |`).join('\n');
-  const md = [
-    `# 演出报告（${new Date().toLocaleString('zh-CN')}）`,
-    '',
-    `- 日志规模：${lineCount} 行`,
-    `- 事件流：${events.length} 个`,
-    '',
-    ...events.slice(0, 20),
-    '',
-    notes.length > 0 ? `## 排练笔记（${notes.length} 条）` : '',
-    ...(notes.length > 0 ? notes : []),
-    '',
-    '## 电池',
-    '| 机器人 | 最低 | 结束 |',
-    '|---|---|---|',
-    battLines,
-    '',
-    '> 由 RoboATC 自动生成（§10.6-6）;回放文件与 WPILOG 见同目录导出。',
-  ].join('\n');
+/** JSONL + 四项扩展事实 → Markdown 演后复盘报告（§10.6-6 / §10.22 / §10.24 / §10.26） */
+function downloadShowReport(
+  jsonl: string,
+  lineCount: number,
+  extra?: Omit<PostShowReportContext, 'showLogJsonl' | 'lineCount'>,
+): void {
+  const md = buildPostShowReportMarkdown({
+    showLogJsonl: jsonl,
+    lineCount,
+    ...extra,
+  });
   downloadBlob(new Blob([md], { type: 'text/markdown' }), `show-report-${timestampForFilename()}.md`);
 }
 
@@ -263,6 +252,9 @@ export function App() {
   );
   /** 舞台四区绘制/编辑模式开关（§10.26） */
   const [zoneEditOpen, setZoneEditOpen] = useState(false);
+  /** 3D 视图舞台四区与动态巡边叠加层开关 */
+  const [showStageZones3D, setShowStageZones3D] = useState(true);
+  const [showPerimeter3D, setShowPerimeter3D] = useState(true);
   /** 视图放大（2D/3D 右下角 ⛶,Esc 退出） */
   const [zoomed, setZoomed] = useState(false);
   const unit = useUnitPref();
@@ -413,6 +405,7 @@ export function App() {
   };
   /** 每台车已绑定的真实含保险杠外廓尺寸（§10.9 settings.json 伴读/外部导入持久化） */
   const FOOTPRINTS_STORAGE_KEY = 'roboatc.robots.footprints.v1';
+  const FOOTPRINT_META_STORAGE_KEY = 'roboatc.robots.footprintMeta.v1';
   const [footprintsByRobot, setFootprintsByRobot] = useState<Map<number, RobotFootprint>>(() => {
     const out = new Map<number, RobotFootprint>();
     try {
@@ -448,6 +441,50 @@ export function App() {
     return out;
   });
 
+  /** 伴读 settings.json / 外部导入保险杠来源与物理元数据（供诊断包与演后复盘报告导出） */
+  const [footprintMetaByRobot, setFootprintMetaByRobot] = useState<Map<number, DiagRobotFootprintEntry>>(() => {
+    const out = new Map<number, DiagRobotFootprintEntry>();
+    try {
+      const raw = localStorage.getItem(FOOTPRINT_META_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Record<string, Partial<DiagRobotFootprintEntry>>;
+        if (parsed && typeof parsed === 'object') {
+          for (const [k, v] of Object.entries(parsed)) {
+            const team = Number(k);
+            if (
+              Number.isInteger(team) &&
+              team >= 1 &&
+              team <= 99999 &&
+              v &&
+              typeof v.lengthM === 'number' &&
+              Number.isFinite(v.lengthM) &&
+              typeof v.widthM === 'number' &&
+              Number.isFinite(v.widthM)
+            ) {
+              out.set(team, {
+                robot: team,
+                lengthM: v.lengthM,
+                widthM: v.widthM,
+                bumperOffsetM: v.bumperOffsetM ?? null,
+                source: typeof v.source === 'string' ? v.source : 'default',
+                sourceDetail: typeof v.sourceDetail === 'string' ? v.sourceDetail : null,
+                holonomic: typeof v.holonomic === 'boolean' ? v.holonomic : null,
+                massKg: typeof v.massKg === 'number' && Number.isFinite(v.massKg) ? v.massKg : null,
+                maxDriveSpeedMps:
+                  typeof v.maxDriveSpeedMps === 'number' && Number.isFinite(v.maxDriveSpeedMps)
+                    ? v.maxDriveSpeedMps
+                    : null,
+              });
+            }
+          }
+        }
+      }
+    } catch {
+      /* 损坏缓存静默忽略 */
+    }
+    return out;
+  });
+
   const handleApplyExternalImport = useCallback(
     (imported: ImportedExternalPath): void => {
       const team = imported.path.robot;
@@ -467,6 +504,26 @@ export function App() {
         const obj: Record<string, RobotFootprint> = {};
         for (const [k, v] of next.entries()) obj[String(k)] = v;
         persistedSet(FOOTPRINTS_STORAGE_KEY, JSON.stringify(obj));
+        return next;
+      });
+      setFootprintMetaByRobot((prev) => {
+        const next = new Map(prev);
+        next.set(team, {
+          robot: team,
+          lengthM: imported.footprint.lengthM,
+          widthM: imported.footprint.widthM,
+          bumperOffsetM: imported.bumperOffsetM,
+          source: imported.footprintSource,
+          sourceDetail: imported.companionSettings
+            ? imported.companionSettings.format
+            : imported.format,
+          holonomic: imported.holonomic,
+          massKg: imported.companionSettings?.massKg ?? null,
+          maxDriveSpeedMps: imported.companionSettings?.maxDriveSpeedMps ?? null,
+        });
+        const obj: Record<string, DiagRobotFootprintEntry> = {};
+        for (const [k, v] of next.entries()) obj[String(k)] = v;
+        persistedSet(FOOTPRINT_META_STORAGE_KEY, JSON.stringify(obj));
         return next;
       });
       setEditorMsg(S.exImportedMsg(team, imported.footprint.lengthM, imported.footprint.widthM));
@@ -492,39 +549,6 @@ export function App() {
   const changeLadder = (level: LadderLevel, event: 'up' | 'down'): void => {
     setLadder(level, event);
     recorder.pushLadder(level, event);
-  };
-
-  /** §10.22 诊断包导出（白名单采集→脱敏终检→zip 落盘;密钥永不入包） */
-  const doExportDiag = async (): Promise<void> => {
-    const alarms: string[] = [];
-    if (crashMark) alarms.push(`崩溃恢复标记(演出时钟 ${crashMark.tShowS.toFixed(1)}s)`);
-    if (replay.parseError) alarms.push(`回放解析失败:${replay.parseError}`);
-    if (editor.violations.length > 0) alarms.push(`碰撞告警 ${editor.violations.length} 对`);
-    for (const st of multiDs.robots.values()) {
-      if (st.state === 'estopped') alarms.push(`机器人 ${st.team} 处于急停`);
-    }
-    let appVersion = 'dev';
-    if (isTauriShell()) {
-      try { appVersion = await (await import('@tauri-apps/api/app')).getVersion(); } catch { /* 保底 dev */ }
-    }
-    const ctx: DiagContext = {
-      showLogJsonl: recorder.peekText(),
-      showBundleJson: editor.exportJson(),
-      links: robots.map((r) => ({
-        robot: r.robot,
-        live: r.live,
-        linked: r.linked,
-        rttMs: r.rttMs,
-        batteryVolts: multiDs.robots.get(r.robot)?.batteryVolts ?? null,
-        dsState: multiDs.robots.get(r.robot)?.state ?? 'unknown',
-        hardware: r.hardware ? { rioModel: r.hardware.rioModel, rioImage: r.hardware.rioImage } : null,
-      })),
-      alarms,
-      userNote: diagNote,
-      appVersion,
-    };
-    const err = await exportDiagnostics(ctx);
-    setDiagMsg(err ?? S.dgDone);
   };
 
   const sendShowCommand = useCallback(
@@ -713,6 +737,334 @@ export function App() {
     setPreview((p) => (p.playing ? { ...p, playing: false } : p));
     setShowMode(false);
   }, [globalEstopLatched, recorder, show]);
+
+  // 会话级视觉改线/冲突/让行/改任务与 5900 多终端急停审计累积器（供诊断包与演后复盘报告导出）
+  const dispatchAuditRef = useRef<{
+    seenVisionRoutes: Set<string>;
+    seenConflicts: Set<string>;
+    seenPriorityCmds: Set<string>;
+    seenResumedConflicts: Set<string>;
+    seenTaskSwitches: Set<string>;
+    prevYielding: Map<number, number>;
+    prevSingleStopped: Set<number>;
+    yieldHoldCount: number;
+    totalYieldWaitMs: number;
+    singleStopCount: number;
+    recentEvents: DiagDispatchEventSummary[];
+  }>({
+    seenVisionRoutes: new Set(),
+    seenConflicts: new Set(),
+    seenPriorityCmds: new Set(),
+    seenResumedConflicts: new Set(),
+    seenTaskSwitches: new Set(),
+    prevYielding: new Map(),
+    prevSingleStopped: new Set(),
+    yieldHoldCount: 0,
+    totalYieldWaitMs: 0,
+    singleStopCount: 0,
+    recentEvents: [],
+  });
+  const estopAuditRef = useRef<DiagEstopAuditRecord[]>([]);
+  const estopAuditSeenRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    const audit = dispatchAuditRef.current;
+    const nowMs = Date.now();
+    const pushEv = (ev: DiagDispatchEventSummary): void => {
+      audit.recentEvents.push(ev);
+      if (audit.recentEvents.length > 24) audit.recentEvents.shift();
+    };
+
+    for (const rt of radarDispatch.routes) {
+      if (rt.source === 'vision_reroute' && rt.visionRoute) {
+        const key = `${rt.robot}:${rt.visionRoute.routeId}:${rt.visionRoute.revision}`;
+        if (!audit.seenVisionRoutes.has(key)) {
+          audit.seenVisionRoutes.add(key);
+        }
+      } else if (rt.source === 'task_switch') {
+        const snapBot = radarDispatch.snapshot.robots.find((b) => b.robot === rt.robot);
+        const key = `${rt.robot}:${snapBot?.currentTaskId ?? 'switched'}`;
+        if (!audit.seenTaskSwitches.has(key)) {
+          audit.seenTaskSwitches.add(key);
+          pushEv({
+            atMs: nowMs,
+            kind: 'task_switched',
+            robots: [rt.robot],
+            detail: snapBot?.currentTaskLabel ?? '切换任务',
+          });
+        }
+      }
+    }
+
+    for (const c of radarDispatch.snapshot.activeConflicts) {
+      if (!audit.seenConflicts.has(c.conflictId)) {
+        audit.seenConflicts.add(c.conflictId);
+        pushEv({
+          atMs: c.predictedAtMs || nowMs,
+          kind: 'conflict_predicted',
+          robots: [...c.robots],
+          conflictId: c.conflictId,
+          detail: `ETA ${c.etaS.toFixed(1)}s (${c.severity})`,
+        });
+      }
+    }
+
+    for (const dState of radarDispatch.snapshot.activeDispatches) {
+      if (dState.decidedByCommandId && !audit.seenPriorityCmds.has(dState.decidedByCommandId)) {
+        audit.seenPriorityCmds.add(dState.decidedByCommandId);
+        pushEv({
+          atMs: dState.updatedAtMs || nowMs,
+          kind: 'priority_assigned',
+          robots: [...dState.robots],
+          conflictId: dState.conflictId,
+          detail: dState.priorityRobot ? `先行 #${dState.priorityRobot}` : null,
+        });
+      }
+      if (dState.phase === 'resumed' && !audit.seenResumedConflicts.has(dState.conflictId)) {
+        audit.seenResumedConflicts.add(dState.conflictId);
+        pushEv({
+          atMs: dState.updatedAtMs || nowMs,
+          kind: 'yield_resumed',
+          robots: [...dState.robots],
+          conflictId: dState.conflictId,
+          detail: '前车通过后自动续行',
+        });
+      }
+    }
+
+    const activeYielding = new Set<number>();
+    const activeSingleStopped = new Set<number>();
+    for (const rb of radarDispatch.snapshot.robots) {
+      const mode = rb.yieldState?.mode;
+      const isYielding = mode === 'yielding_stopped' || mode === 'yielding_decelerate';
+      if (isYielding) {
+        activeYielding.add(rb.robot);
+        if (!audit.prevYielding.has(rb.robot)) {
+          audit.prevYielding.set(rb.robot, nowMs);
+          audit.yieldHoldCount += 1;
+          pushEv({
+            atMs: nowMs,
+            kind: 'yield_hold',
+            robots: [rb.robot],
+            conflictId: rb.yieldState?.conflictId ?? null,
+            detail: mode,
+          });
+        }
+      }
+      if (rb.singleStopped || mode === 'single_stopped') {
+        activeSingleStopped.add(rb.robot);
+        if (!audit.prevSingleStopped.has(rb.robot)) {
+          audit.singleStopCount += 1;
+          pushEv({
+            atMs: nowMs,
+            kind: 'single_stop',
+            robots: [rb.robot],
+            detail: '单机停止',
+          });
+        }
+      }
+    }
+    for (const [robotId, startedMs] of [...audit.prevYielding.entries()]) {
+      if (!activeYielding.has(robotId)) {
+        audit.totalYieldWaitMs += Math.max(0, nowMs - startedMs);
+        audit.prevYielding.delete(robotId);
+      }
+    }
+    audit.prevSingleStopped = activeSingleStopped;
+  }, [radarDispatch.snapshot, radarDispatch.routes]);
+
+  useEffect(() => {
+    const appendAudit = (rec: DiagEstopAuditRecord): void => {
+      const key = `${rec.requestId ?? ''}|${rec.triggeredAtMs}|${rec.sourceTerminalId}|${rec.sourceRole}`;
+      if (estopAuditSeenRef.current.has(key)) return;
+      estopAuditSeenRef.current.add(key);
+      estopAuditRef.current.push({
+        ...rec,
+        seq: estopAuditRef.current.length + 1,
+        autoResumeAllowed: false,
+      });
+    };
+
+    const snapLast = radarDispatch.snapshot.estop.lastTriggeredBy;
+    if (snapLast) {
+      appendAudit({
+        seq: snapLast.seq,
+        requestId: snapLast.requestId,
+        triggeredAtMs: snapLast.triggeredAtMs,
+        masterReceivedAtMs: snapLast.masterReceivedAtMs,
+        sourceTerminalId: snapLast.sourceTerminalId,
+        sourceRole: snapLast.sourceRole,
+        sourceDisplayName: snapLast.sourceDisplayName ?? null,
+        reason: snapLast.reason,
+        affectedTeams: [...radarDispatch.snapshot.estop.latchedTeams],
+        autoResumeAllowed: false,
+      });
+    }
+
+    const hubLast = multiDs.hubSnapshot?.safety.lastEstopBy;
+    if (hubLast) {
+      appendAudit({
+        seq: hubLast.seq,
+        requestId: hubLast.requestId,
+        triggeredAtMs: hubLast.triggeredAtMs,
+        masterReceivedAtMs: hubLast.atMs,
+        sourceTerminalId: hubLast.terminalId,
+        sourceRole: hubLast.role,
+        sourceDisplayName: hubLast.label,
+        reason: hubLast.reason,
+        affectedTeams: [...(multiDs.hubSnapshot?.safety.estopLatchedTeams ?? activeRobots)],
+        autoResumeAllowed: false,
+      });
+    }
+  }, [radarDispatch.snapshot.estop, multiDs.hubSnapshot, activeRobots]);
+
+  const buildPostShowExtensions = useCallback((): DiagPostShowExtensions => {
+    const audit = dispatchAuditRef.current;
+    const nowMs = Date.now();
+    let ongoingWaitMs = 0;
+    for (const startedMs of audit.prevYielding.values()) {
+      ongoingWaitMs += Math.max(0, nowMs - startedMs);
+    }
+
+    const teamsAll = new Set<number>(activeRobots);
+    for (const team of footprintsByRobot.keys()) teamsAll.add(team);
+    for (const team of footprintMetaByRobot.keys()) teamsAll.add(team);
+
+    const robotFootprints: DiagRobotFootprintEntry[] = [...teamsAll]
+      .sort((a, b) => a - b)
+      .map((team) => {
+        const meta = footprintMetaByRobot.get(team);
+        if (meta) return meta;
+        const fp = footprintsByRobot.get(team);
+        if (fp) {
+          return {
+            robot: team,
+            lengthM: fp.lengthM,
+            widthM: fp.widthM,
+            bumperOffsetM: null,
+            source: 'robot-profile',
+            sourceDetail: 'persisted-footprint',
+            holonomic: null,
+          };
+        }
+        return {
+          robot: team,
+          lengthM: DEFAULT_FOOTPRINT.lengthM,
+          widthM: DEFAULT_FOOTPRINT.widthM,
+          bumperOffsetM: null,
+          source: 'default',
+          sourceDetail: 'default-footprint',
+          holonomic: null,
+        };
+      });
+
+    const dispatchSummary: DiagDispatchSummary = {
+      visionRerouteCount: audit.seenVisionRoutes.size,
+      conflictPredictionCount: audit.seenConflicts.size,
+      activeConflictCount: radarDispatch.snapshot.activeConflicts.length,
+      yieldHoldCount: audit.yieldHoldCount,
+      totalYieldWaitMs: audit.totalYieldWaitMs + ongoingWaitMs,
+      priorityAssignedCount: audit.seenPriorityCmds.size,
+      autoResumedCount: audit.seenResumedConflicts.size,
+      taskSwitchCount: audit.seenTaskSwitches.size,
+      singleStopCount: audit.singleStopCount,
+      recentEvents: [...audit.recentEvents],
+    };
+
+    return {
+      perimeterVerification: perimeterSnapshotToDiag(perimeter.snapshot),
+      robotFootprints,
+      dispatchSummary,
+      estopAudit: [...estopAuditRef.current],
+    };
+  }, [activeRobots, footprintsByRobot, footprintMetaByRobot, perimeter.snapshot, radarDispatch.snapshot.activeConflicts.length]);
+
+  /** 3D 视图实时巡边路径与完成进度叠加数据 */
+  const stage3DPerimeterOverlay = useMemo<Stage3DPerimeterOverlayInput | null>(() => {
+    if (!showPerimeter3D) return null;
+    const loop = radarDispatch.perimeterLoop;
+    const snap = perimeter.snapshot;
+    if (loop.length < 2 && snap.centerlineLoop.length < 2 && snap.planPaths.length === 0) {
+      return null;
+    }
+    return {
+      loop: loop.length >= 2 ? loop : undefined,
+      snapshot: snap,
+      dashed: snap.state !== 'passed',
+      visible: true,
+    };
+  }, [showPerimeter3D, radarDispatch.perimeterLoop, perimeter.snapshot]);
+
+  /** 3D 视图机器人状态光环映射（严格遵循安全优先级：estop_locked > single_stop_locked > yield_hold） */
+  const stage3DRobotStatuses = useMemo<Map<RobotId, Robot3DStatusLike>>(() => {
+    const map = new Map<RobotId, Robot3DStatusLike>();
+    const singleHubTeams = new Set(multiDs.hubSnapshot?.safety.singleStoppedTeams ?? []);
+    const radarByRobot = new Map(radarDispatch.snapshot.robots.map((rb) => [rb.robot, rb]));
+    const teamsAll = new Set<number>(activeRobots);
+    for (const r of robots) teamsAll.add(r.robot);
+    for (const rb of radarDispatch.snapshot.robots) teamsAll.add(rb.robot);
+
+    for (const team of teamsAll) {
+      const ds = multiDs.robots.get(team);
+      const rb = radarByRobot.get(team);
+      if (
+        globalEstopLatched ||
+        ds?.state === 'estopped' ||
+        rb?.dsState === 'estopped' ||
+        rb?.yieldState?.mode === 'estop_latched'
+      ) {
+        map.set(team, 'estop_locked');
+      } else if (
+        rb?.singleStopped ||
+        rb?.yieldState?.mode === 'single_stopped' ||
+        singleHubTeams.has(team)
+      ) {
+        map.set(team, 'single_stop_locked');
+      } else if (
+        rb?.yieldState?.mode === 'yielding_stopped' ||
+        rb?.yieldState?.mode === 'yielding_decelerate'
+      ) {
+        map.set(team, 'yield_hold');
+      }
+    }
+    return map;
+  }, [activeRobots, robots, multiDs.robots, multiDs.hubSnapshot, radarDispatch.snapshot.robots, globalEstopLatched]);
+
+  const stage3DRobots = useMemo<Robot3DData[]>(() => {
+    if (replay.data !== null) {
+      return [...replay.posesAtCursor.entries()].map(([robot, p]) => ({
+        robot,
+        xM: p.xM,
+        yM: p.yM,
+        headingRad: p.headingRad,
+        trail: replay.trailsAtCursor.get(robot) ?? [],
+        footprint: footprintsByRobot.get(robot),
+      }));
+    }
+    const radarByRobot = new Map(radarDispatch.snapshot.robots.map((rb) => [rb.robot, rb]));
+    return robots.map((r) => {
+      const rb = radarByRobot.get(r.robot);
+      const simPose = perimeter.simulatedPoses.get(r.robot);
+      const pose = r.pose ?? simPose ?? rb?.pose ?? null;
+      return {
+        robot: r.robot,
+        xM: pose?.xM ?? 0,
+        yM: pose?.yM ?? 0,
+        headingRad: pose?.headingRad ?? 0,
+        trail: r.trail,
+        yieldMode: rb?.yieldState?.mode ?? null,
+        footprint: footprintsByRobot.get(r.robot),
+      };
+    });
+  }, [replay.data, replay.posesAtCursor, replay.trailsAtCursor, robots, radarDispatch.snapshot.robots, perimeter.simulatedPoses, footprintsByRobot]);
+
+  const stage3DEstopHaloCount = useMemo(() => {
+    let n = 0;
+    for (const v of stage3DRobotStatuses.values()) {
+      if (v === 'estop_locked') n++;
+    }
+    return n;
+  }, [stage3DRobotStatuses]);
   const removeRobot = (team: number): void => {
     if (show.phase !== 'idle' || activeRobots.length <= 1) return;
     const list = activeRobots.filter((tt) => tt !== team);
@@ -829,6 +1181,50 @@ export function App() {
       return JSON.parse(raw) as { tShowS: number };
     } catch { return null; }
   });
+
+  const buildDiagAlarms = useCallback((): string[] => {
+    const alarms: string[] = [];
+    if (crashMark) alarms.push(`崩溃恢复标记(演出时钟 ${crashMark.tShowS.toFixed(1)}s)`);
+    if (replay.parseError) alarms.push(`回放解析失败:${replay.parseError}`);
+    if (editor.violations.length > 0) alarms.push(`碰撞告警 ${editor.violations.length} 对`);
+    for (const st of multiDs.robots.values()) {
+      if (st.state === 'estopped') alarms.push(`机器人 ${st.team} 处于急停`);
+    }
+    return alarms;
+  }, [crashMark, replay.parseError, editor.violations.length, multiDs.robots]);
+
+  const buildDiagLinks = useCallback(
+    () =>
+      robots.map((r) => ({
+        robot: r.robot,
+        live: r.live,
+        linked: r.linked,
+        rttMs: r.rttMs,
+        batteryVolts: multiDs.robots.get(r.robot)?.batteryVolts ?? null,
+        dsState: multiDs.robots.get(r.robot)?.state ?? 'unknown',
+        hardware: r.hardware ? { rioModel: r.hardware.rioModel, rioImage: r.hardware.rioImage } : null,
+      })),
+    [robots, multiDs.robots],
+  );
+
+  /** §10.22 诊断包导出（白名单采集→脱敏终检→zip 落盘;含四项演后复盘事实;密钥永不入包） */
+  const doExportDiag = async (): Promise<void> => {
+    let appVersion = 'dev';
+    if (isTauriShell()) {
+      try { appVersion = await (await import('@tauri-apps/api/app')).getVersion(); } catch { /* 保底 dev */ }
+    }
+    const ctx: DiagContext = {
+      showLogJsonl: recorder.peekText(),
+      showBundleJson: editor.exportJson(),
+      links: buildDiagLinks(),
+      alarms: buildDiagAlarms(),
+      userNote: diagNote,
+      appVersion,
+      ...buildPostShowExtensions(),
+    };
+    const err = await exportDiagnostics(ctx);
+    setDiagMsg(err ?? S.dgDone);
+  };
 
   // 更新安全门(§10.13):armed/running/held 期间安装照常落盘,但 relaunch 被 updater 内部锁拦下
   // （Preferences 的"下载并安装"与角标"重启更新"共用该锁;启动/切通道检查见上方 channel effect）
@@ -1267,8 +1663,20 @@ export function App() {
                 >
                   {S.exportCsv}
                 </button>
+              </>
+            )}
+            {!recorder.recording && (
+              <>
                 <button
-                  onClick={() => { const t = recorder.exportText(); if (t) downloadShowReport(t, recorder.lineCount); }}
+                  onClick={() => {
+                    const t = recorder.peekText() ?? '';
+                    downloadShowReport(t, recorder.lineCount, {
+                      links: buildDiagLinks(),
+                      alarms: buildDiagAlarms(),
+                      userNote: diagNote,
+                      ...buildPostShowExtensions(),
+                    });
+                  }}
                   title={S.tReportTip}
                 >
                   {S.exportReport}
@@ -1276,6 +1684,10 @@ export function App() {
                 <button onClick={() => { setDiagOpen(true); setDiagMsg(null); }} title={S.dgTip}>
                   {S.dgButton}
                 </button>
+              </>
+            )}
+            {recorder.lineCount > 0 && !recorder.recording && (
+              <>
                 <button
                   onClick={async () => {
                     const t = recorder.exportText();
@@ -1451,6 +1863,26 @@ export function App() {
                   ))}
                 </select>
               )}
+              <span className="seg" role="group" aria-label={S.view3dOverlaysTip} title={S.view3dOverlaysTip}>
+                <button
+                  type="button"
+                  data-testid="stage3d-toggle-zones"
+                  className={showStageZones3D ? 'on' : ''}
+                  aria-pressed={showStageZones3D}
+                  onClick={() => setShowStageZones3D((v) => !v)}
+                >
+                  {S.view3dZones}
+                </button>
+                <button
+                  type="button"
+                  data-testid="stage3d-toggle-perimeter"
+                  className={showPerimeter3D ? 'on' : ''}
+                  aria-pressed={showPerimeter3D}
+                  onClick={() => setShowPerimeter3D((v) => !v)}
+                >
+                  {S.view3dPerimeter}
+                </button>
+              </span>
             </>
           )}
         </div>
@@ -1486,28 +1918,26 @@ export function App() {
         />
       )}
       {(replayActive ? view3D : performView === '3d') && !editMode && (view === 'perform' || replayActive) ? (
-        <section className={`stage-wrap ${zoomed ? 'big' : ''}`}>
+        <section
+          className={`stage-wrap ${zoomed ? 'big' : ''}`}
+          data-stage3d-zones={showStageZones3D ? 'on' : 'off'}
+          data-stage3d-perimeter={showPerimeter3D && stage3DPerimeterOverlay ? 'on' : 'off'}
+          data-stage3d-conflicts={replayActive ? 0 : radarDispatch.snapshot.activeConflicts.length}
+          data-stage3d-halos={replayActive ? 0 : stage3DRobotStatuses.size}
+          data-stage3d-estop-halos={replayActive ? 0 : stage3DEstopHaloCount}
+        >
           <Stage3D
             map={fieldMap.map}
             dark={themeDark}
             cameraPreset={camPreset}
             followRobot={camPreset === 'follow' ? followRobot : undefined}
             componentPoses={mech.componentPosesMap()}
-            robots={replayActive
-              ? [...replay.posesAtCursor.entries()].map(([robot, p]) => ({
-                  robot,
-                  xM: p.xM,
-                  yM: p.yM,
-                  headingRad: p.headingRad,
-                  trail: replay.trailsAtCursor.get(robot) ?? [],
-                }))
-              : robots.map((r) => ({
-                  robot: r.robot,
-                  xM: r.pose?.xM ?? 0,
-                  yM: r.pose?.yM ?? 0,
-                  headingRad: r.pose?.headingRad ?? 0,
-                  trail: r.trail,
-                }))}
+            stageZones={radarDispatch.stageZones}
+            showStageZones={showStageZones3D}
+            perimeterOverlay={stage3DPerimeterOverlay}
+            conflicts={replayActive ? null : radarDispatch.snapshot.activeConflicts}
+            robotStatuses={replayActive ? null : stage3DRobotStatuses}
+            robots={stage3DRobots}
           />
           <button
             className="stage-zoom"

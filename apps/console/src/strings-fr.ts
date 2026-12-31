@@ -802,6 +802,11 @@ export const FR: Strings = {
   exZoneGap: (g: number) => `écart ${g.toFixed(2)}m`,
   exImportedMsg: (robot: number, l: number, w: number) => `Trajectoire externe importée pour #${robot} (pare-chocs ${l.toFixed(2)} × ${w.toFixed(2)} m)`,
 
+  // Calques 3D des zones et du périmètre
+  view3dZones: 'Zones',
+  view3dPerimeter: 'Périmètre',
+  view3dOverlaysTip: 'Calques 3D des zones et du périmètre',
+
   // 错误边界（ErrorBoundary——类组件,经 getCurrentStrings() 读取）
   ebTitle: '⚠ Erreur de rendu de l\'interface',
   ebBody: 'multi-DS et les robots ne sont pas touchés (processus indépendants). Cliquez ci-dessous pour récupérer, ou rechargez la page.',
