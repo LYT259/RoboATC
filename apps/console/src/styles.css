@@ -2788,3 +2788,271 @@ svg, canvas { direction: ltr; }
 
 /* 方向性装饰：项目步骤的"下一步"箭头随书写方向翻转 */
 html[dir="rtl"] .step-arrow { transform: scaleX(-1); }
+
+/* ============================================================
+   §10.11 音乐同步播放、波形进度与卡点（Cue）面板
+   ============================================================ */
+.audio-panel {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-panel);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.audio-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.audio-panel-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.audio-panel-title h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.audio-panel-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.audio-pill {
+  font-size: 11px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+  color: var(--text-dim);
+}
+
+.audio-pill.ok {
+  border-color: var(--ok-border);
+  color: var(--ok);
+}
+
+.audio-offset-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--text-dim);
+}
+
+.audio-offset-input {
+  width: 68px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+  color: var(--text);
+}
+
+.audio-mute-btn.muted {
+  border-color: var(--warn-border);
+  color: var(--warn);
+}
+
+.audio-error {
+  margin: 0;
+  font-size: 12px;
+  color: var(--bad);
+}
+
+.audio-wave-wrap {
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-deep);
+  overflow: hidden;
+}
+
+.audio-wave-svg {
+  display: block;
+  width: 100%;
+  height: 54px;
+  cursor: pointer;
+}
+
+.audio-wave-midline {
+  stroke: var(--border);
+  stroke-width: 0.25;
+}
+
+.audio-wave-bar {
+  fill: var(--text-faint);
+  opacity: 0.55;
+}
+
+.audio-wave-bar.played {
+  fill: var(--accent);
+  opacity: 0.9;
+}
+
+.audio-cue-pin line {
+  stroke: var(--warn);
+  stroke-width: 0.35;
+}
+
+.audio-cue-pin polygon {
+  fill: var(--warn);
+}
+
+.audio-cue-pin.act-hold line { stroke: var(--bad); }
+.audio-cue-pin.act-hold polygon { fill: var(--bad); }
+.audio-cue-pin.act-mech line { stroke: var(--ok); }
+.audio-cue-pin.act-mech polygon { fill: var(--ok); }
+.audio-cue-pin.act-segment line { stroke: var(--accent); }
+.audio-cue-pin.act-segment polygon { fill: var(--accent); }
+
+.audio-playhead {
+  stroke: var(--bad);
+  stroke-width: 0.45;
+}
+
+.audio-cue-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.audio-cue-row input,
+.audio-cue-row select {
+  font-size: 12px;
+  padding: 3px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+  color: var(--text);
+}
+
+.audio-cue-time-input {
+  width: 68px;
+  font-family: var(--font-mono);
+}
+
+.audio-cue-label-input {
+  min-width: 130px;
+  flex: 1 1 130px;
+}
+
+.audio-cue-payload-input {
+  width: 120px;
+}
+
+.audio-cue-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.audio-cue-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+}
+
+.audio-cue-chip small {
+  color: var(--text-dim);
+  font-size: 10.5px;
+}
+
+.audio-cue-chip.act-hold { border-color: var(--bad); }
+.audio-cue-chip.act-mech { border-color: var(--ok-border); }
+.audio-cue-chip.act-segment { border-color: var(--accent-border); }
+
+.audio-cue-del {
+  border: none;
+  background: none;
+  color: var(--text-dim);
+  padding: 0 2px;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.audio-cue-del:hover { color: var(--bad); }
+
+.audio-trigger-feed {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  padding-top: 2px;
+}
+
+.audio-trigger-head {
+  color: var(--text-dim);
+  font-weight: 600;
+}
+
+.audio-trigger-badge,
+.audio-cue-toast {
+  font-size: 11.5px;
+  font-family: var(--font-mono);
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+
+.audio-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 5px 10px;
+  margin-bottom: 6px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-panel);
+  font-size: 12px;
+}
+
+.audio-strip-title {
+  font-weight: 600;
+}
+
+/* 统一时间轴内的音频波形行 */
+.timeline-audio-bg {
+  fill: var(--bg-elev);
+  opacity: 0.6;
+}
+
+.timeline-audio-peak {
+  fill: var(--accent);
+  opacity: 0.6;
+}
+
+.timeline-audio-cue line {
+  stroke: var(--warn);
+  stroke-width: 0.3;
+}
+
+.timeline-audio-cue circle {
+  fill: var(--warn);
+}
