@@ -8,7 +8,14 @@
  *  3. 按巡边低速上限（及互动区更严限速）生成单调时间戳路径，可选从后台进退场区安全接驳往返；
  *  4. 独立执行全车身 OBB + 拐角转向扫角校验，任何越入安全区或超速路径一律拒绝（fail-closed）。
  */
-import type { LadderLevel, RobotId } from '@roboatc/show-protocol';
+import {
+  createStageZoneRules,
+  type LadderLevel,
+  type RobotId,
+  type StageOperationMode,
+  type StageZoneConfig,
+  type StageZonePolygon,
+} from '@roboatc/show-protocol';
 import type { FieldMap, RobotFootprint, RobotShowPath, StageConfig, Waypoint } from './index.ts';
 import { DEFAULT_FOOTPRINT } from './index.ts';
 import {
@@ -31,18 +38,16 @@ import {
   type PathZoneViolation,
   type Point2D,
   type Polygon2D,
-  type StageZone,
-  type StageZonesConfig,
 } from './stageZones.ts';
 
 export interface PerimeterPathOptions {
   /** 显式舞台四区配置（优先于 FieldMap.stageZones；均缺省时按舞台尺寸构建默认四区） */
-  stageZones?: StageZonesConfig;
+  stageZones?: StageZoneConfig;
   /** 机器人底盘尺寸（默认 DEFAULT_FOOTPRINT 0.9×0.8m） */
   footprint?: RobotFootprint;
-  /** 车身外接圆包络之外距安全区内边界的额外安全裕度（米，默认 DEFAULT_PERIMETER_CLEARANCE_M = 0.15） */
+  /** 车身外接圆包络之外距安全区内边界的额外安全裕度（米，默认取 stageZones.perimeterClearanceM ?? DEFAULT_PERIMETER_CLEARANCE_M = 0.15） */
   clearanceMarginM?: number;
-  /** 开演前巡边速度上限（m/s；默认取 stageZones.perimeterMaxSpeedMps ?? 0.5） */
+  /** 开演前巡边速度上限（m/s；默认取 stageZones.speedPolicy.perimeterMaxSpeedMps ?? 0.5） */
   maxSpeedMps?: number;
   /** 巡边航点空间采样步长（米，默认 0.25） */
   sampleStepM?: number;
@@ -57,7 +62,7 @@ export interface PerimeterPathOptions {
 export interface VerifyPerimeterOptions {
   stage: StageConfig;
   footprint?: RobotFootprint;
-  /** 巡边低速上限（m/s；默认取 stageZones.perimeterMaxSpeedMps ?? 0.5） */
+  /** 巡边低速上限（m/s；默认取 stageZones.speedPolicy.perimeterMaxSpeedMps ?? 0.5） */
   maxSpeedMps?: number;
   /** 要求的车身 OBB 距安全区最小净距（米，默认 0：绝不触碰或侵入） */
   minClearanceM?: number;
@@ -92,7 +97,7 @@ export interface PerimeterVerificationReport {
 export interface PerimeterGenerationResult {
   paths: RobotShowPath[];
   /** 使用的四区配置（显式传入或按舞台默认生成） */
-  stageZones: StageZonesConfig;
+  stageZones: StageZoneConfig;
   /** 表演区∪互动区外缘（安全区内侧边界，CCW） */
   innerBoundary: Point2D[];
   /** 按外接圆半径 + 安全裕度向内缩进后的巡边基准闭环（CCW） */
@@ -274,7 +279,7 @@ function segmentToRingsDist(a: Point2D, b: Point2D, rings: readonly Polygon2D[])
 }
 
 /** 线段到安全区集合的最短距离 */
-function segmentToSafetyZonesDist(a: Point2D, b: Point2D, safetyZones: readonly StageZone[]): number {
+function segmentToSafetyZonesDist(a: Point2D, b: Point2D, safetyZones: readonly StageZonePolygon[]): number {
   let minD = Number.POSITIVE_INFINITY;
   for (const sz of safetyZones) {
     if (pointInStageZone(a, sz, true) || pointInStageZone(b, sz, true)) return 0;
@@ -294,7 +299,7 @@ function segmentToSafetyZonesDist(a: Point2D, b: Point2D, safetyZones: readonly 
 export function computeInsetPerimeterLoop(
   outerCCW: Polygon2D,
   interiorHolesCW: readonly Polygon2D[],
-  safetyZones: readonly StageZone[],
+  safetyZones: readonly StageZonePolygon[],
   insetM: number,
 ): Point2D[] | null {
   if (!(insetM > 0 && Number.isFinite(insetM))) return null;
@@ -479,7 +484,7 @@ function sampleClosedLoopPreservingCorners(loop: Polygon2D, sampleStepM: number)
 function isConnectorSegmentSafe(
   from: Point2D,
   to: Point2D,
-  stageZones: StageZonesConfig,
+  stageZones: StageZoneConfig,
   stage: StageConfig,
   footprint: RobotFootprint,
   minClearanceM: number,
@@ -494,7 +499,7 @@ function isConnectorSegmentSafe(
     const ev = evaluateRobotPoseInZones({ xM, yM, headingRad: heading }, stageZones, {
       stage,
       footprint,
-      mode: 'entry-exit',
+      mode: 'entry_exit',
       safetyMarginM: minClearanceM,
     });
     if (!ev.allowed) return false;
@@ -506,7 +511,7 @@ function isConnectorSegmentSafe(
       const ev = evaluateRobotPoseInZones({ xM: pt.xM, yM: pt.yM, headingRad: ang }, stageZones, {
         stage,
         footprint,
-        mode: 'entry-exit',
+        mode: 'entry_exit',
         safetyMarginM: minClearanceM,
       });
       if (!ev.allowed) return false;
@@ -519,7 +524,7 @@ function isConnectorSegmentSafe(
 function findSafeEntryConnector(
   startPt: Point2D,
   ringPts: readonly Point2D[],
-  stageZones: StageZonesConfig,
+  stageZones: StageZoneConfig,
   stage: StageConfig,
   footprint: RobotFootprint,
 ): { entryIdx: number; waypointsToEntry: Point2D[] } | null {
@@ -562,7 +567,7 @@ function findSafeEntryConnector(
 function buildTimedPerimeterPath(
   robot: RobotId,
   points: readonly Point2D[],
-  stageZones: StageZonesConfig,
+  stageZones: StageZoneConfig,
   stage: StageConfig,
   footprint: RobotFootprint,
   maxSpeedMps: number,
@@ -578,7 +583,7 @@ function buildTimedPerimeterPath(
       const d = distPt(prev, curr);
       const segHeading = d > EPS ? Math.atan2(curr.yM - prev.yM, curr.xM - prev.xM) : 0;
       const mid: Point2D = { xM: (prev.xM + curr.xM) / 2, yM: (prev.yM + curr.yM) / 2 };
-      const mode = isTransitSegment(i) ? 'entry-exit' : 'perimeter';
+      const mode: StageOperationMode = isTransitSegment(i) ? 'entry_exit' : 'perimeter_check';
 
       // 取起点、中点、终点三处分区限速与巡边限速的最小值（防互动区比巡边更慢时超速）
       let segSpeed = maxSpeedMps;
@@ -631,13 +636,18 @@ function buildTimedPerimeterPath(
  */
 export function verifyPerimeterPath(
   path: RobotShowPath,
-  stageZones: StageZonesConfig,
+  stageZones: StageZoneConfig,
   options: VerifyPerimeterOptions,
 ): PerimeterRobotVerification {
-  const maxSpeedMps = options.maxSpeedMps ?? stageZones.perimeterMaxSpeedMps ?? DEFAULT_PERIMETER_SPEED_MPS;
-  const effectiveConfig: StageZonesConfig = {
-    ...stageZones,
+  const maxSpeedMps = options.maxSpeedMps ?? stageZones.speedPolicy.perimeterMaxSpeedMps ?? DEFAULT_PERIMETER_SPEED_MPS;
+  const effectivePolicy = {
+    ...stageZones.speedPolicy,
     perimeterMaxSpeedMps: maxSpeedMps,
+  };
+  const effectiveConfig: StageZoneConfig = {
+    ...stageZones,
+    speedPolicy: effectivePolicy,
+    rules: createStageZoneRules(effectivePolicy),
   };
   const extraErrors: string[] = [];
   const wps = path.waypoints;
@@ -661,7 +671,7 @@ export function verifyPerimeterPath(
   const pathEvaluation = evaluatePathInZones(path, effectiveConfig, {
     stage: options.stage,
     footprint: options.footprint ?? DEFAULT_FOOTPRINT,
-    mode: 'perimeter',
+    mode: 'perimeter_check',
     safetyMarginM: options.minClearanceM ?? 0,
     sampleStepM: options.sampleStepM ?? 0.05,
     checkCornerRotation: true,
@@ -689,7 +699,7 @@ export function verifyPerimeterPath(
 /** 批量校验全队巡边路径 */
 export function verifyPerimeterPaths(
   paths: readonly RobotShowPath[],
-  stageZones: StageZonesConfig,
+  stageZones: StageZoneConfig,
   options: VerifyPerimeterOptions,
 ): PerimeterVerificationReport {
   const robots = paths.map((p) => verifyPerimeterPath(p, stageZones, options));
@@ -725,7 +735,8 @@ export function generatePerimeterPaths(
 ): PerimeterGenerationResult {
   const stage = resolveStageConfig(stageOrMap);
   const footprint = options?.footprint ?? DEFAULT_FOOTPRINT;
-  const clearanceMarginM = options?.clearanceMarginM ?? DEFAULT_PERIMETER_CLEARANCE_M;
+  const explicitZones = options?.stageZones ?? (isFieldMapInput(stageOrMap) ? stageOrMap.stageZones : undefined);
+  const clearanceMarginM = options?.clearanceMarginM ?? explicitZones?.perimeterClearanceM ?? DEFAULT_PERIMETER_CLEARANCE_M;
   const sampleStepM = options?.sampleStepM ?? 0.25;
 
   if (!(clearanceMarginM >= 0 && Number.isFinite(clearanceMarginM))) {
@@ -735,8 +746,12 @@ export function generatePerimeterPaths(
     throw new Error(`巡边采样步长非法：${sampleStepM}`);
   }
 
-  const explicitZones = options?.stageZones ?? (isFieldMapInput(stageOrMap) ? stageOrMap.stageZones : undefined);
-  const stageZones = explicitZones ?? createDefaultStageZones(stage);
+  const stageZones =
+    explicitZones ??
+    createDefaultStageZones(stage, {
+      fieldMapId: isFieldMapInput(stageOrMap) ? stageOrMap.id : 'default-stage',
+      perimeterClearanceM: clearanceMarginM,
+    });
 
   const zoneIssues = validateStageZones(stageZones, { stage, requireAllFourKinds: false });
   if (zoneIssues.length > 0) {
@@ -752,7 +767,7 @@ export function generatePerimeterPaths(
     throw new Error('舞台分区缺少表演区/互动区，无法生成巡边路径');
   }
 
-  const maxSpeedMps = options?.maxSpeedMps ?? stageZones.perimeterMaxSpeedMps ?? DEFAULT_PERIMETER_SPEED_MPS;
+  const maxSpeedMps = options?.maxSpeedMps ?? stageZones.speedPolicy.perimeterMaxSpeedMps ?? DEFAULT_PERIMETER_SPEED_MPS;
   if (!(maxSpeedMps > 0 && Number.isFinite(maxSpeedMps))) {
     throw new Error(`巡边低速上限非法：${maxSpeedMps}`);
   }

@@ -4,7 +4,7 @@
  * 坐标系与 show-protocol 一致：+x 向右、+y 向观众、原点舞台中心、米/弧度。
  */
 
-import type { StageZonesConfig } from './stageZones.ts';
+import type { StageZoneConfig } from '@roboatc/show-protocol';
 import { stageZonesValidationError } from './stageZones.ts';
 
 export interface StageConfig {
@@ -64,7 +64,7 @@ export interface Show {
   /** 演出总时长（微秒）= max(paths 末点时刻) */
   durationShowUs: number;
   /** 可选舞台四区配置（§10.26；旧 Show 文件缺省兼容） */
-  stageZones?: StageZonesConfig;
+  stageZones?: StageZoneConfig;
 }
 
 /**
@@ -256,7 +256,7 @@ export interface FieldMap {
   /** 四周实体围栏（渲染标记:FRC 空场等——2D 画厚描边框;3D 围栏墙所有地图恒有,与此无关） */
   walls?: boolean;
   /** 可选舞台四区配置（§10.26：表演/互动/安全/进退场；旧地图缺省兼容） */
-  stageZones?: StageZonesConfig;
+  stageZones?: StageZoneConfig;
 }
 
 /** 内置默认舞台模板（纯矢量,无底图无标签）——12×8m,见 DEFAULT_STAGE */

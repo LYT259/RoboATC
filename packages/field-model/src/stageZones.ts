@@ -15,74 +15,63 @@
  */
 import {
   LADDER_SCALE,
+  STAGE_OPERATION_MODES,
+  STAGE_ZONE_KINDS,
+  STAGE_ZONE_SCHEMA_VERSION,
+  createStageZoneRules,
+  isStageOperationMode,
+  isStageZoneKind,
+  normalizeStageZoneKind,
+  validateStageZoneConfig,
   type LadderLevel,
   type PoseSample,
   type RobotId,
+  type StageOperationMode,
+  type StagePoint2D,
+  type StagePolygon2D,
+  type StageZoneConfig,
+  type StageZoneEntryPolicy,
+  type StageZoneKind,
+  type StageZonePolygon,
+  type StageZoneRule,
+  type StageZoneSpeedPolicy,
+  type StageZoneViolationAction,
 } from '@roboatc/show-protocol';
 import type { RobotFootprint, RobotShowPath, Show, StageConfig } from './index.ts';
 import { DEFAULT_FOOTPRINT, DEFAULT_STAGE, poseToOBB } from './index.ts';
 
-/** 舞台四区类别（§10.26） */
-export const STAGE_ZONE_KINDS = [
-  'performance',
-  'interaction',
-  'safety',
-  'entry-exit',
-] as const;
+export {
+  STAGE_OPERATION_MODES,
+  STAGE_ZONE_KINDS,
+  STAGE_ZONE_SCHEMA_VERSION,
+  createStageZoneRules,
+  isStageOperationMode,
+  isStageZoneKind,
+  normalizeStageZoneKind,
+  validateStageZoneConfig,
+};
 
-export type StageZoneKind = (typeof STAGE_ZONE_KINDS)[number];
+export type {
+  StageOperationMode,
+  StagePoint2D,
+  StagePolygon2D,
+  StageZoneConfig,
+  StageZoneEntryPolicy,
+  StageZoneKind,
+  StageZonePolygon,
+  StageZoneRule,
+  StageZoneSpeedPolicy,
+  StageZoneViolationAction,
+};
 
-export function isStageZoneKind(v: unknown): v is StageZoneKind {
-  return v === 'performance' || v === 'interaction' || v === 'safety' || v === 'entry-exit';
-}
+/** 二维世界坐标点别名（直接复用 show-protocol StagePoint2D，零异构定义） */
+export type Point2D = StagePoint2D;
 
-/** 二维世界坐标点（米） */
-export interface Point2D {
-  xM: number;
-  yM: number;
-}
-
-/** 闭合简单多边形顶点序列（顺时针或逆时针，至少 3 个点，首尾不重复） */
-export type Polygon2D = readonly Point2D[];
+/** 闭合简单多边形顶点序列别名（直接复用 show-protocol StagePolygon2D） */
+export type Polygon2D = StagePolygon2D;
 
 /** 机器人二维位姿（直接兼容 show-protocol PoseSample 与 field-model Waypoint） */
 export type RobotPose2D = Pick<PoseSample, 'xM' | 'yM' | 'headingRad'>;
-
-/** 单个舞台分区多边形（支持可选内部镂空 holes，便于表达封闭最外圈环形安全区） */
-export interface StageZone {
-  id: string;
-  kind: StageZoneKind;
-  name?: string;
-  /** 外环简单多边形（≥3 顶点） */
-  polygon: Point2D[];
-  /** 可选内部镂空简单多边形（例如环形安全区的内边界） */
-  holes?: Point2D[][];
-  /**
-   * 分区速度上限（m/s）：
-   *  - performance：省略或 null 表示正常表演不限速（允许全速），也可按需设上限；
-   *  - interaction：限速上限（省略时取 StageZonesConfig.defaultInteractionMaxSpeedMps）；
-   *  - safety：禁入，恒为 0（配置 > 0 视为非法）；
-   *  - entry-exit：进退场速度上限（省略时取 StageZonesConfig.defaultEntryExitMaxSpeedMps）。
-   */
-  maxSpeedMps?: number | null;
-}
-
-/** 舞台四区配置（可挂在 FieldMap.stageZones、Show.stageZones 或 ShowFileElements.stageZones） */
-export interface StageZonesConfig {
-  version?: 1;
-  zones: StageZone[];
-  /** 互动区默认限速（m/s；§0.2 建议 0.6–1.0 m/s，待实车确认） */
-  defaultInteractionMaxSpeedMps?: number;
-  /** 进退场区默认限速（m/s；待实车确认） */
-  defaultEntryExitMaxSpeedMps?: number;
-  /** 开演前巡边低速上限（m/s；§0.2 建议 0.4–0.5 m/s，待实车确认） */
-  perimeterMaxSpeedMps?: number;
-  /** 现场速度参数是否已完成实车体感确认（默认 false） */
-  speedLimitsConfirmed?: boolean;
-}
-
-/** 运行模式：正常表演 / 开演前低速巡边 / 后台进退场过渡 */
-export type StageOperationMode = 'show' | 'perimeter' | 'entry-exit';
 
 /** §0.2 暂定互动区建议默认限速（m/s，待基地实车体感确认，可按场覆盖） */
 export const DEFAULT_INTERACTION_MAX_SPEED_MPS = 0.8;
@@ -99,6 +88,7 @@ export const DEFAULT_ENTRY_EXIT_WIDTH_M = 4.4;
 export const DEFAULT_ENTRY_EXIT_DEPTH_M = 1.4;
 
 export type StageZoneValidationCode =
+  | 'INVALID_CONFIG_SCHEMA'
   | 'EMPTY_ZONES'
   | 'INVALID_CONFIG_SPEED'
   | 'EMPTY_ZONE_ID'
@@ -118,6 +108,7 @@ export type StageZoneValidationCode =
   | 'INVALID_SPEED_LIMIT'
   | 'SAFETY_ZONE_NONZERO_SPEED'
   | 'INVALID_INTERACTION_SPEED_LIMIT'
+  | 'SAFETY_RULE_OVERRIDE_FORBIDDEN'
   | 'MISSING_SAFETY_ZONE'
   | 'MISSING_PERFORMANCE_ZONE'
   | 'MISSING_INTERACTION_ZONE'
@@ -164,8 +155,8 @@ export interface PoseZoneEvaluation {
   inBounds: boolean;
   violatesSafety: boolean;
   violations: StageZoneViolation[];
-  centerZone: StageZone | null;
-  occupiedZones: StageZone[];
+  centerZone: StageZonePolygon | null;
+  occupiedZones: StageZonePolygon[];
   occupiedKinds: StageZoneKind[];
   /** 车身 OBB 到最近安全区的欧氏距离（米；触碰/侵入为 0；旧文件降级无安全区为 Infinity） */
   minSafetyClearanceM: number;
@@ -222,16 +213,19 @@ export interface ShowZoneEvaluation {
 }
 
 export interface DefaultStageZonesOptions {
+  fieldMapId?: string;
   safetyRingWidthM?: number;
   interactionDepthM?: number;
   entryExitWidthM?: number;
   entryExitDepthM?: number;
   interactionMaxSpeedMps?: number;
-  entryExitMaxSpeedMps?: number;
+  entryExitMaxSpeedMps?: number | null;
   perimeterMaxSpeedMps?: number;
+  perimeterClearanceM?: number;
   /** true = 封闭环形安全区（带内洞）+ 后台内侧进退场区；false（默认）= C 形最外圈安全区 + 后台开口进退场区 */
   closedSafetyRing?: boolean;
-  speedLimitsConfirmed?: boolean;
+  /** 现场速度参数是否已完成实车体感确认（对齐 show-protocol speedPolicy.confirmedOnRobot，默认 false） */
+  confirmedOnRobot?: boolean;
 }
 
 const EPS = 1e-9;
@@ -355,7 +349,7 @@ export function pointInSimplePolygon(p: Point2D, poly: Polygon2D, includeBoundar
 }
 
 /** 点是否在带可选镂空的舞台分区内 */
-export function pointInStageZone(p: Point2D, zone: StageZone, includeBoundary = true): boolean {
+export function pointInStageZone(p: Point2D, zone: StageZonePolygon, includeBoundary = true): boolean {
   if (!pointInSimplePolygon(p, zone.polygon, includeBoundary)) return false;
   if (zone.holes) {
     for (const hole of zone.holes) {
@@ -624,7 +618,7 @@ function earClipCCW(ring: Point2D[]): Array<[Point2D, Point2D, Point2D]> {
 }
 
 /** 将带可选内洞的舞台分区精确三角剖分为互不重叠三角形列表 */
-export function triangulateStageZone(zone: StageZone): Array<[Point2D, Point2D, Point2D]> {
+export function triangulateStageZone(zone: StageZonePolygon): Array<[Point2D, Point2D, Point2D]> {
   let outer = ensureOrientation(zone.polygon, 'ccw');
   if (zone.holes && zone.holes.length > 0) {
     // 按最右顶点 x 降序逐个桥接，保证桥边不与尚未桥接的内洞交叉
@@ -683,7 +677,7 @@ function lineIntersect(a: Point2D, b: Point2D, c: Point2D, d: Point2D): Point2D 
 }
 
 /** 计算凸多边形（如机器人 OBB）与带洞舞台分区的精确交集面积（m²） */
-export function convexPolygonZoneIntersectionArea(convexPoly: Polygon2D, zone: StageZone): number {
+export function convexPolygonZoneIntersectionArea(convexPoly: Polygon2D, zone: StageZonePolygon): number {
   const clipCCW = ensureOrientation(convexPoly, 'ccw');
   const tris = triangulateStageZone(zone);
   let total = 0;
@@ -696,12 +690,12 @@ export function convexPolygonZoneIntersectionArea(convexPoly: Polygon2D, zone: S
   return total;
 }
 
-function zoneAllRings(zone: StageZone): Point2D[][] {
+function zoneAllRings(zone: StageZonePolygon): Point2D[][] {
   return zone.holes && zone.holes.length > 0 ? [zone.polygon, ...zone.holes] : [zone.polygon];
 }
 
 /** 点到分区的最短欧氏距离（内部或边界为 0） */
-export function pointDistanceToZone(p: Point2D, zone: StageZone): number {
+export function pointDistanceToZone(p: Point2D, zone: StageZonePolygon): number {
   if (pointInStageZone(p, zone, true)) return 0;
   let minD = Number.POSITIVE_INFINITY;
   for (const ring of zoneAllRings(zone)) {
@@ -713,7 +707,7 @@ export function pointDistanceToZone(p: Point2D, zone: StageZone): number {
 }
 
 /** 凸多边形（如机器人 OBB）到分区的最短欧氏距离（接触或相交返回 0） */
-export function polygonDistanceToZone(poly: Polygon2D, zone: StageZone): number {
+export function polygonDistanceToZone(poly: Polygon2D, zone: StageZonePolygon): number {
   for (const v of poly) {
     if (pointInStageZone(v, zone, true)) return 0;
   }
@@ -739,7 +733,7 @@ export function polygonDistanceToZone(poly: Polygon2D, zone: StageZone): number 
 }
 
 /** 提取分区的一个严格内点（最大耳切三角形的重心） */
-function zoneInteriorWitness(zone: StageZone): Point2D | null {
+function zoneInteriorWitness(zone: StageZonePolygon): Point2D | null {
   const tris = triangulateStageZone(zone);
   let bestTri: [Point2D, Point2D, Point2D] | null = null;
   let bestArea = -1;
@@ -761,7 +755,7 @@ function zoneInteriorWitness(zone: StageZone): Point2D | null {
  * 判断两个分区是否存在严格内部重叠（允许仅共边或共顶点相邻，不允许面积重叠）。
  * 覆盖：边严格相交、顶点落入对方内部、切分边子段中点落入对方内部、同形重合（重心见证）。
  */
-export function zonesInteriorOverlap(a: StageZone, b: StageZone): boolean {
+export function zonesInteriorOverlap(a: StageZonePolygon, b: StageZonePolygon): boolean {
   const ringsA = zoneAllRings(a);
   const ringsB = zoneAllRings(b);
 
@@ -793,7 +787,7 @@ export function zonesInteriorOverlap(a: StageZone, b: StageZone): boolean {
   }
 
   // 3. 边按对方顶点切分后，任一子段中点严格落在对方内部（捕获顶点全在对方边上的内接多边形）
-  const checkSplitEdgeMidpoints = (srcRings: Point2D[][], other: StageZone, otherRings: Point2D[][]): boolean => {
+  const checkSplitEdgeMidpoints = (srcRings: Point2D[][], other: StageZonePolygon, otherRings: Point2D[][]): boolean => {
     const otherVerts: Point2D[] = [];
     for (const r of otherRings) for (const v of r) otherVerts.push(v);
     for (const r of srcRings) {
@@ -837,7 +831,7 @@ export function zonesInteriorOverlap(a: StageZone, b: StageZone): boolean {
  * 通过“所有多边形顶点切分边 → 抵消反向共享边 → 平面有向环追踪 → 合并共线边”实现，
  * 支持表演区与互动区共边、部分共边、凹多边形与带洞分区。
  */
-export function unionDisjointPolygonsBoundary(zones: readonly StageZone[]): {
+export function unionDisjointPolygonsBoundary(zones: readonly StageZonePolygon[]): {
   outerLoops: Point2D[][];
   holeLoops: Point2D[][];
 } {
@@ -1125,10 +1119,10 @@ export function validateSimplePolygon(
   return issues;
 }
 
-/** 校验单个舞台分区（ID、类别、外环、内洞、舞台范围、速度配置） */
+/** 校验单个舞台分区（ID、类别、外环、内洞、舞台范围、速度配置与 ruleOverride） */
 export function validateStageZone(
-  zone: StageZone,
-  options?: { stage?: StageConfig; config?: StageZonesConfig },
+  zone: StageZonePolygon,
+  options?: { stage?: StageConfig; config?: StageZoneConfig },
 ): StageZoneValidationIssue[] {
   const issues: StageZoneValidationIssue[] = [];
   if (!zone || typeof zone !== 'object') {
@@ -1270,7 +1264,7 @@ export function validateStageZone(
     }
   }
 
-  // 分区速度规则校验
+  // 分区速度与 ruleOverride 校验（与 show-protocol validateStageZoneConfig 对齐）
   if (zone.maxSpeedMps !== undefined && zone.maxSpeedMps !== null) {
     if (typeof zone.maxSpeedMps !== 'number' || !Number.isFinite(zone.maxSpeedMps) || zone.maxSpeedMps < 0) {
       issues.push({
@@ -1295,7 +1289,7 @@ export function validateStageZone(
       });
     }
   } else if (zone.kind === 'interaction') {
-    const eff = options?.config?.defaultInteractionMaxSpeedMps ?? DEFAULT_INTERACTION_MAX_SPEED_MPS;
+    const eff = options?.config?.speedPolicy?.interactionMaxSpeedMps ?? DEFAULT_INTERACTION_MAX_SPEED_MPS;
     if (!(typeof eff === 'number' && Number.isFinite(eff) && eff > 0)) {
       issues.push({
         code: 'INVALID_INTERACTION_SPEED_LIMIT',
@@ -1306,12 +1300,47 @@ export function validateStageZone(
     }
   }
 
+  if (zone.ruleOverride !== undefined) {
+    const ov = zone.ruleOverride;
+    if (typeof ov !== 'object' || ov === null || Array.isArray(ov)) {
+      issues.push({
+        code: 'INVALID_CONFIG_SCHEMA',
+        message: `${label} ruleOverride 必须是对象`,
+        zoneId: zoneId || undefined,
+        zoneKind: zone.kind,
+      });
+    } else if (zone.kind === 'safety') {
+      if (
+        (ov.entry !== undefined && ov.entry !== 'forbid') ||
+        (ov.maxSpeedMps !== undefined && ov.maxSpeedMps !== 0) ||
+        ov.allowedDuringShow === true ||
+        ov.allowedDuringEntryExit === true
+      ) {
+        issues.push({
+          code: 'SAFETY_RULE_OVERRIDE_FORBIDDEN',
+          message: `${label} 不允许通过 ruleOverride 放宽安全区禁入或限速约束`,
+          zoneId: zoneId || undefined,
+          zoneKind: zone.kind,
+        });
+      }
+    } else if (zone.kind === 'interaction' && ov.maxSpeedMps !== undefined) {
+      if (typeof ov.maxSpeedMps !== 'number' || !Number.isFinite(ov.maxSpeedMps) || ov.maxSpeedMps <= 0) {
+        issues.push({
+          code: 'INVALID_INTERACTION_SPEED_LIMIT',
+          message: `${label} 互动区 ruleOverride.maxSpeedMps 必须为正有限数`,
+          zoneId: zoneId || undefined,
+          zoneKind: zone.kind,
+        });
+      }
+    }
+  }
+
   return issues;
 }
 
-/** 校验整套舞台四区配置（含四区齐备性、ID 唯一性、多边形合法性、分区互斥无内部重叠） */
+/** 校验整套舞台四区配置（复用 show-protocol 协议守卫 + 四区齐备性、多边形几何合法性、分区互斥无内部重叠） */
 export function validateStageZones(
-  config: StageZonesConfig,
+  config: StageZoneConfig,
   options?: { stage?: StageConfig; requireAllFourKinds?: boolean },
 ): StageZoneValidationIssue[] {
   const issues: StageZoneValidationIssue[] = [];
@@ -1319,23 +1348,62 @@ export function validateStageZones(
     return [{ code: 'EMPTY_ZONES', message: '舞台分区配置缺少 zones（不能为空）' }];
   }
 
-  // 全局速度配置校验
-  const speedFields: Array<[string, number | undefined]> = [
-    ['defaultInteractionMaxSpeedMps', config.defaultInteractionMaxSpeedMps],
-    ['defaultEntryExitMaxSpeedMps', config.defaultEntryExitMaxSpeedMps],
-    ['perimeterMaxSpeedMps', config.perimeterMaxSpeedMps],
-  ];
-  for (const [name, val] of speedFields) {
-    if (val !== undefined && !(typeof val === 'number' && Number.isFinite(val) && val > 0)) {
+  // 协议层元数据、rules 与 speedPolicy 校验（对齐 @roboatc/show-protocol）
+  if (config.schemaVersion !== STAGE_ZONE_SCHEMA_VERSION) {
+    issues.push({
+      code: 'INVALID_CONFIG_SCHEMA',
+      message: `schemaVersion 必须为 ${STAGE_ZONE_SCHEMA_VERSION}`,
+    });
+  }
+  if (typeof config.fieldMapId !== 'string' || config.fieldMapId.trim().length === 0) {
+    issues.push({
+      code: 'INVALID_CONFIG_SCHEMA',
+      message: 'fieldMapId 不能为空',
+    });
+  }
+  if (
+    typeof config.perimeterClearanceM !== 'number' ||
+    !Number.isFinite(config.perimeterClearanceM) ||
+    config.perimeterClearanceM < 0
+  ) {
+    issues.push({
+      code: 'INVALID_CONFIG_SCHEMA',
+      message: `perimeterClearanceM 必须为非负有限数（当前：${String(config.perimeterClearanceM)}）`,
+    });
+  }
+
+  const sp = config.speedPolicy;
+  if (!sp || typeof sp !== 'object') {
+    issues.push({
+      code: 'INVALID_CONFIG_SPEED',
+      message: 'speedPolicy 缺失或非对象',
+    });
+  } else {
+    if (!(typeof sp.perimeterMaxSpeedMps === 'number' && Number.isFinite(sp.perimeterMaxSpeedMps) && sp.perimeterMaxSpeedMps > 0)) {
       issues.push({
         code: 'INVALID_CONFIG_SPEED',
-        message: `配置项 ${name} 必须为正有限数（当前：${String(val)}）`,
+        message: `speedPolicy.perimeterMaxSpeedMps 必须为正有限数（当前：${String(sp.perimeterMaxSpeedMps)}）`,
+      });
+    }
+    if (!(typeof sp.interactionMaxSpeedMps === 'number' && Number.isFinite(sp.interactionMaxSpeedMps) && sp.interactionMaxSpeedMps > 0)) {
+      issues.push({
+        code: 'INVALID_CONFIG_SPEED',
+        message: `speedPolicy.interactionMaxSpeedMps 必须为正有限数（当前：${String(sp.interactionMaxSpeedMps)}）`,
+      });
+    }
+    if (
+      sp.entryExitMaxSpeedMps !== null &&
+      !(typeof sp.entryExitMaxSpeedMps === 'number' && Number.isFinite(sp.entryExitMaxSpeedMps) && sp.entryExitMaxSpeedMps > 0)
+    ) {
+      issues.push({
+        code: 'INVALID_CONFIG_SPEED',
+        message: `speedPolicy.entryExitMaxSpeedMps 必须为正有限数或 null（当前：${String(sp.entryExitMaxSpeedMps)}）`,
       });
     }
   }
 
   const seenIds = new Set<string>();
-  const validZones: StageZone[] = [];
+  const validZones: StageZonePolygon[] = [];
   const kindCounts: Record<StageZoneKind, number> = {
     performance: 0,
     interaction: 0,
@@ -1359,6 +1427,13 @@ export function validateStageZones(
     }
     if (zIssues.length === 0) {
       validZones.push(z);
+    }
+  }
+
+  // 若以上细粒度校验未发现问题，再用 show-protocol 权威守卫兜底检查 rules 等不变量
+  if (issues.length === 0) {
+    for (const protoErr of validateStageZoneConfig(config)) {
+      issues.push({ code: 'INVALID_CONFIG_SCHEMA', message: protoErr });
     }
   }
 
@@ -1416,7 +1491,7 @@ export function validateStageZones(
 
 /** 供 validateFieldMap 等单错误串接口复用（通过返回 null） */
 export function stageZonesValidationError(
-  config: StageZonesConfig,
+  config: StageZoneConfig,
   options?: { stage?: StageConfig; requireAllFourKinds?: boolean },
 ): string | null {
   const issues = validateStageZones(config, options);
@@ -1424,7 +1499,7 @@ export function stageZonesValidationError(
 }
 
 /* ============================================================
- * 默认标准舞台四区构建（按舞台尺寸自适应生成合法无重叠四区）
+ * 默认标准舞台四区构建（按舞台尺寸自适应生成合法无重叠四区，输出权威 StageZoneConfig）
  * ============================================================ */
 
 /**
@@ -1440,7 +1515,7 @@ export function stageZonesValidationError(
 export function createDefaultStageZones(
   stage: StageConfig = DEFAULT_STAGE,
   options?: DefaultStageZonesOptions,
-): StageZonesConfig {
+): StageZoneConfig {
   if (!(stage.widthM > 0.5 && Number.isFinite(stage.widthM) && stage.depthM > 0.5 && Number.isFinite(stage.depthM))) {
     throw new Error(`舞台尺寸非法：${stage.widthM}×${stage.depthM}m`);
   }
@@ -1475,13 +1550,19 @@ export function createDefaultStageZones(
   }
 
   const interactionSpeed = options?.interactionMaxSpeedMps ?? DEFAULT_INTERACTION_MAX_SPEED_MPS;
-  const entrySpeed = options?.entryExitMaxSpeedMps ?? DEFAULT_ENTRY_EXIT_MAX_SPEED_MPS;
+  const entrySpeed = options?.entryExitMaxSpeedMps === undefined ? DEFAULT_ENTRY_EXIT_MAX_SPEED_MPS : options.entryExitMaxSpeedMps;
   const perimeterSpeed = options?.perimeterMaxSpeedMps ?? DEFAULT_PERIMETER_SPEED_MPS;
+  const speedPolicy: StageZoneSpeedPolicy = {
+    perimeterMaxSpeedMps: perimeterSpeed,
+    interactionMaxSpeedMps: interactionSpeed,
+    entryExitMaxSpeedMps: entrySpeed,
+    confirmedOnRobot: options?.confirmedOnRobot ?? false,
+  };
 
-  const interactionZone: StageZone = {
+  const interactionZone: StageZonePolygon = {
     id: 'interaction-front',
     kind: 'interaction',
-    name: '观众互动区',
+    label: '观众互动区',
     polygon: [
       { xM: -innerX, yM: interSplitY },
       { xM: innerX, yM: interSplitY },
@@ -1491,9 +1572,9 @@ export function createDefaultStageZones(
     maxSpeedMps: interactionSpeed,
   };
 
-  let safetyZone: StageZone;
-  let performanceZone: StageZone;
-  let entryExitZone: StageZone;
+  let safetyZone: StageZonePolygon;
+  let performanceZone: StageZonePolygon;
+  let entryExitZone: StageZonePolygon;
 
   if (closedRing) {
     const entryTopY = -innerY + entryD;
@@ -1503,7 +1584,7 @@ export function createDefaultStageZones(
     safetyZone = {
       id: 'safety-perimeter-ring',
       kind: 'safety',
-      name: '最外圈安全区',
+      label: '最外圈安全区',
       polygon: [
         { xM: -hx, yM: -hy },
         { xM: hx, yM: -hy },
@@ -1523,7 +1604,7 @@ export function createDefaultStageZones(
     entryExitZone = {
       id: 'entry-exit-backstage',
       kind: 'entry-exit',
-      name: '后台进退场区',
+      label: '后台进退场区',
       polygon: [
         { xM: -entryHalfW, yM: -innerY },
         { xM: entryHalfW, yM: -innerY },
@@ -1535,7 +1616,7 @@ export function createDefaultStageZones(
     performanceZone = {
       id: 'performance-main',
       kind: 'performance',
-      name: '主表演区',
+      label: '主表演区',
       polygon: [
         { xM: -innerX, yM: -innerY },
         { xM: -entryHalfW, yM: -innerY },
@@ -1557,7 +1638,7 @@ export function createDefaultStageZones(
     safetyZone = {
       id: 'safety-perimeter-ring',
       kind: 'safety',
-      name: '最外圈安全区',
+      label: '最外圈安全区',
       polygon: [
         { xM: -entryHalfW, yM: -hy },
         { xM: -entryHalfW, yM: -innerY },
@@ -1577,7 +1658,7 @@ export function createDefaultStageZones(
     entryExitZone = {
       id: 'entry-exit-backstage',
       kind: 'entry-exit',
-      name: '后台进退场区',
+      label: '后台进退场区',
       polygon: [
         { xM: -entryHalfW, yM: -hy },
         { xM: entryHalfW, yM: -hy },
@@ -1590,7 +1671,7 @@ export function createDefaultStageZones(
       performanceZone = {
         id: 'performance-main',
         kind: 'performance',
-        name: '主表演区',
+        label: '主表演区',
         polygon: [
           { xM: -innerX, yM: -innerY },
           { xM: -entryHalfW, yM: -innerY },
@@ -1608,7 +1689,7 @@ export function createDefaultStageZones(
       performanceZone = {
         id: 'performance-main',
         kind: 'performance',
-        name: '主表演区',
+        label: '主表演区',
         polygon: [
           { xM: -innerX, yM: -innerY },
           { xM: innerX, yM: -innerY },
@@ -1621,12 +1702,12 @@ export function createDefaultStageZones(
   }
 
   return {
-    version: 1,
+    schemaVersion: STAGE_ZONE_SCHEMA_VERSION,
+    fieldMapId: options?.fieldMapId ?? 'default-stage',
+    rules: createStageZoneRules(speedPolicy),
+    speedPolicy,
     zones: [safetyZone, performanceZone, interactionZone, entryExitZone],
-    defaultInteractionMaxSpeedMps: interactionSpeed,
-    defaultEntryExitMaxSpeedMps: entrySpeed,
-    perimeterMaxSpeedMps: perimeterSpeed,
-    speedLimitsConfirmed: options?.speedLimitsConfirmed ?? false,
+    perimeterClearanceM: options?.perimeterClearanceM ?? DEFAULT_PERIMETER_CLEARANCE_M,
   };
 }
 
@@ -1642,23 +1723,34 @@ const ZONE_PRIORITY: Record<StageZoneKind, number> = {
 };
 
 /** 判定单个世界坐标点落入哪些分区（含边界；按安全优先级排序：safety > interaction > entry-exit > performance） */
-export function classifyPointInZones(point: Point2D, config: StageZonesConfig): StageZone[] {
+export function classifyPointInZones(point: Point2D, config: StageZoneConfig): StageZonePolygon[] {
   if (!Number.isFinite(point.xM) || !Number.isFinite(point.yM)) return [];
   const hits = config.zones.filter((z) => pointInStageZone(point, z, true));
   hits.sort((a, b) => ZONE_PRIORITY[a.kind] - ZONE_PRIORITY[b.kind]);
   return hits;
 }
 
-function zoneOwnSpeedCapMps(zone: StageZone, config: StageZonesConfig): number | null {
+function zoneOwnSpeedCapMps(zone: StageZonePolygon, config: StageZoneConfig): number | null {
   switch (zone.kind) {
     case 'safety':
       return 0;
     case 'interaction':
-      return zone.maxSpeedMps ?? config.defaultInteractionMaxSpeedMps ?? DEFAULT_INTERACTION_MAX_SPEED_MPS;
+      return (
+        zone.maxSpeedMps ??
+        zone.ruleOverride?.maxSpeedMps ??
+        config.rules?.interaction?.maxSpeedMps ??
+        config.speedPolicy.interactionMaxSpeedMps ??
+        DEFAULT_INTERACTION_MAX_SPEED_MPS
+      );
     case 'entry-exit':
-      return zone.maxSpeedMps ?? config.defaultEntryExitMaxSpeedMps ?? DEFAULT_ENTRY_EXIT_MAX_SPEED_MPS;
+      if (zone.maxSpeedMps !== undefined) return zone.maxSpeedMps;
+      if (zone.ruleOverride?.maxSpeedMps !== undefined) return zone.ruleOverride.maxSpeedMps;
+      if (config.rules?.['entry-exit']?.maxSpeedMps !== undefined) return config.rules['entry-exit'].maxSpeedMps;
+      return config.speedPolicy.entryExitMaxSpeedMps;
     case 'performance':
-      return zone.maxSpeedMps ?? null;
+      if (zone.maxSpeedMps !== undefined) return zone.maxSpeedMps;
+      if (zone.ruleOverride?.maxSpeedMps !== undefined) return zone.ruleOverride.maxSpeedMps;
+      return config.rules?.performance?.maxSpeedMps ?? null;
   }
 }
 
@@ -1670,7 +1762,7 @@ function zoneOwnSpeedCapMps(zone: StageZone, config: StageZonesConfig): number |
  */
 export function evaluateRobotPoseInZones(
   pose: RobotPose2D,
-  config: StageZonesConfig | undefined,
+  config: StageZoneConfig | undefined,
   options?: EvaluatePoseOptions,
 ): PoseZoneEvaluation {
   const stage = options?.stage ?? DEFAULT_STAGE;
@@ -1720,7 +1812,7 @@ export function evaluateRobotPoseInZones(
   // 兼容旧 show 文件：未配置四区时按舞台矩形围栏判定
   if (config === undefined) {
     const allowed = violations.length === 0;
-    const baseZoneCap = !allowed ? 0 : mode === 'perimeter' ? DEFAULT_PERIMETER_SPEED_MPS : null;
+    const baseZoneCap = !allowed ? 0 : mode === 'perimeter_check' ? DEFAULT_PERIMETER_SPEED_MPS : null;
     const eff = combineSpeedCaps(baseZoneCap, options?.robotMaxSpeedMps, ladderScale, allowed);
     return {
       allowed,
@@ -1743,7 +1835,7 @@ export function evaluateRobotPoseInZones(
   const safetyZones = config.zones.filter((z) => z.kind === 'safety');
   let minSafetyClearanceM = Number.POSITIVE_INFINITY;
   let violatesSafety = false;
-  const occupiedZones: StageZone[] = [];
+  const occupiedZones: StageZonePolygon[] = [];
 
   for (const sz of safetyZones) {
     const d = polygonDistanceToZone(corners, sz);
@@ -1766,7 +1858,7 @@ export function evaluateRobotPoseInZones(
 
   // 3. 计算车身 OBB 与非安全区的精确重叠面积，判定占用分区与覆盖完备性
   const allowedKinds = new Set<StageZoneKind>(
-    mode === 'entry-exit' ? ['performance', 'interaction', 'entry-exit'] : ['performance', 'interaction'],
+    mode === 'entry_exit' ? ['performance', 'interaction', 'entry-exit'] : ['performance', 'interaction'],
   );
   let coveredAllowedArea = 0;
 
@@ -1777,12 +1869,12 @@ export function evaluateRobotPoseInZones(
       occupiedZones.push(z);
       if (allowedKinds.has(z.kind)) {
         coveredAllowedArea += overlapArea;
-      } else if (z.kind === 'entry-exit' && mode !== 'entry-exit') {
+      } else if (z.kind === 'entry-exit' && mode !== 'entry_exit') {
         violations.push({
           kind: 'ENTRY_EXIT_IN_SHOW',
           zoneId: z.id,
           message:
-            mode === 'perimeter'
+            mode === 'perimeter_check'
               ? `巡边期间车身不得进入后台进退场区 ${z.id}（须留在表演区/互动区）`
               : `正常表演期间车身不得进入后台进退场区 ${z.id}`,
         });
@@ -1817,9 +1909,17 @@ export function evaluateRobotPoseInZones(
       if (cap !== null) {
         minCap = minCap === null ? cap : Math.min(minCap, cap);
       }
+      if (mode === 'perimeter_check') {
+        const zPerim =
+          z.ruleOverride?.perimeterMaxSpeedMps ??
+          config.rules?.[z.kind]?.perimeterMaxSpeedMps ??
+          config.speedPolicy.perimeterMaxSpeedMps ??
+          DEFAULT_PERIMETER_SPEED_MPS;
+        minCap = minCap === null ? zPerim : Math.min(minCap, zPerim);
+      }
     }
-    if (mode === 'perimeter') {
-      const perimCap = config.perimeterMaxSpeedMps ?? DEFAULT_PERIMETER_SPEED_MPS;
+    if (mode === 'perimeter_check') {
+      const perimCap = config.speedPolicy.perimeterMaxSpeedMps ?? DEFAULT_PERIMETER_SPEED_MPS;
       minCap = minCap === null ? perimCap : Math.min(minCap, perimCap);
     }
     zoneMaxSpeedMps = minCap;
@@ -1867,7 +1967,7 @@ function combineSpeedCaps(
 /** 快捷查询某位姿下的有效速度上限（m/s；禁行返回 0，无上限返回 null） */
 export function zoneSpeedLimitMps(
   pose: RobotPose2D,
-  config: StageZonesConfig | undefined,
+  config: StageZoneConfig | undefined,
   options?: EvaluatePoseOptions,
 ): number | null {
   return evaluateRobotPoseInZones(pose, config, options).effectiveMaxSpeedMps;
@@ -1886,7 +1986,7 @@ function normalizeAngleDelta(fromRad: number, toRad: number): number {
  */
 export function evaluatePathInZones(
   path: RobotShowPath,
-  config: StageZonesConfig | undefined,
+  config: StageZoneConfig | undefined,
   options?: EvaluatePathOptions,
 ): PathZoneEvaluation {
   const sampleStepM = options?.sampleStepM ?? 0.05;
@@ -1950,8 +2050,8 @@ export function evaluatePathInZones(
     }
     // 巡边过渡段仍须受巡边低速上限约束
     let speedLimit = ev.effectiveMaxSpeedMps;
-    if (ev.allowed && baseMode === 'perimeter' && sampleMode === 'entry-exit' && config) {
-      const pCap = (config.perimeterMaxSpeedMps ?? DEFAULT_PERIMETER_SPEED_MPS) * ev.ladderScale;
+    if (ev.allowed && baseMode === 'perimeter_check' && sampleMode === 'entry_exit' && config) {
+      const pCap = (config.speedPolicy.perimeterMaxSpeedMps ?? DEFAULT_PERIMETER_SPEED_MPS) * ev.ladderScale;
       speedLimit = speedLimit === null ? pCap : Math.min(speedLimit, pCap);
     }
     if (segSpeedMps !== null && ev.allowed) {
@@ -1991,7 +2091,7 @@ export function evaluatePathInZones(
     firstWp,
     firstWp.tShowUs,
     null,
-    allowTransit ? 'entry-exit' : baseMode,
+    allowTransit ? 'entry_exit' : baseMode,
   );
 
   let prevHeading = firstWp.headingRad;
@@ -2029,7 +2129,7 @@ export function evaluatePathInZones(
     const segHeading = segDist > DIST_EPS ? Math.atan2(b.yM - a.yM, b.xM - a.xM) : b.headingRad;
     const segMode: StageOperationMode =
       allowTransit && (i === 1 || i === wps.length - 1 || touchesEntryExit(a) || touchesEntryExit(b))
-        ? 'entry-exit'
+        ? 'entry_exit'
         : baseMode;
 
     // 航点 a 处转向扫角检查（prevHeading → segHeading）
@@ -2092,7 +2192,7 @@ export function evaluatePathInZones(
 /** 评估整场 Show 的所有机器人路径在四区内的合规性（兼容无 stageZones 的旧 Show） */
 export function evaluateShowInZones(
   show: Show,
-  config?: StageZonesConfig,
+  config?: StageZoneConfig,
   options?: EvaluatePathOptions,
 ): ShowZoneEvaluation {
   const effectiveConfig = config ?? show.stageZones;

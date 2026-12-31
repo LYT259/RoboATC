@@ -1,9 +1,18 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  STAGE_ZONE_SCHEMA_VERSION,
+  createStageZoneRules,
+  type StageZoneConfig,
+  type StageZonePolygon,
+} from '@roboatc/show-protocol';
+import {
+  DEFAULT_ENTRY_EXIT_MAX_SPEED_MPS,
   DEFAULT_FIELD_MAP,
   DEFAULT_FOOTPRINT,
+  DEFAULT_INTERACTION_MAX_SPEED_MPS,
   DEFAULT_PERIMETER_CLEARANCE_M,
+  DEFAULT_PERIMETER_SPEED_MPS,
   DEFAULT_STAGE,
   PERIMETER_MAX_SPEED_MPS,
   SAFETY_MIN_SEPARATION_M,
@@ -23,7 +32,6 @@ import {
   type Point2D,
   type RobotShowPath,
   type StageConfig,
-  type StageZonesConfig,
 } from '../src/index.ts';
 
 function rect(x0: number, y0: number, x1: number, y1: number): Point2D[] {
@@ -33,6 +41,34 @@ function rect(x0: number, y0: number, x1: number, y1: number): Point2D[] {
     { xM: x1, yM: y1 },
     { xM: x0, yM: y1 },
   ];
+}
+
+function makeConfig(
+  zones: StageZonePolygon[],
+  overrides?: {
+    perimeterMaxSpeedMps?: number;
+    interactionMaxSpeedMps?: number;
+    entryExitMaxSpeedMps?: number | null;
+    perimeterClearanceM?: number;
+  },
+): StageZoneConfig {
+  const speedPolicy = {
+    perimeterMaxSpeedMps: overrides?.perimeterMaxSpeedMps ?? DEFAULT_PERIMETER_SPEED_MPS,
+    interactionMaxSpeedMps: overrides?.interactionMaxSpeedMps ?? DEFAULT_INTERACTION_MAX_SPEED_MPS,
+    entryExitMaxSpeedMps:
+      overrides?.entryExitMaxSpeedMps === undefined
+        ? DEFAULT_ENTRY_EXIT_MAX_SPEED_MPS
+        : overrides.entryExitMaxSpeedMps,
+    confirmedOnRobot: false,
+  };
+  return {
+    schemaVersion: STAGE_ZONE_SCHEMA_VERSION,
+    fieldMapId: 'test-perimeter-stage',
+    rules: createStageZoneRules(speedPolicy),
+    speedPolicy,
+    zones,
+    perimeterClearanceM: overrides?.perimeterClearanceM ?? DEFAULT_PERIMETER_CLEARANCE_M,
+  };
 }
 
 const TEAMS = [9001, 9002, 9003, 9004, 9005, 9006];
@@ -100,9 +136,8 @@ describe('perimeter —— 沿安全区内边界低速巡边路径生成', () =>
   it('多条带拼接安全区 + 局部宽度互动区：正确合并表演/互动并集并沿安全区内边界巡边', () => {
     const stage: StageConfig = { widthM: 12, depthM: 8 };
     // 四条独立安全条带（前、左、右、后左、后右），互动区仅覆盖观众侧中央 [-3, 3]
-    const zones: StageZonesConfig = {
-      version: 1,
-      zones: [
+    const zones: StageZoneConfig = makeConfig(
+      [
         { id: 's-front', kind: 'safety', polygon: rect(-6, 3.2, 6, 4), maxSpeedMps: 0 },
         { id: 's-left', kind: 'safety', polygon: rect(-6, -4, -5.2, 3.2), maxSpeedMps: 0 },
         { id: 's-right', kind: 'safety', polygon: rect(5.2, -4, 6, 3.2), maxSpeedMps: 0 },
@@ -127,8 +162,8 @@ describe('perimeter —— 沿安全区内边界低速巡边路径生成', () =>
           ],
         },
       ],
-      perimeterMaxSpeedMps: 0.45,
-    };
+      { perimeterMaxSpeedMps: 0.45 },
+    );
     assert.deepEqual(validateStageZones(zones, { stage }), []);
     const res = generatePerimeterPaths([9001, 9002], stage, { stageZones: zones });
     assert.equal(res.verification.ok, true);
@@ -148,44 +183,41 @@ describe('perimeter —— 沿安全区内边界低速巡边路径生成', () =>
       { xM: -3.0, yM: 3.2 },
       { xM: -5.0, yM: 1.2 },
     ];
-    const zones: StageZonesConfig = {
-      version: 1,
-      zones: [
-        {
-          id: 'safety-oct',
-          kind: 'safety',
-          polygon: rect(-6, -4, 6, 4),
-          holes: [innerHex],
-          maxSpeedMps: 0,
-        },
-        {
-          id: 'inter-chamfer',
-          kind: 'interaction',
-          polygon: [
-            { xM: -5.0, yM: 1.2 },
-            { xM: 5.0, yM: 1.2 },
-            { xM: 3.0, yM: 3.2 },
-            { xM: -3.0, yM: 3.2 },
-          ],
-          maxSpeedMps: 0.7,
-        },
-        {
-          id: 'perf-main',
-          kind: 'performance',
-          polygon: [
-            { xM: -5.0, yM: -3.0 },
-            { xM: -1.5, yM: -3.0 },
-            { xM: -1.5, yM: -2.0 },
-            { xM: 1.5, yM: -2.0 },
-            { xM: 1.5, yM: -3.0 },
-            { xM: 5.0, yM: -3.0 },
-            { xM: 5.0, yM: 1.2 },
-            { xM: -5.0, yM: 1.2 },
-          ],
-        },
-        { id: 'entry-back', kind: 'entry-exit', polygon: rect(-1.5, -3.0, 1.5, -2.0), maxSpeedMps: 0.5 },
-      ],
-    };
+    const zones: StageZoneConfig = makeConfig([
+      {
+        id: 'safety-oct',
+        kind: 'safety',
+        polygon: rect(-6, -4, 6, 4),
+        holes: [innerHex],
+        maxSpeedMps: 0,
+      },
+      {
+        id: 'inter-chamfer',
+        kind: 'interaction',
+        polygon: [
+          { xM: -5.0, yM: 1.2 },
+          { xM: 5.0, yM: 1.2 },
+          { xM: 3.0, yM: 3.2 },
+          { xM: -3.0, yM: 3.2 },
+        ],
+        maxSpeedMps: 0.7,
+      },
+      {
+        id: 'perf-main',
+        kind: 'performance',
+        polygon: [
+          { xM: -5.0, yM: -3.0 },
+          { xM: -1.5, yM: -3.0 },
+          { xM: -1.5, yM: -2.0 },
+          { xM: 1.5, yM: -2.0 },
+          { xM: 1.5, yM: -3.0 },
+          { xM: 5.0, yM: -3.0 },
+          { xM: 5.0, yM: 1.2 },
+          { xM: -5.0, yM: 1.2 },
+        ],
+      },
+      { id: 'entry-back', kind: 'entry-exit', polygon: rect(-1.5, -3.0, 1.5, -2.0), maxSpeedMps: 0.5 },
+    ]);
     assert.deepEqual(validateStageZones(zones, { stage }), []);
     const res = generatePerimeterPaths([9001, 9002], stage, { stageZones: zones });
     assert.equal(res.verification.ok, true);
@@ -218,36 +250,33 @@ describe('perimeter —— 沿安全区内边界低速巡边路径生成', () =>
       { xM: 1, yM: 4 },
       { xM: -6, yM: 4 },
     ];
-    const zones: StageZonesConfig = {
-      version: 1,
-      zones: [
-        {
-          id: 'safety-l',
-          kind: 'safety',
-          polygon: rect(-7, -5, 7, 5),
-          holes: [lInner],
-          maxSpeedMps: 0,
-        },
-        { id: 'inter-l', kind: 'interaction', polygon: rect(-6, 2.2, 1, 4), maxSpeedMps: 0.7 },
-        {
-          id: 'perf-l',
-          kind: 'performance',
-          polygon: [
-            { xM: -6, yM: -4 },
-            { xM: -1.5, yM: -4 },
-            { xM: -1.5, yM: -2.8 },
-            { xM: 1.5, yM: -2.8 },
-            { xM: 1.5, yM: -4 },
-            { xM: 6, yM: -4 },
-            { xM: 6, yM: 0.5 },
-            { xM: 1, yM: 0.5 },
-            { xM: 1, yM: 2.2 },
-            { xM: -6, yM: 2.2 },
-          ],
-        },
-        { id: 'entry-l', kind: 'entry-exit', polygon: rect(-1.5, -4, 1.5, -2.8), maxSpeedMps: 0.5 },
-      ],
-    };
+    const zones: StageZoneConfig = makeConfig([
+      {
+        id: 'safety-l',
+        kind: 'safety',
+        polygon: rect(-7, -5, 7, 5),
+        holes: [lInner],
+        maxSpeedMps: 0,
+      },
+      { id: 'inter-l', kind: 'interaction', polygon: rect(-6, 2.2, 1, 4), maxSpeedMps: 0.7 },
+      {
+        id: 'perf-l',
+        kind: 'performance',
+        polygon: [
+          { xM: -6, yM: -4 },
+          { xM: -1.5, yM: -4 },
+          { xM: -1.5, yM: -2.8 },
+          { xM: 1.5, yM: -2.8 },
+          { xM: 1.5, yM: -4 },
+          { xM: 6, yM: -4 },
+          { xM: 6, yM: 0.5 },
+          { xM: 1, yM: 0.5 },
+          { xM: 1, yM: 2.2 },
+          { xM: -6, yM: 2.2 },
+        ],
+      },
+      { id: 'entry-l', kind: 'entry-exit', polygon: rect(-1.5, -4, 1.5, -2.8), maxSpeedMps: 0.5 },
+    ]);
     assert.deepEqual(validateStageZones(zones, { stage }), []);
     const res = generatePerimeterPaths([9001, 9002], stage, { stageZones: zones });
     assert.equal(res.verification.ok, true);
@@ -311,7 +340,7 @@ describe('perimeter —— 越界与非法巡边反例（必须失败关闭）',
 
   it('缺少安全区或出发点落在安全区内时拒绝生成', () => {
     const base = createDefaultStageZones(DEFAULT_STAGE);
-    const noSafety: StageZonesConfig = {
+    const noSafety: StageZoneConfig = {
       ...base,
       zones: base.zones.filter((z) => z.kind !== 'safety'),
     };
@@ -403,35 +432,32 @@ describe('perimeter —— 越界与非法巡边反例（必须失败关闭）',
     const stage: StageConfig = { widthM: 14, depthM: 10 };
     // 左上台口、右下台口两处后台进退场区 + 右墙附近 0.6m 宽安全设备岛（距右墙仅 0.7m < 2*inset，无法穿缝）
     const island = rect(4.3, -1.0, 5.1, 1.0);
-    const zones: StageZonesConfig = {
-      version: 1,
-      zones: [
-        { id: 's-ring', kind: 'safety', polygon: rect(-7, -5, 7, 5), holes: [rect(-5.8, -3.8, 5.8, 3.8)], maxSpeedMps: 0 },
-        { id: 's-island', kind: 'safety', polygon: island, maxSpeedMps: 0 },
-        { id: 'inter', kind: 'interaction', polygon: rect(-5.8, 2.0, 5.8, 3.8), maxSpeedMps: 0.75 },
-        {
-          id: 'perf',
-          kind: 'performance',
-          polygon: [
-            { xM: -5.8, yM: -3.8 },
-            { xM: -4.2, yM: -3.8 },
-            { xM: -4.2, yM: -2.5 },
-            { xM: -1.8, yM: -2.5 },
-            { xM: -1.8, yM: -3.8 },
-            { xM: 1.8, yM: -3.8 },
-            { xM: 1.8, yM: -2.5 },
-            { xM: 4.2, yM: -2.5 },
-            { xM: 4.2, yM: -3.8 },
-            { xM: 5.8, yM: -3.8 },
-            { xM: 5.8, yM: 2.0 },
-            { xM: -5.8, yM: 2.0 },
-          ],
-          holes: [island],
-        },
-        { id: 'entry-left', kind: 'entry-exit', polygon: rect(-4.2, -3.8, -1.8, -2.5), maxSpeedMps: 0.5 },
-        { id: 'exit-right', kind: 'entry-exit', polygon: rect(1.8, -3.8, 4.2, -2.5), maxSpeedMps: 0.5 },
-      ],
-    };
+    const zones: StageZoneConfig = makeConfig([
+      { id: 's-ring', kind: 'safety', polygon: rect(-7, -5, 7, 5), holes: [rect(-5.8, -3.8, 5.8, 3.8)], maxSpeedMps: 0 },
+      { id: 's-island', kind: 'safety', polygon: island, maxSpeedMps: 0 },
+      { id: 'inter', kind: 'interaction', polygon: rect(-5.8, 2.0, 5.8, 3.8), maxSpeedMps: 0.75 },
+      {
+        id: 'perf',
+        kind: 'performance',
+        polygon: [
+          { xM: -5.8, yM: -3.8 },
+          { xM: -4.2, yM: -3.8 },
+          { xM: -4.2, yM: -2.5 },
+          { xM: -1.8, yM: -2.5 },
+          { xM: -1.8, yM: -3.8 },
+          { xM: 1.8, yM: -3.8 },
+          { xM: 1.8, yM: -2.5 },
+          { xM: 4.2, yM: -2.5 },
+          { xM: 4.2, yM: -3.8 },
+          { xM: 5.8, yM: -3.8 },
+          { xM: 5.8, yM: 2.0 },
+          { xM: -5.8, yM: 2.0 },
+        ],
+        holes: [island],
+      },
+      { id: 'entry-left', kind: 'entry-exit', polygon: rect(-4.2, -3.8, -1.8, -2.5), maxSpeedMps: 0.5 },
+      { id: 'exit-right', kind: 'entry-exit', polygon: rect(1.8, -3.8, 4.2, -2.5), maxSpeedMps: 0.5 },
+    ]);
     assert.deepEqual(validateStageZones(zones, { stage }), []);
     const res = generatePerimeterPaths([9001, 9002], stage, { stageZones: zones });
     assert.equal(res.verification.ok, true);

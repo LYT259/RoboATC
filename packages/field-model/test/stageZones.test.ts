@@ -1,12 +1,27 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { LADDER_SCALE, type PoseSample } from '@roboatc/show-protocol';
 import {
+  LADDER_SCALE,
+  STAGE_OPERATION_MODES as PROTOCOL_STAGE_OPERATION_MODES,
+  STAGE_ZONE_KINDS as PROTOCOL_STAGE_ZONE_KINDS,
+  STAGE_ZONE_SCHEMA_VERSION,
+  createStageZoneRules,
+  validateStageZoneConfig,
+  type PoseSample,
+  type StageOperationMode,
+  type StageZoneConfig,
+  type StageZonePolygon,
+} from '@roboatc/show-protocol';
+import {
+  DEFAULT_ENTRY_EXIT_MAX_SPEED_MPS,
   DEFAULT_FIELD_MAP,
   DEFAULT_FOOTPRINT,
   DEFAULT_INTERACTION_MAX_SPEED_MPS,
+  DEFAULT_PERIMETER_CLEARANCE_M,
   DEFAULT_PERIMETER_SPEED_MPS,
   DEFAULT_STAGE,
+  STAGE_OPERATION_MODES,
+  STAGE_ZONE_KINDS,
   classifyPointInZones,
   convexPolygonZoneIntersectionArea,
   createDefaultStageZones,
@@ -33,8 +48,6 @@ import {
   type Point2D,
   type RobotShowPath,
   type Show,
-  type StageZone,
-  type StageZonesConfig,
 } from '../src/index.ts';
 
 function rect(x0: number, y0: number, x1: number, y1: number): Point2D[] {
@@ -46,7 +59,36 @@ function rect(x0: number, y0: number, x1: number, y1: number): Point2D[] {
   ];
 }
 
-function zoneArea(z: StageZone): number {
+function makeConfig(
+  zones: StageZonePolygon[],
+  overrides?: {
+    fieldMapId?: string;
+    perimeterMaxSpeedMps?: number;
+    interactionMaxSpeedMps?: number;
+    entryExitMaxSpeedMps?: number | null;
+    perimeterClearanceM?: number;
+  },
+): StageZoneConfig {
+  const speedPolicy = {
+    perimeterMaxSpeedMps: overrides?.perimeterMaxSpeedMps ?? DEFAULT_PERIMETER_SPEED_MPS,
+    interactionMaxSpeedMps: overrides?.interactionMaxSpeedMps ?? DEFAULT_INTERACTION_MAX_SPEED_MPS,
+    entryExitMaxSpeedMps:
+      overrides?.entryExitMaxSpeedMps === undefined
+        ? DEFAULT_ENTRY_EXIT_MAX_SPEED_MPS
+        : overrides.entryExitMaxSpeedMps,
+    confirmedOnRobot: false,
+  };
+  return {
+    schemaVersion: STAGE_ZONE_SCHEMA_VERSION,
+    fieldMapId: overrides?.fieldMapId ?? 'test-stage',
+    rules: createStageZoneRules(speedPolicy),
+    speedPolicy,
+    zones,
+    perimeterClearanceM: overrides?.perimeterClearanceM ?? DEFAULT_PERIMETER_CLEARANCE_M,
+  };
+}
+
+function zoneArea(z: StageZonePolygon): number {
   let a = Math.abs(polygonSignedArea(z.polygon));
   if (z.holes) {
     for (const h of z.holes) a -= Math.abs(polygonSignedArea(h));
@@ -55,12 +97,18 @@ function zoneArea(z: StageZone): number {
 }
 
 describe('stageZones —— 默认四区构造与精确几何剖分', () => {
-  it('默认 C 形安全区布局完整铺满 12×8m 舞台，无重叠无空隙且校验通过', () => {
+  it('默认 C 形安全区布局完整铺满 12×8m 舞台，无重叠无空隙且直接通过 show-protocol 权威校验', () => {
+    // 直接复用 @roboatc/show-protocol 权威导出，消除同名异构冲突
+    assert.strictEqual(STAGE_ZONE_KINDS, PROTOCOL_STAGE_ZONE_KINDS);
+    assert.strictEqual(STAGE_OPERATION_MODES, PROTOCOL_STAGE_OPERATION_MODES);
+    assert.deepEqual([...STAGE_OPERATION_MODES], ['show', 'perimeter_check', 'entry_exit']);
+
     const cfg = createDefaultStageZones(DEFAULT_STAGE);
+    assert.deepEqual(validateStageZoneConfig(cfg), []);
     const issues = validateStageZones(cfg, { stage: DEFAULT_STAGE });
     assert.deepEqual(issues, []);
     assert.equal(cfg.zones.length, 4);
-    assert.equal(cfg.speedLimitsConfirmed, false);
+    assert.equal(cfg.speedPolicy.confirmedOnRobot, false);
 
     const totalArea = cfg.zones.reduce((s, z) => s + zoneArea(z), 0);
     assert.ok(Math.abs(totalArea - DEFAULT_STAGE.widthM * DEFAULT_STAGE.depthM) < 1e-6);
@@ -98,7 +146,7 @@ describe('stageZones —— 默认四区构造与精确几何剖分', () => {
   });
 
   it('多内洞多边形三角剖分面积与交集面积精确', () => {
-    const multiHole: StageZone = {
+    const multiHole: StageZonePolygon = {
       id: 'safety-two-holes',
       kind: 'safety',
       polygon: rect(-6, -4, 6, 4),
@@ -210,10 +258,10 @@ describe('stageZones —— 多边形与四区合法性校验反例', () => {
     );
   });
 
-  it('拒绝越出舞台边界、非法限速、安全区配正速度、重复 ID 与缺区', () => {
+  it('拒绝越出舞台边界、非法限速、安全区配正速度、安全区 ruleOverride 放宽、重复 ID 与缺区', () => {
     const base = createDefaultStageZones(DEFAULT_STAGE);
     // 超出舞台边界
-    const outside: StageZonesConfig = {
+    const outside: StageZoneConfig = {
       ...base,
       zones: base.zones.map((z) =>
         z.kind === 'safety' ? { ...z, polygon: rect(-7, -4, 7, 4) } : z,
@@ -222,14 +270,21 @@ describe('stageZones —— 多边形与四区合法性校验反例', () => {
     assert.ok(validateStageZones(outside, { stage: DEFAULT_STAGE }).some((i) => i.code === 'ZONE_OUTSIDE_STAGE'));
 
     // 安全区禁止设正速度
-    const badSafetySpeed: StageZonesConfig = {
+    const badSafetySpeed: StageZoneConfig = {
       ...base,
       zones: base.zones.map((z) => (z.kind === 'safety' ? { ...z, maxSpeedMps: 0.5 } : z)),
     };
     assert.ok(validateStageZones(badSafetySpeed).some((i) => i.code === 'SAFETY_ZONE_NONZERO_SPEED'));
 
+    // 安全区禁止通过 ruleOverride 放宽禁入
+    const badSafetyOverride: StageZoneConfig = {
+      ...base,
+      zones: base.zones.map((z) => (z.kind === 'safety' ? { ...z, ruleOverride: { entry: 'allow' } } : z)),
+    };
+    assert.ok(validateStageZones(badSafetyOverride).some((i) => i.code === 'SAFETY_RULE_OVERRIDE_FORBIDDEN'));
+
     // 互动区限速为 0 或负数拒绝
-    const badInterSpeed: StageZonesConfig = {
+    const badInterSpeed: StageZoneConfig = {
       ...base,
       zones: base.zones.map((z) => (z.kind === 'interaction' ? { ...z, maxSpeedMps: 0 } : z)),
     };
@@ -237,7 +292,7 @@ describe('stageZones —— 多边形与四区合法性校验反例', () => {
 
     // 缺任一区拒绝
     for (const missingKind of ['safety', 'performance', 'interaction', 'entry-exit'] as const) {
-      const partial: StageZonesConfig = {
+      const partial: StageZoneConfig = {
         ...base,
         zones: base.zones.filter((z) => z.kind !== missingKind),
       };
@@ -246,7 +301,7 @@ describe('stageZones —— 多边形与四区合法性校验反例', () => {
     }
 
     // 重复 ID 拒绝
-    const dupId: StageZonesConfig = {
+    const dupId: StageZoneConfig = {
       ...base,
       zones: [
         ...base.zones.slice(0, 2),
@@ -264,7 +319,7 @@ describe('stageZones —— 多边形与四区合法性校验反例', () => {
     assert.equal(zonesInteriorOverlap(perf, inter), false);
 
     // 安全区与进退场区重叠
-    const overlapSafetyEntry: StageZonesConfig = {
+    const overlapSafetyEntry: StageZoneConfig = {
       ...base,
       zones: base.zones.map((z) =>
         z.kind === 'entry-exit' ? { ...z, polygon: rect(-3.0, -4.0, 2.2, -2.6) } : z,
@@ -277,12 +332,12 @@ describe('stageZones —— 多边形与四区合法性校验反例', () => {
     );
 
     // 完全重合的两个正方形必须被重心见证捕获
-    const sqA: StageZone = { id: 'a', kind: 'performance', polygon: rect(-1, -1, 1, 1) };
-    const sqB: StageZone = { id: 'b', kind: 'interaction', polygon: rect(-1, -1, 1, 1), maxSpeedMps: 0.8 };
+    const sqA: StageZonePolygon = { id: 'a', kind: 'performance', polygon: rect(-1, -1, 1, 1) };
+    const sqB: StageZonePolygon = { id: 'b', kind: 'interaction', polygon: rect(-1, -1, 1, 1), maxSpeedMps: 0.8 };
     assert.equal(zonesInteriorOverlap(sqA, sqB), true);
 
     // 顶点全落在对方边上的内接菱形必须被切分中点见证捕获
-    const diamond: StageZone = {
+    const diamond: StageZonePolygon = {
       id: 'd',
       kind: 'interaction',
       polygon: [
@@ -316,9 +371,10 @@ describe('stageZones —— 位姿越界、旋转擦边、跨区与安全阶梯�
     assert.equal(showEval.effectiveMaxSpeedMps, 3.5);
     assert.deepEqual(showEval.occupiedKinds, ['performance']);
 
+    const perimMode: StageOperationMode = 'perimeter_check';
     const perimEval = evaluateRobotPoseInZones(pose, cfg, {
       stage: DEFAULT_STAGE,
-      mode: 'perimeter',
+      mode: perimMode,
       robotMaxSpeedMps: 3.5,
     });
     assert.equal(perimEval.allowed, true);
@@ -351,9 +407,9 @@ describe('stageZones —— 位姿越界、旋转擦边、跨区与安全阶梯�
     assert.equal(straddle.effectiveMaxSpeedMps, 0.75);
   });
 
-  it('后台进退场区仅 entry-exit 模式允许，show 与 perimeter 模式拒绝', () => {
+  it('后台进退场区仅 entry_exit 模式允许，show 与 perimeter_check 模式拒绝', () => {
     const pose = { xM: 0, yM: -3.3, headingRad: 0 };
-    const transitEval = evaluateRobotPoseInZones(pose, cfg, { stage: DEFAULT_STAGE, mode: 'entry-exit' });
+    const transitEval = evaluateRobotPoseInZones(pose, cfg, { stage: DEFAULT_STAGE, mode: 'entry_exit' });
     assert.equal(transitEval.allowed, true);
     assert.equal(transitEval.zoneMaxSpeedMps, 0.55);
 
@@ -362,7 +418,7 @@ describe('stageZones —— 位姿越界、旋转擦边、跨区与安全阶梯�
     assert.equal(showEval.effectiveMaxSpeedMps, 0);
     assert.ok(showEval.violations.some((v) => v.kind === 'ENTRY_EXIT_IN_SHOW'));
 
-    const perimEval = evaluateRobotPoseInZones(pose, cfg, { stage: DEFAULT_STAGE, mode: 'perimeter' });
+    const perimEval = evaluateRobotPoseInZones(pose, cfg, { stage: DEFAULT_STAGE, mode: 'perimeter_check' });
     assert.equal(perimEval.allowed, false);
     assert.equal(perimEval.effectiveMaxSpeedMps, 0);
   });
@@ -424,14 +480,12 @@ describe('stageZones —— 位姿越界、旋转擦边、跨区与安全阶梯�
     assert.ok(nanEval.violations.some((v) => v.kind === 'INVALID_POSE'));
 
     // 未覆盖空白区失效关闭
-    const voidCfg: StageZonesConfig = {
-      zones: [
-        { id: 's', kind: 'safety', polygon: rect(-6, 3.2, 6, 4), maxSpeedMps: 0 },
-        { id: 'p', kind: 'performance', polygon: rect(-5, -3, -1, 3.2) },
-        { id: 'i', kind: 'interaction', polygon: rect(1, -3, 5, 3.2), maxSpeedMps: 0.8 },
-        { id: 'e', kind: 'entry-exit', polygon: rect(-1, -4, 1, -3), maxSpeedMps: 0.6 },
-      ],
-    };
+    const voidCfg: StageZoneConfig = makeConfig([
+      { id: 's', kind: 'safety', polygon: rect(-6, 3.2, 6, 4), maxSpeedMps: 0 },
+      { id: 'p', kind: 'performance', polygon: rect(-5, -3, -1, 3.2) },
+      { id: 'i', kind: 'interaction', polygon: rect(1, -3, 5, 3.2), maxSpeedMps: 0.8 },
+      { id: 'e', kind: 'entry-exit', polygon: rect(-1, -4, 1, -3), maxSpeedMps: 0.6 },
+    ]);
     const inVoid = evaluateRobotPoseInZones({ xM: 0, yM: 0, headingRad: 0 }, voidCfg, { stage: DEFAULT_STAGE });
     assert.equal(inVoid.allowed, false);
     assert.ok(inVoid.violations.some((v) => v.kind === 'OUT_OF_ALLOWED_ZONES'));
@@ -507,9 +561,7 @@ describe('stageZones —— 旧 show/bundle/FieldMap 向后兼容', () => {
 
     const badMap: FieldMap = {
       ...DEFAULT_FIELD_MAP,
-      stageZones: {
-        zones: [{ id: 'bad', kind: 'safety', polygon: rect(-1, -1, 1, 1), maxSpeedMps: 2 }],
-      },
+      stageZones: makeConfig([{ id: 'bad', kind: 'safety', polygon: rect(-1, -1, 1, 1), maxSpeedMps: 2 }]),
     };
     assert.notEqual(validateFieldMap(badMap), null);
 
@@ -619,7 +671,7 @@ describe('stageZones —— 旧 show/bundle/FieldMap 向后兼容', () => {
   it('绕向无关性与极端工况：顺时针外环/逆时针内洞、双进退场口、车身内部安全立柱与损坏外部输入', () => {
     // 1. 将所有外环反转为 CW、内洞反转为 CCW，校验与判定应完全一致
     const ringCfg = createDefaultStageZones(DEFAULT_STAGE, { closedSafetyRing: true });
-    const flippedCfg: StageZonesConfig = {
+    const flippedCfg: StageZoneConfig = {
       ...ringCfg,
       zones: ringCfg.zones.map((z) => ({
         ...z,
@@ -635,29 +687,27 @@ describe('stageZones —— 旧 show/bundle/FieldMap 向后兼容', () => {
     assert.equal(evHit.violatesSafety, true);
 
     // 2. 极小安全立柱完全位于机器人 OBB 内部（四个角点均不触柱，仍必须判安全区侵入）
-    const postZones: StageZonesConfig = {
-      zones: [
-        { id: 's-outer', kind: 'safety', polygon: rect(-6, -4, 6, 4), holes: [rect(-5.2, -3.2, 5.2, 3.2)], maxSpeedMps: 0 },
-        { id: 's-post', kind: 'safety', polygon: rect(-0.1, -0.1, 0.1, 0.1), maxSpeedMps: 0 },
-        { id: 'inter', kind: 'interaction', polygon: rect(-5.2, 1.6, 5.2, 3.2), maxSpeedMps: 0.8 },
-        {
-          id: 'perf',
-          kind: 'performance',
-          polygon: [
-            { xM: -5.2, yM: -3.2 },
-            { xM: -1.5, yM: -3.2 },
-            { xM: -1.5, yM: -2.0 },
-            { xM: 1.5, yM: -2.0 },
-            { xM: 1.5, yM: -3.2 },
-            { xM: 5.2, yM: -3.2 },
-            { xM: 5.2, yM: 1.6 },
-            { xM: -5.2, yM: 1.6 },
-          ],
-          holes: [rect(-0.1, -0.1, 0.1, 0.1)],
-        },
-        { id: 'entry', kind: 'entry-exit', polygon: rect(-1.5, -3.2, 1.5, -2.0), maxSpeedMps: 0.6 },
-      ],
-    };
+    const postZones: StageZoneConfig = makeConfig([
+      { id: 's-outer', kind: 'safety', polygon: rect(-6, -4, 6, 4), holes: [rect(-5.2, -3.2, 5.2, 3.2)], maxSpeedMps: 0 },
+      { id: 's-post', kind: 'safety', polygon: rect(-0.1, -0.1, 0.1, 0.1), maxSpeedMps: 0 },
+      { id: 'inter', kind: 'interaction', polygon: rect(-5.2, 1.6, 5.2, 3.2), maxSpeedMps: 0.8 },
+      {
+        id: 'perf',
+        kind: 'performance',
+        polygon: [
+          { xM: -5.2, yM: -3.2 },
+          { xM: -1.5, yM: -3.2 },
+          { xM: -1.5, yM: -2.0 },
+          { xM: 1.5, yM: -2.0 },
+          { xM: 1.5, yM: -3.2 },
+          { xM: 5.2, yM: -3.2 },
+          { xM: 5.2, yM: 1.6 },
+          { xM: -5.2, yM: 1.6 },
+        ],
+        holes: [rect(-0.1, -0.1, 0.1, 0.1)],
+      },
+      { id: 'entry', kind: 'entry-exit', polygon: rect(-1.5, -3.2, 1.5, -2.0), maxSpeedMps: 0.6 },
+    ]);
     assert.deepEqual(validateStageZones(postZones, { stage: DEFAULT_STAGE }), []);
     const overPost = evaluateRobotPoseInZones({ xM: 0, yM: 0, headingRad: 0 }, postZones, { stage: DEFAULT_STAGE });
     assert.equal(overPost.allowed, false);
@@ -665,8 +715,8 @@ describe('stageZones —— 旧 show/bundle/FieldMap 向后兼容', () => {
     assert.equal(overPost.minSafetyClearanceM, 0);
 
     // 3. 损坏/null 外部输入不抛未捕获 TypeError
-    assert.ok(validateStageZones(null as unknown as StageZonesConfig).length > 0);
-    assert.ok(validateStageZones({ zones: [null as unknown as StageZone] }).length > 0);
+    assert.ok(validateStageZones(null as unknown as StageZoneConfig).length > 0);
+    assert.ok(validateStageZones(makeConfig([null as unknown as StageZonePolygon])).length > 0);
     assert.notEqual(validateFieldMap({ id: 'x', name: 'x' } as unknown as FieldMap), null);
   });
 });

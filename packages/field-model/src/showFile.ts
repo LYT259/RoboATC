@@ -16,10 +16,10 @@ import {
   verifyPerimeterPaths,
   type PerimeterPathOptions,
 } from './perimeter.ts';
+import type { StageZoneConfig } from '@roboatc/show-protocol';
 import {
   DEFAULT_PERIMETER_SPEED_MPS,
   validateStageZones,
-  type StageZonesConfig,
 } from './stageZones.ts';
 
 /** 旧版矩形巡边余量常量（保留导出供兼容参考；现行巡边改由安全区内边界 + 外接圆半径 + clearanceMarginM 推导） */
@@ -52,7 +52,7 @@ export interface ShowFileElements {
   /** 验证巡线路径(每机一条;robot 字段即机号) */
   perimeterPaths: RobotShowPath[];
   /** 可选舞台四区配置（§10.26;旧工程文件缺省兼容） */
-  stageZones?: StageZonesConfig;
+  stageZones?: StageZoneConfig;
 }
 
 export interface ValidateFourElementsOptions {
@@ -287,9 +287,9 @@ export function parseCompatibleShowFile(
   }
 
   const stage = field?.sizeM ?? fallbackStage;
-  let stageZones: StageZonesConfig | undefined;
+  let stageZones: StageZoneConfig | undefined;
   if (rawStageZones !== undefined) {
-    const zCfg = rawStageZones as StageZonesConfig;
+    const zCfg = rawStageZones as StageZoneConfig;
     const issues = validateStageZones(zCfg, { stage });
     if (issues.length > 0) {
       throw new Error(`演出工程舞台四区配置非法：${issues[0]!.message}`);
