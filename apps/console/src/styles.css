@@ -3301,3 +3301,71 @@ html[dir="rtl"] .step-arrow { transform: scaleX(-1); }
 .timeline-audio-cue circle {
   fill: var(--warn);
 }
+
+/* ============================================================
+   §10.11 视频同步播放、视频卡点与舞台 LED 独立大屏控制面板
+   ============================================================ */
+.video-panel input,
+.video-panel select {
+  padding: 3px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+  color: var(--text);
+}
+
+.video-mute-btn.muted {
+  border-color: var(--warn-border);
+  color: var(--warn);
+}
+
+.video-blackout-btn.active {
+  border-color: var(--bad);
+  color: var(--bad);
+}
+
+.video-cue-del:hover {
+  color: var(--bad);
+}
+
+.timeline-video-bg {
+  fill: var(--bg-elev);
+  opacity: 0.55;
+}
+
+.timeline-video-span {
+  fill: var(--accent);
+  opacity: 0.25;
+}
+
+.timeline-video-cue line {
+  stroke: var(--accent);
+  stroke-width: 0.3;
+}
+
+.timeline-video-cue circle {
+  fill: var(--accent);
+}
+
+.timeline-video-cue.kind-blackout line {
+  stroke: var(--bad);
+}
+
+.timeline-video-cue.kind-blackout circle {
+  fill: var(--bad);
+}
+
+.timeline-video-cue-span.kind-blackout {
+  fill: var(--bad);
+  opacity: 0.32;
+}
+
+.timeline-video-cue-span.kind-overlay {
+  fill: var(--accent);
+  opacity: 0.32;
+}
+
+.timeline-video-cue-span.kind-chapter {
+  fill: var(--ok);
+  opacity: 0.24;
+}

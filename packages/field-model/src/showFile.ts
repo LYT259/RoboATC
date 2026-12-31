@@ -21,6 +21,11 @@ import {
   DEFAULT_PERIMETER_SPEED_MPS,
   validateStageZones,
 } from './stageZones.ts';
+import {
+  normalizeVideoTrackConfig,
+  type StageVideoFitMode,
+  type VideoCue,
+} from './videoTrack.ts';
 
 /** 旧版矩形巡边余量常量（保留导出供兼容参考；现行巡边改由安全区内边界 + 外接圆半径 + clearanceMarginM 推导） */
 export const PERIMETER_MARGIN_M = 0.3;
@@ -206,11 +211,26 @@ export function removeAudioCue(track: AudioTrack, indexOrId: number | string): A
   return { ...track, cues: nextCues };
 }
 
-/** 视频轨槽位（回放参考轨;Phase 4 实装） */
+/** 视频轨槽位（§10.11 实装；保留 ref/fps 必填以 100% 向后兼容旧工程文件，扩展字段全部可选） */
 export interface VideoTrack {
   ref: string | null;
   /** 帧率(参考轨对齐用) */
   fps: number;
+  /** 可选起始偏移（秒，相对演出时钟 0；旧文件缺省兼容 0） */
+  offsetS?: number;
+  /** 可选解码后视频总时长（秒） */
+  durationS?: number;
+  /** 可选视频原始像素宽高 */
+  widthPx?: number;
+  heightPx?: number;
+  /** 可选急停自动黑屏开关（旧文件缺省兼容 true） */
+  blackoutOnEstop?: boolean;
+  /** 可选停演待机黑屏开关（旧文件缺省兼容 true） */
+  blackoutWhenStopped?: boolean;
+  /** 可选舞台 LED 画面适配模式 */
+  fitMode?: StageVideoFitMode;
+  /** 可选视频卡点/黑屏/字幕/章节区段表 */
+  cues?: VideoCue[];
 }
 
 /** 四要素齐备的演出工程文件（bundle 载体在 App 层:type 'roboatc-show-bundle' v2） */
@@ -399,12 +419,33 @@ export function normalizeAudioTrack(raw: unknown): AudioTrack {
   };
 }
 
-function normalizeVideoTrack(raw: unknown): VideoTrack {
-  if (!raw || typeof raw !== 'object') return emptyVideoTrack();
-  const v = raw as Partial<VideoTrack>;
+export function normalizeVideoTrack(raw: unknown): VideoTrack {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return emptyVideoTrack();
+  const v = raw as Record<string, unknown>;
+  const cfg = normalizeVideoTrackConfig(raw);
+  const hasExtended =
+    'offsetS' in v ||
+    'durationS' in v ||
+    'widthPx' in v ||
+    'heightPx' in v ||
+    'blackoutOnEstop' in v ||
+    'blackoutWhenStopped' in v ||
+    'fitMode' in v ||
+    'cues' in v;
+  if (!hasExtended) {
+    return { ref: cfg.ref, fps: cfg.fps };
+  }
   return {
-    ref: typeof v.ref === 'string' ? v.ref : null,
-    fps: typeof v.fps === 'number' && Number.isFinite(v.fps) && v.fps > 0 ? v.fps : 30,
+    ref: cfg.ref,
+    fps: cfg.fps,
+    offsetS: cfg.offsetS,
+    ...(cfg.durationS !== undefined ? { durationS: cfg.durationS } : {}),
+    ...(cfg.widthPx !== undefined ? { widthPx: cfg.widthPx } : {}),
+    ...(cfg.heightPx !== undefined ? { heightPx: cfg.heightPx } : {}),
+    blackoutOnEstop: cfg.blackoutOnEstop,
+    blackoutWhenStopped: cfg.blackoutWhenStopped,
+    fitMode: cfg.fitMode,
+    cues: cfg.cues,
   };
 }
 

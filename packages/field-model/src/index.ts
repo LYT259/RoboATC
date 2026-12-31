@@ -761,5 +761,7 @@ export * from './stageZones.ts';
 export * from './perimeter.ts';
 // Stage 2 §10.24 动态巡边自检闭环纯核心状态机与确定性排练驱动
 export * from './perimeterCheck.ts';
+// §10.11 真实视频同步播放、元数据校验、视频卡点与独立舞台 LED 大屏同步协议
+export * from './videoTrack.ts';
 // §10.24 演出工程文件四要素（实现在 showFile.ts,经此统一出口）
 export * from './showFile.ts';
