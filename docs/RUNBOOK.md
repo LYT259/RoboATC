@@ -1,117 +1,165 @@
 [简体中文](./RUNBOOK.zh-CN.md) | **English**
 
-# RoboATC Show-Day Runbook (§10.8-1)
+# RoboATC Show-Day Runbook
 
-> Written for the operator on show day. Goal: follow it in order for a safe start; when something breaks, walk the decision tree.
-> First edition 2026-08-26; iterated with every rehearsal/show — tool gaps found while writing go into the gap list at the end.
+Operational checklist and failure decision trees for show day. Follow the sections in order for a safe start; when an alert fires, use the decision trees below.
+
+> **Real-hardware boundary**: Simulator, multi-DS, wired LAN monitoring, media sync, and 30 GUI smoke suites pass end-to-end. On real roboRIO hardware, read-only NT4 telemetry has been verified; live motor enable, Safety Ladder progression, dynamic perimeter checks on a real stage, and multi-robot wired-LAN runs are **pending real-robot bench testing**. Keep dry-test lock on until bench checks pass.
 
 ---
 
-## 1. Setup checklist (the day before)
+## 1. Day-Before Setup Checklist
 
 | # | Item | Action | Verify |
 |---|---|---|---|
-| 1 | Show Mac | Fully charged + power adapter | Battery ≥80% |
-| 2 | RoboATC app | Double-click to open (first install: docs/RELEASE.md, three channels) | First-run wizard appears → "Get started" |
-| 3 | Network permission | macOS prompt on first robot connection → **Allow** | Preflight panel shows multi-DS ✓ |
-| 4 | Multiple IPs (real-robot mode) | `sudo ./scripts/setup-aliases.sh add` | Output shows 6 aliases OK |
-| 5 | Backup | Export the latest show bundle (editor → save bundle) to a USB stick | File on the stick |
-| 6 | AdvantageScope (optional fallback) | Installed; aggregation forwarder `npm run aggregate` works | AS connects to ws://<console-IP>:15810 |
-
-## 2. Show-day preflight (30 minutes before)
-
-1. **Open RoboATC** → wait for backends to auto-start (green dots for "simulated robots" and "multi-DS" in the top panel)
-2. **Click "Preflight"** → check each item:
-   - [ ] multi-DS connected ✓
-   - [ ] Robots online 6/6 ✓
-   - [ ] Battery voltage (yellow ⚠ <11.5 V: watch; red ✗ <11.0 V: swap battery)
-   - [ ] Robots at start (each ≤0.15 m from its path start)
-   - [ ] Free disk ≥5 GB
-   - [ ] No collision warnings (if any → fix in the editor, re-check)
-   - [ ] Recording buffer clean (previous take exported or none)
-3. **Enter show mode** (🎭 button → confirm):
-   - Speed locked to 1.0×, path editing hidden, e-stop button prominent
-
-## 3. Starting the show
-
-1. Confirm everyone is in the safe zone
-2. Click **"Start Show"** — all six robots start together; recording starts automatically
-3. Available during the show:
-   - **Hold** (clock freezes, robots hold position)
-   - **Resume**
-   - **End Show** (full stop + disable)
-   - **E-stop** (red button on any robot card, latching; release via "Clear e-stop")
-   - **N-key cue note** (rehearsal note, visible in replay)
-
-## 4. After the show
-
-1. **Export log** (JSONL) + **export WPILOG** (opens directly in AdvantageScope) + **show report** (Markdown)
-2. Export before quitting (closing with unexported data triggers an intercept prompt)
+| 1 | Master host (Mac/Linux) | Charged + AC power connected; disable auto-sleep | Battery >= 80%, display awake |
+| 2 | RoboATC app | Launch desktop app (install channels in [RELEASE.md](./RELEASE.md) / [linux/setup.en.md](./linux/setup.en.md)) | App starts clean; sidecars ready |
+| 3 | macOS network permission | Allow **Local Network** prompt on first connection (not required on Linux) | Preflight shows `multi-DS` green |
+| 4 | Real-robot IP aliases | Multi-robot macOS: `sudo ./scripts/setup-aliases.sh add <iface> <teams...>` (single-robot bench config may use `"localAddress": "0.0.0.0"`) | `status` shows `OK` for every team |
+| 5 | Guest robots (if any) | Complete [Guest Robot Onboarding](./guest-robot-onboarding.md): real tape-measured bumpers + `settings.json` + OBB margin check (`>= 0.15 m`) | Zero bumper/zone conflicts |
+| 6 | Wired LAN stations (`5900`) | Start `multi-ds` with `--lan-host <ip> --lan-port 5900 --lan-token <secret> --lan-cidr <subnet>`; open Director/Backstage views (`?lanRole=director&lanUrl=...&lanToken=...`) | All stations appear online; test one-click E-Stop |
+| 7 | Physical keypad / WebHID | Plug in USB numpad, macro pad, or WebHID button board; verify key map in Radar panel | `F12` / `Numpad0` / `Space` latch E-Stop; priority A/B respond |
+| 8 | Audio, video & stage LED | Import local audio/video, verify offsets & cues, open `?stageVideo=1` on the LED output display (`F` for fullscreen) | Sync follows clock; E-Stop triggers instant black screen |
+| 9 | Backup & fallback | Save show bundle (`roboatc-show-bundle`) to USB stick; verify `npm run aggregate` (`:15810`) if using AdvantageScope | Bundle on USB; AS connects |
 
 ---
 
-## 5. Failure decision trees
+## 2. Show-Day Preflight (30 Minutes Before Doors)
 
-### R0X offline / lost
+1. **Open RoboATC** and check top status indicators for `multi-DS` (`127.0.0.1:5899`), NT4 robot links (`5810`), and wired-LAN stations (`5900`, if enabled).
+2. **Verify stage four zones** in the Radar view:
+   - Confirm `safety` ring matches physical staff barriers (robots strictly forbidden).
+   - Confirm `interaction` speed cap and `entry-exit` boundaries match venue briefing (field-confirmed on real robots; never use unverified speeds near an audience).
+3. **Verify Safety Ladder & Dry-Test Lock**:
+   - During wiring or robot placement, keep **Dry-test lock** ON.
+   - For first movement after power-up or code changes, step cleanly through `P1` (5%) → `P2` (25%) → `P3` (100% of `1.5 m/s` cap).
+4. **Run Dynamic Low-Speed Perimeter Check** (Preflight hard gate):
+   - Clear the stage floor; staff stay inside the outer `safety` ring.
+   - Start the perimeter check (`static_check → running_loop → returning`).
+   - Confirm every active robot completes the inner-boundary loop with zero safety-zone intrusions, zero spacing violations, and returns to its start pose.
+5. **Review Preflight Panel** (all items green before start):
+   - [ ] `multi-DS` connected
+   - [ ] Safety Ladder at intended show tier
+   - [ ] Show-file four elements present (paths, audio, video, perimeter)
+   - [ ] Dynamic perimeter self-check passed (`passed`, 100% of active fleet)
+   - [ ] All active robots online and within `0.15 m` of path start
+   - [ ] Battery voltage healthy (`<11.5 V` warn; `<11.0 V` swap battery before start)
+   - [ ] Zero path / OBB / stage-zone violations
+   - [ ] Free disk space `>= 5 GB` (`<1 GB` blocks recording)
+   - [ ] Previous recording exported or buffer clean
+6. **Enter Show Mode** (optional lock): forces `1.0x` playback rate, hides path editing, keeps global E-Stop prominent.
+
+---
+
+## 3. Running the Show
+
+1. Confirm all people are behind the `safety` zone boundary and LED window (`?stageVideo=1`) shows clean standby black.
+2. Click **Start Show** — all robots start on the shared show clock; audio, video, and automatic recording start in sync.
+3. Live controls during the show:
+   - **Hold / Resume**: freezes or resumes the show clock (and synced media) while robots hold position.
+   - **Conflict prediction & priority dispatch**: when a vision task (such as YOLO pickup) causes a predicted intersection, the radar highlights the conflict point and ETA countdown.
+     - If you do not press priority in time, both robots decelerate and stop before the conflict point.
+     - Press **Priority A** (`Numpad+` / `Q`) or **Priority B** (`Numpad-` / `E`) on the keypad or screen deck. The yielding robot waits, then auto-resumes once the priority robot clears the conflict zone.
+   - **Stalled intake / task switch**: select the robot (`Numpad1`–`6` / `1`–`6`) and press **Cancel intake & switch task** (`Numpad*` / `X`).
+   - **Single-robot stop** (only when `--enable-single-stop` is enabled): select robot and press `Numpad.` / `S`. Isolated from global E-Stop; never auto-resumes.
+   - **Global E-Stop**: `Space`, `F12`, `Numpad0`, WebHID E-Stop, or the E-Stop button on **any** master/director/backstage/observer terminal. Latches immediately across the entire fleet and blacks out the stage LED window.
+   - **`N` key**: drop a timestamped rehearsal cue note into the log.
+   - **End Show**: full stop + disable.
+
+> **Critical rule**: Yield auto-resume **never** applies after global E-Stop or single-robot stop. Clearing E-Stop requires explicit master confirmation (`confirmed: true`) and leaves robots `disabled` until manually re-enabled.
+
+---
+
+## 4. After the Show
+
+1. Export the **JSONL log**, **WPILOG** (opens in AdvantageScope), and **Show Report** (Markdown) from **Recordings**.
+2. Export a **Diagnostic Bundle** if any fault or link drop occurred.
+3. Quitting with unexported data triggers a safeguard prompt; export before closing.
+4. Keep robots disabled and remove power before handling mechanisms.
+
+---
+
+## 5. Failure Decision Trees
+
+### Robot offline / lost
 ```
-Card shows "lost"
+Card or radar shows robot offline
 ├── Was the robot moving?
-│   └── Yes → it stops by itself (safety chain; don't panic)
-├── Check robot-side power / ethernet / radio LEDs
-├── Restart the robot (power-cycle the roboRIO)
-│   └── After recovery the card returns to "disabled" → re-enable → at-start → restart (or resume from segment)
-└── Unrecoverable → use segment-rehearsal mode to skip that robot; the rest continue
+│   └── Yes → robot stops on its own (clock loss >750 ms + DS watchdog)
+├── Check power breaker, Ethernet/radio LEDs, and IP route (numeric IP, no .local)
+├── Power-cycle roboRIO if needed
+│   └── After reconnect: card returns to "disabled" → re-verify pose → segment rerun or restart
+└── Unrecoverable → park robot off stage, remove from active fleet, re-run Preflight
 ```
 
-### multi-DS lost
+### Global E-Stop latched (or roboRIO refuses to clear E-Stop)
 ```
-Top bar shows "multi-DS not connected"
-├── In the Tauri shell → panel: Stop, then Start
-├── Browser dev mode → restart `npm run ds` in a terminal
-└── Still failing → check port 5899: lsof -i :5899
-```
-
-### Console crash / white screen
-```
-UI white screen or unresponsive
-├── Robots have stopped themselves (clock loss >750 ms → full stop — safety chain guarantees it)
-├── Reopen RoboATC → edits auto-recover (localStorage autosave)
-├── Preflight → re-arm → resume from the current segment (time does not rewind)
-└── Data was recorded in memory in real time; if unexported after restart → intercept prompt → export
+Global E-Stop active (latched across all robots; LED window blacked out)
+├── Confirm stage is physically clear and identify why E-Stop was triggered
+├── On Master console only: explicit two-step Clear E-Stop (confirmed: true)
+│   └── Robots return to "disabled" (never auto-enable or auto-resume)
+└── If a specific roboRIO image stays E-Stopped after restartCode:
+    ├── Localhost 5899 master fallback: issue confirmed rebootRio (Request 0x08, 1.5 s pulse)
+    └── Or physically power-cycle the roboRIO, wait for link + disabled state, then re-run Preflight
 ```
 
-### Clock-jump warning
+### `multi-DS` process lost (`5899`)
 ```
-Robot fault shows "clock jump"
-├── This is the jump guard working correctly (not a bug) — the robot holds position
-├── Check whether the console Mac slept or stalled
-└── After clearing: stop → arm → start (the only fault-reset path)
+Console shows "multi-DS disconnected"
+├── Robots have stopped (20 ms DS heartbeat stopped → NetComm watchdog cut output)
+├── Desktop Tauri app → backend panel: Stop, then Start
+├── Browser dev mode → restart `npm run ds` in terminal
+└── Port conflict → check listeners: lsof -i :5899 -i :5900
 ```
 
-### Low battery
+### Wired LAN station disconnected (`5900`)
 ```
-Preflight or a card shows <11.0 V
-├── Before the show → swap battery, re-position
-└── During the show → decide by remaining runtime: short acts can finish; swap between segments for long ones
+Director / Backstage station shows heartbeat lost
+├── Master console and show continue safely (observer drops never refresh or break master)
+├── Check Ethernet cable, switch port, pairing token, and --lan-cidr subnet
+└── Note: even if the master UI disconnects, an already-connected 5900 station can still trigger global E-Stop on multi-DS
+```
+
+### Stage LED window blacked out or out of sync (`?stageVideo=1`)
+```
+LED window switches to pure black
+├── Check reason: E-Stop latched? Show stopped? Blackout cue active? Master disconnected >2.5 s?
+├── If unintentional disconnect → reopen or refresh ?stageVideo=1 from Master (same origin)
+└── Never bypass fail-closed blackout during an active E-Stop
+```
+
+### Console UI crash / white screen
+```
+Master UI unresponsive or closed
+├── Robots stop automatically (multi-DS 2 s grace timer disables fleet; >750 ms clock loss stops motion)
+├── Reopen RoboATC → edits recover from autosave; crash recovery banner prompts export if needed
+└── Re-run Preflight → re-arm → resume from the current segment
+```
+
+### Clock-jump warning or zone violation fault
+```
+Robot reports "clock jump" or "safety zone violation"
+├── Safety chain worked as designed — robot stopped or held position
+├── For clock jump: check host CPU stall or sleep settings
+├── For zone violation: inspect stage zone polygon vs. real robot odometry/bumper constants
+└── Recovery: stop → fix root cause → re-verify perimeter/Preflight → arm → start
+```
+
+### Low battery (`<11.0 V`)
+```
+Preflight or telemetry shows <11.0 V
+├── Before show → swap battery, re-place robot within 0.15 m of start, re-verify Preflight
+└── During show → finish only if short segment and voltage stays above brownout; otherwise hold/end show and swap
 ```
 
 ---
 
-## 6. Suggested staffing
+## 6. Suggested Staffing
 
 | Role | Count | Duties |
 |---|---|---|
-| Operator | 1 | Runs the console (start/hold/e-stop) |
-| Observer | 1 | Watches the field; verbally calls e-stop to the operator |
-| Mechanic | 1 | Robot placement / battery swaps / physical e-stop (red button in the driver station) |
+| Master Operator | 1 | Runs Master console, Preflight, perimeter check, keypad priority dispatch, Start/Hold/E-Stop |
+| Director / Backstage Monitor | 1–2 | Watches wired-LAN `5900` read-only view, cues stage/AV, holds independent one-click E-Stop |
+| Field Safety / Mechanic | 1+ | Stays inside outer `safety` ring, handles robot placement, battery swaps, and physical E-Stop |
 
-> Physical e-stop > software e-stop: at any moment the mechanic can press the robot's physical e-stop button directly.
-
----
-
-## Gap list (tool gaps found while writing this → source of the next real-feature batch)
-
-- [ ] Segment rehearsal has no dedicated UI entry (currently "deploy rehearsal" + per-robot enable combined; acceptable but not one-click)
-- [ ] Robot-side log download (roboRIO WPILOG pull) — Phase 4
-- [ ] One-click scene recovery after a crash (today manual: reopen → preflight → arm → start) — Phase 4
-- [ ] Link-quality panel (latency/loss visualization) — Phase 4
+Physical E-Stop always overrides software E-Stop. Any crew member may stop the show immediately if safety is in doubt.
