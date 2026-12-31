@@ -115,15 +115,15 @@ sudo tcpdump -i <iface> -s 0 -w bench-8810-official-ds.pcap \
 1. 记录车上原有程序的仓库版本与备份方式，确保测试后可原样恢复。
 2. 核对 `robot/roboatc-robot/`：
    - 底层驱动保持纯数学桩 `KinematicDrive`，**不接入任何真实电机控制器或气动输出**；
-   - 队号已配置为 `8810`（`.wpilib/wpilib_preferences.json` 与 `Constants.TEAM_NUMBER`）。
+   - 队号默认在 `robot/roboatc-robot/gradle.properties` 中设为 `teamNumber=8810`，构建期由 `build.gradle` 注入 `BuildConfig.TEAM_NUMBER`（不再手工双写常量）；运行时按 `roboatc.teamNumber` 系统属性 → 真机 `RobotController.getTeamNumber()` → 构建注入值顺序解析；如需临时覆盖队号，直接在 Gradle 命令后附加 `-PteamNumber=8810`（或目标队号）。
 3. 本机先跑单测与编译：
    ```bash
    cd robot/roboatc-robot
-   JAVA_HOME="$HOME/wpilib/2026/jdk" ./gradlew test compileJava
+   JAVA_HOME="$HOME/wpilib/2026/jdk" ./gradlew test compileJava -PteamNumber=8810
    ```
 4. 获现场负责人明确授权后执行部署：
    ```bash
-   JAVA_HOME="$HOME/wpilib/2026/jdk" ./gradlew deploy
+   JAVA_HOME="$HOME/wpilib/2026/jdk" ./gradlew deploy -PteamNumber=8810
    ```
 
 ### 6.2 NT4 只读探针首验

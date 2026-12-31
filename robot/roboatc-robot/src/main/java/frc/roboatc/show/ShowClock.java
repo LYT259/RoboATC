@@ -5,6 +5,7 @@ import edu.wpi.first.networktables.PubSubOption;
 import edu.wpi.first.networktables.StringSubscriber;
 import frc.roboatc.Constants;
 import frc.roboatc.Robot;
+import java.util.function.DoubleSupplier;
 
 /**
  * 演出时钟消费端（show-protocol ShowClockSample 的机器人侧实现）。
@@ -29,18 +30,35 @@ public final class ShowClock {
     private String fault = "";
 
     private final StringSubscriber sub;
+    private final DoubleSupplier localTimeSupplier;
 
     public ShowClock(NetworkTableInstance nt) {
-        sub = nt.getStringTopic(Constants.clockTopic())
+        this(nt, Robot::localTime);
+    }
+
+    ShowClock(NetworkTableInstance nt, DoubleSupplier localTimeSupplier) {
+        this.sub = nt == null ? null : nt.getStringTopic(Constants.clockTopic())
             .subscribe("{}", PubSubOption.periodic(0.02));
+        this.localTimeSupplier = localTimeSupplier;
+    }
+
+    /** 无 NT 构造器（供单测注入虚拟时钟与直接喂样本） */
+    ShowClock(DoubleSupplier localTimeSupplier) {
+        this(null, localTimeSupplier);
     }
 
     /** 每 20ms 调一次:读最新样本,更新时钟状态 */
     public void tick() {
+        if (sub == null) return;
         for (var msg : sub.readQueue()) {
             // 本地到样时刻（FPGA 秒）;msg.timestamp 是主控对我方时基的估计值,仅诊断
-            handleSample(msg.value, Robot.localTime());
+            handleSample(msg.value, localTimeSupplier.getAsDouble());
         }
+    }
+
+    /** 供单测直接注入时钟样本 */
+    void acceptSample(String json, double localArrivalS) {
+        handleSample(json, localArrivalS);
     }
 
     private void handleSample(String json, double localArrivalS) {
@@ -74,7 +92,7 @@ public final class ShowClock {
     /** 当前演出时钟（秒;样本间本地推进） */
     public double tShowS() {
         if (running && lastSampleLocalTime >= 0 && !faulted) {
-            double localNow = Robot.localTime();
+            double localNow = localTimeSupplier.getAsDouble();
             double elapsed = Math.max(0, localNow - lastSampleLocalTime);
             return lastSampleTShowS + elapsed;
         }
@@ -87,7 +105,7 @@ public final class ShowClock {
     /** 时钟新鲜（<750ms 内有样本） */
     public boolean isFresh() {
         return lastSampleLocalTime >= 0
-            && Robot.localTime() - lastSampleLocalTime < Constants.CLOCK_TIMEOUT_S;
+            && localTimeSupplier.getAsDouble() - lastSampleLocalTime < Constants.CLOCK_TIMEOUT_S;
     }
 
     /** 主控 stop 时调（由 ShowCoordinator 检测 STOPPED 状态触发）：
