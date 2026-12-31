@@ -469,4 +469,48 @@ describe('perimeter —— 越界与非法巡边反例（必须失败关闭）',
       assert.ok(p.xM <= 4.3 - robotCircumradiusM(DEFAULT_FOOTPRINT) + 1e-3, `绕行点不应钻入窄缝: x=${p.xM}`);
     }
   });
+
+  it('安全阶梯 P1 / P2 / P3 生成巡边闭环：按 LADDER_SCALE 缩放航点速度且全部通过车身与限速校验（Fixes #43）', () => {
+    const zones = createDefaultStageZones(DEFAULT_STAGE, {
+      perimeterMaxSpeedMps: 0.5,
+      interactionMaxSpeedMps: 0.4,
+    });
+    const cases = [
+      { level: 'P1' as const, scale: 0.05 },
+      { level: 'P2' as const, scale: 0.25 },
+      { level: 'P3' as const, scale: 1.0 },
+    ];
+    for (const { level, scale } of cases) {
+      const res = generatePerimeterPaths([9001, 9002], DEFAULT_STAGE, {
+        stageZones: zones,
+        ladderLevel: level,
+      });
+      assert.equal(res.verification.ok, true, `${level} 巡边应通过校验：${res.verification.errors.join('; ')}`);
+      assert.equal(res.maxSpeedMps, Number((0.5 * scale).toFixed(6)));
+      for (const r of res.verification.robots) {
+        assert.equal(r.ok, true);
+        assert.equal(r.closedLoop, true);
+        assert.ok(
+          r.maxObservedSpeedMps <= 0.5 * scale + 1e-3,
+          `${level} 观测峰值速度 ${r.maxObservedSpeedMps} 超出 ${0.5 * scale}m/s`,
+        );
+      }
+      // 互动区段应同时遵守 interactionMaxSpeedMps * scale 更严上限
+      const p1Reverify = verifyPerimeterPath(res.paths[0]!, zones, {
+        stage: DEFAULT_STAGE,
+        ladderLevel: level,
+      });
+      assert.equal(p1Reverify.ok, true);
+    }
+
+    // 非法 ladderLevel 必须 fail-closed 抛错
+    assert.throws(
+      () =>
+        generatePerimeterPaths([9001], DEFAULT_STAGE, {
+          stageZones: zones,
+          ladderLevel: 'P99' as unknown as 'P1',
+        }),
+      /阶梯档位非法/,
+    );
+  });
 });
