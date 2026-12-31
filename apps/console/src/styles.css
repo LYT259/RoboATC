@@ -3037,7 +3037,8 @@ html[dir="rtl"] .step-arrow { transform: scaleX(-1); }
 /* ============================================================
    §10.11 音乐同步播放、波形进度与卡点（Cue）面板
    ============================================================ */
-.audio-panel {
+.audio-panel,
+.showcase-template-panel {
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--bg-panel);
@@ -3048,7 +3049,8 @@ html[dir="rtl"] .step-arrow { transform: scaleX(-1); }
   margin-top: 8px;
 }
 
-.audio-panel-head {
+.audio-panel-head,
+.showcase-template-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -3056,14 +3058,16 @@ html[dir="rtl"] .step-arrow { transform: scaleX(-1); }
   flex-wrap: wrap;
 }
 
-.audio-panel-title {
+.audio-panel-title,
+.showcase-template-title {
   display: flex;
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
 }
 
-.audio-panel-title h3 {
+.audio-panel-title h3,
+.showcase-template-title h3 {
   margin: 0;
   font-size: 13px;
   font-weight: 600;
