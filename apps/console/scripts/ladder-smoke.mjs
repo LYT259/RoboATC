@@ -5,7 +5,7 @@
  *  2 Preflight 档位显示 + 升档确认 P2
  *  3 running 态禁升降
  */
-import { launchChromium, openPrefsSection } from './smoke-browser.mjs';
+import { launchChromium, openPrefsSection, passPerimeterGate } from './smoke-browser.mjs';
 import { readFileSync } from 'node:fs';
 
 let pass = 0, fail = 0;
@@ -65,6 +65,7 @@ await page.locator('.workspace-nav .rail-btn', { hasText: '机器' }).click(); /
 await page.locator('.rm-connect-all').click();
 for (let i = 0; i < 40; i++) { if (await page.locator('.robot-card[data-live="true"]').count() >= 6) break; await page.waitForTimeout(500); }
 await page.locator('.workspace-nav .rail-btn', { hasText: '现场演控' }).click(); // Workspace 六页导航
+await passPerimeterGate(page);
 await page.getByRole('button', { name: '启动演出' }).click();
 await page.waitForTimeout(1500);
 const upBtn = page.getByRole('button', { name: /升档|降回/ });

@@ -2,7 +2,7 @@
  * 批次 2 冒烟:航点事件编辑(设置炮塔事件→导出含 event) + 规划偏差显示(演出中)。
  * 前置:dev+sim+ds。运行:node scripts/batch2-smoke.mjs
  */
-import { launchChromium, openEditToolsGroup } from './smoke-browser.mjs';
+import { launchChromium, openEditToolsGroup, passPerimeterGate } from './smoke-browser.mjs';
 import { readFileSync } from 'node:fs';
 
 let pass = 0, fail = 0;
@@ -55,6 +55,7 @@ await page.getByRole('button', { name: '恢复演示' }).click();
 await page.locator('.workspace-nav .rail-btn', { hasText: '现场演控' }).click(); // 退出编辑=侧栏切页
 
 // ---- 2. 规划偏差:演出中显示 ----
+await passPerimeterGate(page);
 await page.getByRole('button', { name: '启动演出' }).click();
 await page.locator('.badge.rec').waitFor({ timeout: 3000 });
 await page.waitForTimeout(1500);

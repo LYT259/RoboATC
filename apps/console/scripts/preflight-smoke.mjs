@@ -3,7 +3,7 @@
  * 断开多-DS 后端面板不变红（在线掉为 warn/fail）——用停止 sim 的方式验证降级路径。
  * 前置：dev+sim+ds。运行：node scripts/preflight-smoke.mjs
  */
-import { launchChromium } from './smoke-browser.mjs';
+import { launchChromium, passPerimeterGate } from './smoke-browser.mjs';
 
 let pass = 0, fail = 0;
 const ok = (name, cond, detail = '') => {
@@ -35,10 +35,19 @@ ok('multi-DS ✓', items.some((x) => x.includes('multi-DS 连接') && x.includes
 ok('机器人在线 ✓', items.some((x) => x.includes('6/6') && x.includes('✓')));
 ok('电池有读数', items.some((x) => x.includes('电池电压') && /V/.test(x)));
 ok('场地+路径 ✓', items.some((x) => x.includes('场地：') && x.includes('✓')));
-const fails = marks.filter((m) => m === '✗').length;
+const failsBefore = marks.filter((m) => m === '✗').length;
+const gateBefore = await page.locator('[data-testid="preflight-gate-banner"]').getAttribute('data-gate');
+ok(`未巡边时仅动态巡边项阻断（1✗ / blocked）`, failsBefore === 1 && gateBefore === 'blocked', `fails=${failsBefore} gate=${gateBefore}`);
+
+// 经真实 UI 跑通全队动态巡边自检闭环 → 门禁自动解锁翻绿
+await passPerimeterGate(page);
+await page.waitForTimeout(300);
+const marksAfter = await page.locator('.preflight-list .pf-mark').allTextContents();
+const fails = marksAfter.filter((m) => m === '✗').length;
 const summary = await page.locator('.preflight-head span').textContent();
-// 闸门升级后多了磁盘/就位两项,quota 口径或就位状态可能给 ⚠——断言只要求无 ✗
-ok(`汇总无 ✗（${(summary ?? '').trim()}）`, fails === 0, summary);
+const gateAfter = await page.locator('[data-testid="preflight-gate-banner"]').getAttribute('data-gate');
+// 闸门升级后多了磁盘/就位两项,quota 口径或就位状态可能给 ⚠——断言要求巡边通过后无 ✗ 且门禁放行
+ok(`巡边通过后汇总无 ✗ 且门禁放行（${(summary ?? '').trim()}）`, fails === 0 && gateAfter === 'ready', `${summary} gate=${gateAfter}`);
 
 await browser.close();
 console.log(`\n结果: ${pass} 通过 / ${fail} 失败`);

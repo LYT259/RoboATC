@@ -2,7 +2,7 @@
  * 批次 1 冒烟:排练速度缩放/演出模式锁/CSV 导出/打点笔记/一键回位按钮/Preflight 闸门项。
  * 前置:dev+sim+ds。运行:node scripts/batch1-smoke.mjs
  */
-import { launchChromium } from './smoke-browser.mjs';
+import { launchChromium, passPerimeterGate } from './smoke-browser.mjs';
 import { readFileSync } from 'node:fs';
 
 let pass = 0, fail = 0;
@@ -54,6 +54,7 @@ await page.locator('.rehearsal-panel').waitFor();
 ok('一键回位按钮', (await page.getByRole('button', { name: /一键回位/ }).count()) === 1);
 
 // ---- 5. 开演 + N 打点 + CSV 导出含 note ----
+await passPerimeterGate(page);
 await page.getByRole('button', { name: '启动演出' }).click();
 await page.locator('.badge.rec').waitFor({ timeout: 3000 });
 ok('开演自动锁定(编辑入口禁用)', await page.locator('.workspace-nav .rail-btn', { hasText: '路径编排' }).isDisabled());

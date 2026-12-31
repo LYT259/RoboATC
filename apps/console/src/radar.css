@@ -1185,6 +1185,20 @@ svg.radar-stage.zone-tool-polygon {
   color: var(--bad);
 }
 
+.atc-progress-track {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(127, 127, 127, 0.22);
+  overflow: hidden;
+}
+
+.atc-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent, #2f81f7);
+  transition: width 120ms ease;
+}
+
 /* ---- 实体按键板 / 外接数字小键盘 / 宏键盘 / WebHID 映射面板 ---- */
 .kp-panel {
   display: flex;

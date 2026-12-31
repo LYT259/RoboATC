@@ -26,6 +26,8 @@ import type { Strings } from './ui-strings';
 import { Preferences } from './Preferences';
 import { FieldMapDialog } from './FieldMapDialog';
 import { PreflightPanel, buildPreflight, TelemetryTable, TopicBrowser } from './PreflightPanel';
+import { PerimeterCheckPanel } from './PerimeterCheckPanel';
+import { usePerimeterVerification } from './usePerimeterVerification';
 import { FirstRunGuide, shouldShowFirstRun } from './FirstRunGuide';
 import { FieldBackdrop, FieldGrid } from './FieldBackdrop';
 import { useFieldMap } from './useFieldMap';
@@ -482,7 +484,17 @@ export function App() {
     [sendCommand],
   );
 
-  const show = useShow(publishClock, sendShowCommand, teams, activeShow.durationShowUs, activeShow.id, recorder.pushShowEvent, editorPaths);
+  const perimeterLiveClockRef = useRef(false);
+  const publishShowClock = useCallback(
+    (sample: { tMonotonicUs: number; tShowUs: number; running: boolean }) => {
+      // 实机 NT4 巡边接管演出时钟期间，避免 useShow 空闲态（running=false）10Hz 反向覆盖 /roboatc/clock
+      if (perimeterLiveClockRef.current && !sample.running) return;
+      publishClock(sample);
+    },
+    [publishClock],
+  );
+
+  const show = useShow(publishShowClock, sendShowCommand, teams, activeShow.durationShowUs, activeShow.id, recorder.pushShowEvent, editorPaths);
   showPhaseRef.current = show.phase;
   showStopRef.current = show.stop;
   const showHoldRef = useRef(show.hold);
@@ -576,6 +588,37 @@ export function App() {
   });
   radarEstopRef.current = radarDispatch.triggerGlobalEstop;
   const globalEstopLatched = anyEstop || radarDispatch.snapshot.estop.latched;
+
+  const perimeter = usePerimeterVerification({
+    showId: activeShow.id || 'stage-show',
+    fieldMap: fieldMap.map,
+    stageZones: radarDispatch.stageZones,
+    activeTeams: activeRobots,
+    liveRobots: robots,
+    dsMap: multiDs.robots,
+    multiDsConnected: multiDs.connected,
+    dryTestLocked: dryTest,
+    globalEstopLatched,
+    readonlyMode: readonlyLanStation || radarDispatch.readonlyMode,
+    showRunning: show.phase !== 'idle',
+    ladderLevel: ladder,
+    sendShowCommand,
+    publishClock,
+    sendMultiDs: multiDs.send,
+  });
+  const perimeterReady = perimeter.readyToStart;
+  perimeterLiveClockRef.current = perimeter.isLiveClockActive;
+
+  // 将权威动态巡边自检快照同步至雷达界面与 5900 lan-monitor 快照
+  const syncPerimeterRef = useRef(radarDispatch.syncPerimeterSummary);
+  syncPerimeterRef.current = radarDispatch.syncPerimeterSummary;
+  useEffect(() => {
+    syncPerimeterRef.current(
+      perimeter.summary,
+      perimeter.snapshot.state === 'running',
+      perimeter.simulatedPoses,
+    );
+  }, [perimeter.summary, perimeter.snapshot.state, perimeter.simulatedPoses]);
   // Fixes #16：任何外部/远程终端（5900 导演/后台或底层 multi-DS）触发全场急停时，主控必须同步停止演出时钟与录制
   useEffect(() => {
     if (!globalEstopLatched) return;
@@ -905,9 +948,10 @@ export function App() {
   }, [editMode, editor]);
 
   /** 开演（§3a:自动进入演出模式锁——强制 1.0×、禁编辑调参;结束回 idle 自动解锁。
-   *  排练走 lock=false,保持可回编辑器） */
+   *  正式开演（lock=true）强制受 Preflight 动态巡边自检门禁保护（fail-closed）；排练走 lock=false） */
   const startShow = (lock = true): void => {
     if (dryTest || show.phase !== 'idle' || replayActive || globalEstopLatched) return; // 干测试/急停锁:使能路径函数级拦截（按钮禁用之外的双保险）
+    if (lock && !perimeterReady) return; // Stage 2 §10.24 动态巡边门禁：未全部通过绝对阻断开演
     // 上一场未导出 → 先自动救出再清缓冲（联排连跑多场不丢日志）
     if (recorder.lineCount > 0 && !recorder.exported) {
       const t = recorder.exportText();
@@ -1015,6 +1059,7 @@ export function App() {
       if (live < robots.length) issues.push(`在线 ${live}/${robots.length}`);
       if (editor.violations.length > 0) issues.push(`碰撞 ${editor.violations.length} 对`);
       if (fourIssues.length > 0) issues.push(`四要素缺 ${fourIssues.length} 项`);
+      if (!perimeterReady) issues.push(`动态巡边自检未通过（${perimeter.snapshot.state}）`);
       return issues.length === 0 ? '预检全绿:可开演' : `预检告警:\n${issues.join('\n')}`;
     },
     onSmoothPath: (robot: number): string | null => {
@@ -1209,6 +1254,7 @@ export function App() {
 
       {preflightOpen && !editMode && !replayActive && (
         <PreflightPanel
+          perimeterReady={perimeterReady}
           checks={buildPreflight({
             S,
             multiDsConnected: multiDs.connected,
@@ -1224,7 +1270,16 @@ export function App() {
             robotsAtStart: atStartCount,
             ladderLevel: ladder,
             fourElementIssues: fourIssues,
+            perimeterSnapshot: perimeter.snapshot,
+            perimeterSummary: perimeter.summary,
+            activeTeams: activeRobots,
           })}
+        />
+      )}
+      {preflightOpen && !editMode && !replayActive && (
+        <PerimeterCheckPanel
+          perimeter={perimeter}
+          readonlyMode={readonlyLanStation || radarDispatch.readonlyMode}
         />
       )}
       {preflightOpen && !editMode && !replayActive && (
@@ -1343,6 +1398,7 @@ export function App() {
       {!replayActive && !editMode && view === 'perform' && performView === 'radar' && (
         <RadarDispatchView
           dispatch={radarDispatch}
+          perimeter={perimeter}
           map={fieldMap.map}
           unit={unit}
           zoomed={zoomed}
@@ -1971,8 +2027,9 @@ export function App() {
             {show.phase === 'idle' ? (!editMode && (view === 'perform' || view === 'checks') ? (
               <button
                 className="show-start"
-                disabled={dryTest || globalEstopLatched}
-                title={dryTest ? S.dryReason : undefined}
+                data-perimeter-ready={perimeterReady ? 'true' : 'false'}
+                disabled={dryTest || globalEstopLatched || !perimeterReady}
+                title={dryTest ? S.dryReason : globalEstopLatched ? S.stopAll : !perimeterReady ? S.pfGateBlockedTip : undefined}
                 onClick={() => startShow()}
               >
                 {S.startShow}

@@ -1363,6 +1363,251 @@ li.pf-warn { background: var(--warn-soft); }
   color: var(--text-dim);
 }
 
+/* Stage 2: Preflight 开演硬门禁横幅与动态巡边自检闭环面板 */
+.preflight-gate-banner {
+  margin: 8px 0 6px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12.5px;
+}
+
+.preflight-gate-banner.is-blocked {
+  border-color: var(--bad-border);
+  background: var(--bad-soft);
+  color: var(--bad);
+}
+
+.preflight-gate-banner.is-ready {
+  border-color: var(--ok-border, rgba(62, 232, 158, 0.45));
+  background: var(--ok-soft, rgba(62, 232, 158, 0.12));
+  color: var(--ok);
+}
+
+.preflight-gate-reasons {
+  font-size: 11.5px;
+  color: var(--text);
+  opacity: 0.92;
+}
+
+.perim-panel {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-panel);
+  padding: 12px 14px;
+  margin: 10px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.perim-panel.is-compact {
+  padding: 10px 11px;
+  margin: 0;
+  gap: 8px;
+}
+
+.perim-panel.state-failed,
+.perim-panel.state-aborted {
+  border-color: var(--bad-border);
+}
+
+.perim-panel.state-passed {
+  border-color: var(--ok-border, rgba(62, 232, 158, 0.45));
+}
+
+.perim-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.perim-head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.perim-head h3 {
+  margin: 0;
+  font-size: 13.5px;
+}
+
+.perim-gate-chip {
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+}
+
+.perim-gate-chip.blocked {
+  color: var(--bad);
+  background: var(--bad-soft);
+  border-color: var(--bad-border);
+}
+
+.perim-gate-chip.ready {
+  color: var(--ok);
+  background: var(--ok-soft, rgba(62, 232, 158, 0.14));
+  border-color: var(--ok-border, rgba(62, 232, 158, 0.45));
+}
+
+.perim-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.perim-btn-start {
+  background: var(--accent, #2f81f7);
+  color: #fff;
+  border-color: transparent;
+  font-weight: 600;
+}
+
+.perim-btn-abort {
+  border-color: var(--bad-border);
+  color: var(--bad);
+}
+
+.perim-fault-btn.active {
+  background: var(--bad-soft);
+  border-color: var(--bad-border);
+  color: var(--bad);
+  font-weight: 600;
+}
+
+.perim-fault-select {
+  font-size: 12px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+}
+
+.perim-progress-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.perim-metrics-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  font-size: 11.5px;
+  color: var(--text-dim);
+}
+
+.perim-fill-passed {
+  background: var(--ok) !important;
+}
+
+.perim-fill-failed,
+.perim-fill-aborted {
+  background: var(--bad) !important;
+}
+
+.perim-fill-running {
+  background: var(--accent, #2f81f7) !important;
+}
+
+.perim-failure-box {
+  border: 1px solid var(--bad-border);
+  background: var(--bad-soft);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 12px;
+  color: var(--bad);
+}
+
+.perim-failure-box ul {
+  margin: 5px 0 0;
+  padding-inline-start: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.perim-code-tag {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.22);
+  margin-inline-end: 6px;
+}
+
+.perim-robot-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 8px;
+}
+
+.perim-panel.is-compact .perim-robot-list {
+  grid-template-columns: 1fr;
+  gap: 6px;
+}
+
+.perim-robot-row {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 8px;
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11.5px;
+}
+
+.perim-robot-row.st-failed {
+  border-color: var(--bad-border);
+  background: var(--bad-soft);
+}
+
+.perim-robot-row.st-passed {
+  border-color: var(--ok-border, rgba(62, 232, 158, 0.4));
+}
+
+.perim-robot-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.perim-stage-tag {
+  color: var(--text-dim);
+  font-size: 11px;
+}
+
+.perim-cov {
+  margin-inline-start: auto;
+  font-weight: 600;
+}
+
+.perim-sub {
+  width: 100%;
+  font-size: 10.5px;
+  color: var(--text-dim);
+}
+
+.perim-robot-err {
+  margin: 2px 0 0;
+  color: var(--bad);
+  font-size: 11px;
+  line-height: 1.35;
+}
+
 /* 首启向导 */
 .firstrun-card {
   max-width: 560px;

@@ -4,7 +4,7 @@
  * 急停按钮可用;Preferences 关锁 → 全部恢复。
  * 前置：dev(5173)+sim+ds。运行：node scripts/drytest-smoke.mjs
  */
-import { launchChromium, openPrefsSection } from './smoke-browser.mjs';
+import { launchChromium, openPrefsSection, closePrefs, passPerimeterGate } from './smoke-browser.mjs';
 
 let pass = 0, fail = 0;
 const ok = (name, cond, detail = '') => {
@@ -46,6 +46,7 @@ await page.locator('.workspace-nav .rail-btn', { hasText: '开演检查' }).clic
 await page.locator('.rehearsal-panel').waitFor();
 ok('部署排练禁用', await page.getByRole('button', { name: /部署排练/ }).isDisabled());
 ok('一键回位禁用', await page.getByRole('button', { name: /一键回位/ }).isDisabled());
+ok('巡边自检禁用（§10.20/§10.24 干测试锁）', await page.locator('[data-testid="perim-start-btn"]').isDisabled());
 
 // ---- 4. Preferences 关锁 → 恢复（§10.21:关锁改走解除仪式——四条件+双确认;ladder-smoke 详测仪式本体） ----
 await page.keyboard.press('Meta+,');
@@ -59,13 +60,16 @@ await confirmBtn.click();
 await confirmBtn.click();
 await page.waitForTimeout(300);
 ok('徽章消失', (await page.locator('header .badge.dry-badge').count()) === 0);
-ok('启动演出恢复', await startBtn.isEnabled());
+await closePrefs(page);
+ok('巡边自检恢复可用', await page.locator('[data-testid="perim-start-btn"]').isEnabled());
+await passPerimeterGate(page);
+ok('巡边通过后启动演出恢复', await startBtn.isEnabled());
 
 // ---- 5. 持久化:reload 后仍关 ----
 await page.reload();
 await page.locator('.rail').waitFor();
 await page.locator('.workspace-nav .rail-btn', { hasText: '现场演控' }).click();
-ok('reload 后保持关闭', await page.locator('header button.show-start').isEnabled());
+ok('reload 后保持关闭（徽章消失且巡边可启）', (await page.locator('header .badge.dry-badge').count()) === 0 && (await page.locator('[data-testid="perim-start-btn"]').isEnabled()));
 
 await browser.close();
 console.log(`\n结果: ${pass} 通过 / ${fail} 失败`);

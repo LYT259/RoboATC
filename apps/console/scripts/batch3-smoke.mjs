@@ -2,7 +2,7 @@
  * 批次 3 冒烟:静态障碍(放置→碰撞违规→移除)/ 演出报告导出 / 遥测数值表。
  * 前置:dev+sim+ds。运行:node scripts/batch3-smoke.mjs
  */
-import { launchChromium } from './smoke-browser.mjs';
+import { launchChromium, passPerimeterGate } from './smoke-browser.mjs';
 import { readFileSync } from 'node:fs';
 
 let pass = 0, fail = 0;
@@ -52,6 +52,7 @@ await page.getByRole('button', { name: '障碍', exact: true }).click(); // 关�
 
 // ---- 2. 演出报告 ----
 await page.getByRole('button', { name: '现场演控' }).click();
+await passPerimeterGate(page);
 await page.getByRole('button', { name: '启动演出' }).click();
 await page.locator('.badge.rec').waitFor({ timeout: 3000 });
 await page.waitForTimeout(2000);

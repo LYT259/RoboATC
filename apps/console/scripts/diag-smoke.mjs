@@ -6,7 +6,7 @@
  *  3 解包验证:manifest/show-log/show-bundle/links/alarms 五件齐
  *  4 红线:密钥不入包(先在设置里放一个 sk- 测试密钥,包内容全局扫)
  */
-import { launchChromium } from './smoke-browser.mjs';
+import { launchChromium, passPerimeterGate } from './smoke-browser.mjs';
 import { readFileSync, rmSync, mkdirSync } from 'node:fs';
 import { execSync } from 'node:child_process';
 
@@ -33,6 +33,7 @@ await page.locator('.workspace-nav .rail-btn', { hasText: '机器' }).click();
 await page.locator('.rm-connect-all').click();
 for (let i = 0; i < 40; i++) { if (await page.locator('.robot-card[data-live="true"]').count() >= 6) break; await page.waitForTimeout(500); }
 await page.locator('.workspace-nav .rail-btn', { hasText: '现场演控' }).click();
+await passPerimeterGate(page);
 await page.getByRole('button', { name: '启动演出' }).click();
 await page.waitForTimeout(3000);
 await page.getByRole('button', { name: '结束演出' }).click();
