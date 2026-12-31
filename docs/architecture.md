@@ -1,164 +1,195 @@
 [简体中文](./architecture.zh-CN.md) | **English**
 
-# RoboATC — Overall Architecture
+# RoboATC — System Architecture
 
-Source: *RoboATC Feasibility Study Report* §6 (v1.14). The report argues the case; this file is the repository's **authoritative engineering contract**.
+This document is the repository's engineering contract for modules, ports, NT4 topics, data flows, safety chains, and ADRs aligned with `beta`.
 
-## Component diagram
+> **Real-hardware boundary**: Simulator, multi-DS, wired-LAN hub, external import, audio/video sync, robot Java unit tests, and 30 automated GUI smoke suites are verified offline. On real roboRIO hardware, read-only NT4 telemetry has been verified; live motor enable, safety ladder progression, stage perimeter checks, and multi-robot wired-LAN runs are **pending real-robot bench testing**.
+
+## Component Diagram
 
 ```
-                        ┌─────────────────────────────────────┐
-                        │   Show-control computer (one Mac)   │
-                        │  ┌───────────────────────────────┐  │
-                        │  │  apps/console  console UI     │  │
-                        │  │  · Multi-robot path editor    │  │
-                        │  │    (canvas / timeline)        │  │
-                        │  │  · Live 2D/3D + mech overlay  │  │
-                        │  │  · Telemetry charts + tables  │  │
-                        │  │    + topic browser            │  │
-                        │  │  · Show preflight gate        │  │
-                        │  │  · Show-mode lock / rehearsal │  │
-                        │  │    speed scaling              │  │
-                        │  │  · Record / replay / WPILOG / │  │
-                        │  │    CSV / reports              │  │
-                        │  │  · Show clock broadcast       │  │
-                        │  │    (show-time, rate scaling)  │  │
-                        │  │  · ChatGPT-style in-app update │  │
-                        │  └────┬──────────────────┬────────┘  │
-                        │   packages/nt-link     localhost:5899 │
-                        │   (NT4 adapter)        packages/multi-ds
-                        │                        (own process)  │
-                        └─────────┼──────────────────┼─────────┘
-                                  │ NT4(5810)        │ DS protocol (1740/1110/1150)
-                          ┌───────┴──────────────────┴───────┐
-                          │  Field router/AP (wired to Mac)   │
-                          └───┬────┬────┬────┬────┬────┬─────┘
-                              R-01 …………………… R-06 (roboRIO, bridged onto the network)
+                        ┌────────────────────────────────────────────────────┐
+                        │           Master Show-Control Host (macOS/Linux)   │
+                        │  ┌──────────────────────────────────────────────┐  │
+                        │  │  apps/console (React + Tauri desktop shell)  │  │
+                        │  │  · ATC radar dispatch + 2D/3D stage views    │  │
+                        │  │  · Stage 4-zone editor + dynamic perimeter   │  │
+                        │  │  · Preflight hard gate + Safety Ladder       │  │
+                        │  │  · Conflict prediction / yield + keypad/HID  │  │
+                        │  │  · Audio & video sync + ?stageVideo=1 LED    │  │
+                        │  │  · Path editor + PathPlanner/Choreo import   │  │
+                        │  │  · Record / replay / WPILOG / CSV / reports  │  │
+                        │  └──────┬───────────────────────────────┬───────┘  │
+                        │   packages/nt-link             127.0.0.1:5899      │
+                        │   (only NT4 adapter)           packages/multi-ds   │
+                        │                                (standalone proc)   │
+                        └─────────┼───────────────────────┬───────┬──────────┘
+                                  │ NT4 (5810)            │ DS    │ Optional LAN hub (5900)
+                                  │                       │ 1110/ │ (token + CIDR guard)
+                                  │                       │ 1150  ▼
+                          ┌───────┴───────────────────────┴───┐  Director / Backstage /
+                          │  Wired field switch / router / AP │  Observer / Standby
+                          └───┬─────┬─────┬─────┬─────┬───────┘  (read-only + global E-Stop)
+                              R-01 ………………… R-06 (up to 9 roboRIOs)
 ```
 
-During development there is also `sim/fake-robot` (plus `sim/aggregator`, an AS aggregation-forwarder fallback): on 127.0.0.1 it simultaneously plays "NT4 pose source + roboRIO DS endpoint + mechanism telemetry + hardware profile", so day-to-day console / multi-DS development needs no real robots (ADR-0005).
+During hardware-free development, `sim/fake-robot` runs NT4 servers, roboRIO DS endpoints, mechanism telemetry, hardware profiles, and seeded conflict/intake-failure scenarios on `127.0.0.1` (ADR-0005). `sim/aggregator` optionally forwards all `/roboatc/` topics into a single NT4 server on `:15810` for AdvantageScope.
 
-## Modules and contracts
+## Architectural Invariants
 
-| Module | Location | Responsibilities | External contract |
+- **Single NT4 channel**: All NT4 traffic goes through `packages/nt-link` (ADR-0003); the console UI never depends on an NT client library directly.
+- **Independent multi-DS process**: `packages/multi-ds` runs in its own Node process behind `127.0.0.1:5899` (ADR-0002). Killing the UI triggers the grace-period watchdog; killing multi-DS stops the 20 ms DS heartbeat so the roboRIO NetComm watchdog cuts output.
+- **Single show clock**: Show-time semantics live in `packages/show-protocol`. Robots, audio playback, and video playback follow `tShowUs`, never independent local clocks.
+- **World coordinate frame**: Origin `(0, 0)` at stage center, `+x` stage right, `+y` toward the audience, units in meters and radians (`0 rad` along `+x`, counter-clockwise positive), defined in `packages/field-model`.
+- **Contracts are stable**: NT4 topic names, show-file schema fields, control API messages, and persisted storage keys are external contracts; changes require updating docs and all consumers together.
+
+## Modules and Contracts
+
+| Module | Location | Responsibilities | External Contract |
 |---|---|---|---|
-| Console UI | `apps/console` | 2D/3D/edit views, telemetry charts + value table + topic browser, record/replay (speed/frame-step/compare/mech curves), WPILOG/CSV/show-report export, **10-language i18n** (zh-CN/zh-TW/zh-HK/en-US/es-MX/fr-CA/tr-TR/pt-BR/he-IL/ja-JP; registry `src/langs.ts`, picker shows each language's own name sorted A→Z by its English name, he-IL mirrors via `dir=rtl` + CSS logical properties — ADR-0008 + ADR-0028). The two Traditional packs are **derived at runtime** from zh-CN per regional glyph standard (`cn→tw` / `cn→hk`) plus a shared + per-region term table (`traditional.ts`); Macau (`zh-MO`) folds into zh-HK instead of getting its own locale, field-map management (built-in seasons + user import), formation template library + smoothing, event markers → mech actions, show preflight + telemetry table, show-mode lock, rehearsal speed scaling / cue notes / one-click return, static obstacles + OBB-SAT collision, plan deviation, crash recovery, ChatGPT-style updates, first-run guide. The in-app AI agent (ADR-0018) is **shipped dark**: `src/aiFeature.ts` hides the sidebar entry, the drawer and the Preferences category, while `AiPanel.tsx`/`aiAssistant.ts` stay implemented and covered by the smoke gate (ADR-0027) | — |
-| NT adapter | `packages/nt-link` | Connect the fleet (requirement 4–6; sim topology reserves the 9001–9009 band, `--count/--base-team` adjustable), receive pose/health/mech/componentPoses/hardware/RTT, send commands/clock | `NtLink` interface (the only one the UI knows) |
-| Show protocol | `packages/show-protocol` | Topic naming, message types (Pose/Health/Mech/ComponentPoses/Hardware/ShowClock/ShowCommand/LogRecord incl. note rows), clock semantics | Pure types, single source of truth |
-| Field model | `packages/field-model` | Stage/footprint/path/fence + FieldMap (WPILib AprilTag conversion) + formation template generation (safe-by-default assertions) + OBB-SAT collision + Catmull-Rom smoothing + static obstacles + annotation layer + robot profiles | Pure types + pure functions |
-| multi-DS | `packages/multi-ds` | DS protocol heartbeat, enable/e-stop + **protocol backend abstraction** (DsBackend interface; prepares the trigger-based Systemcore track, §10.14) | Own process + localhost WS control API (:5899) |
-| Tauri shell | `apps/console/src-tauri` | Desktop window + sidecar process management + dialog/fs/shell/updater/store plugins | RoboATC.app + DMG + in-app update (ADR-0007) |
-| Simulated robot | `sim/fake-robot` | Hardware-free loop (NT4 server + DS endpoint + mech telemetry + battery drain + hardware profile) | CLI |
-| AS aggregation forwarder | `sim/aggregator` | Forwards every robot's /roboatc/ prefixes into a single NT4 server (:15810) — one AdvantageScope instance watches the whole field | CLI |
-| Robot code | `robot/` | roboRIO WPILib 2026: permission chain / clock / fence + ShowTrajectory (anchor-exact, limit-clamped trajectories, ADR-0026) + KinematicDrive + HardwareReporter (§10.15 RIO model/image reporting) | NT topics of show-protocol |
+| Console UI | `apps/console` | Workspace flow (`Project → Robots → Choreography → Preflight → Live control → Recordings`), aviation radar dispatch (`RadarDispatchView`), 2D/3D stage views, stage 4-zone editor, dynamic perimeter self-check panel, Preflight hard gate, Safety Ladder (`P1`/`P2`/`P3`) + dry-test lock, physical keypad / numpad / WebHID mapping (12 actions), real audio/video sync + standalone LED stage window (`?stageVideo=1`), external path import (`ExternalImportPanel`) + bumper-margin OBB check, telemetry table & topic browser, record/replay/WPILOG/CSV/show reports, **10 languages / 759 keys** (`zh-CN`, `zh-HK`, `zh-TW`, `en-US`, `fr-CA`, `he-IL` RTL, `ja-JP`, `pt-BR`, `es-MX`, `tr-TR`; 8 hand-written packs + runtime-derived `zh-TW`/`zh-HK`, `zh-MO → zh-HK`, sorted A→Z by English name showing endonyms — ADR-0008 + ADR-0028), light/dark themes, in-app updates. The AI agent UI is dark-shipped behind `src/aiFeature.ts` (`AI_UI_ENABLED = false`, ADR-0027) while its tool layer stays tested | — |
+| NT4 adapter | `packages/nt-link` | Connects active fleet (4–6 show robots typical; sim topology reserves 9001–9009), receives poses/health/mech/componentPoses/hardware/visionRoute/yieldState/perimeterCheck/RTT, publishes commands/clock/ladder/zones/directives | `NtLink` interface |
+| Show protocol | `packages/show-protocol` | Canonical NT4 topics (`ntTopics`, `dispatchTopics`), clock semantics, stage four zones, vision re-routing & conflict prediction (`DispatchController`), keypad dispatch & yield state machine (`canAutoResumeAfterYield`), LAN multi-station monitor wire protocol (`lan-monitor.ts`), log record schema | Pure TypeScript types, validators & state machine |
+| Field model | `packages/field-model` | World frame, `FieldMap` (WPILib AprilTag JSON import/export), stage four-zone geometry & full-chassis OBB zone evaluation (`stageZones.ts`), inner-boundary perimeter path generation (`perimeter.ts`) & dynamic perimeter state machine (`perimeterCheck.ts`), show-file four elements (`showFile.ts`), audio/video track validation & LED window sync protocol (`videoTrack.ts`), PathPlanner `.path` + dual-generation `settings.json` / Choreo `.traj` / PathBlender `.ghostauto` import + SE(2) transform + bumper-margin OBB-SAT interference (`externalImport.ts`), formation templates, Catmull-Rom smoothing, static obstacles | Pure types & pure functions |
+| multi-DS | `packages/multi-ds` | FRC DS 20 ms UDP heartbeat, enable/disable/E-Stop, `DsBackend` abstraction (ADR-0016), localhost `5899` master API, optional wired-LAN `5900` monitoring & all-terminal E-Stop hub (`lan-hub.ts`), isolated optional single-robot stop, `0.0.0.0` single-robot bind validation, confirmation-gated `rebootRio` (Request `0x08`, 1.5 s bounded pulse) | Standalone process + WS `:5899` (local) / `:5900` (optional LAN) |
+| Tauri shell | `apps/console/src-tauri` | Native window, bundled Node + `roboatc-sim.cjs` / `roboatc-multids.cjs` sidecars, global `Space` E-Stop shortcut, dialog/fs/shell/updater/store plugins | `RoboATC.app` + DMG + updater (ADR-0007) |
+| Simulated robot | `sim/fake-robot` | Hardware-free NT4 server + DS endpoint + mech telemetry + battery drain + hardware profile + seeded `--scenario yolo-conflict\|intake-fail\|combined` | CLI (`npm run sim`) |
+| AS aggregator | `sim/aggregator` | Aggregates fleet `/roboatc/` topics into one NT4 server on `:15810` for AdvantageScope | CLI (`npm run aggregate`) |
+| Robot code | `robot/roboatc-robot` | WPILib 2026 (frozen stack, ADR-0004): `ShowClock`, `ShowCommandReceiver`, `ShowCoordinator`, `ShowTrajectory` (anchor-exact trapezoid, ADR-0026), `StageZoneGuard`, `DispatchDirectiveReceiver`, `SafetyLadder`, `KinematicDrive`, `HardwareReporter`, `TelemetryPublisher` | `show-protocol` NT4 topics |
+| Guest template | `robot/guest-template` | `DriveInterfaceTemplate.java`: 3-method `DriveHardwareAdapter` + `DRY_TEST_LOCK` + `frcFieldPoseToStage` helper for visiting FRC teams | [Guest Onboarding](./guest-robot-onboarding.md) |
 
-> **Regression gate**: `npm run regression` runs the whole suite in one command (typecheck/build/five unit groups/robot gradle/**twenty-four GUI smoke suites, 246 checkpoints**/~5 min (green path; a red suite burns 30 s of timeouts each, so a broken gate reads ~16 min)) — the beta-verification and stable-promotion bar of the two-stage discipline. `npm run release -- <version>` ships a release (signing + latest.json + SHA256SUMS).
+> **Regression gate**: `npm run regression` executes workspace `typecheck`, console production `build`, 8 unit test groups (`show-protocol`, `field-model`, and 6 console esbuild checks: `i18n-check`, `fieldmap-check`, `glb-check`, `formation-check`, `updatechannel-check`, `keypad-check`), optional `robot/roboatc-robot` Gradle test/compile, and **30 GUI smoke suites** (supports `-- --no-gui`, `-- --no-robot`, `-- --quick`). Standalone package tests also run via `npm test -w @roboatc/multi-ds` and `npm test -w @roboatc/fake-robot`.
 
-## Port map
+## Port Map
 
 | Port | Protocol | Purpose |
 |---|---|---|
-| 5810 (/5811 TLS) | NT4 WebSocket | Pose/commands/clock (real robots) |
-| TCP 1740 | FRC DS | roboRIO → DS connection management (tagged data; Phase 0) |
-| UDP 1110 | FRC DS | DS → roboRIO control packets (20 ms heartbeat; real robots) |
-| UDP 1150 | FRC DS | roboRIO → DS status packets (20 ms; real robots) |
-| 5899 | Local | multi-DS control API (UI ↔ multi-DS, localhost only) |
-| 15810 | Local | AS aggregation forwarder (NT4; AdvantageScope fallback entry, §8.5 path 1) |
+| `5810` (`/5811` TLS) | NT4 WebSocket | Telemetry, show clock, zones, commands, and dispatch (real robots) |
+| `TCP 1740` | FRC DS | roboRIO → DS connection management (tagged data; real-hardware capture pending) |
+| `UDP 1110` | FRC DS | DS → roboRIO control packets (20 ms / 50 Hz heartbeat) |
+| `UDP 1150` | FRC DS | roboRIO → DS status packets (20 ms) |
+| `5899` | Local WebSocket | `multi-ds` master control API (`127.0.0.1` only, ADR-0002) |
+| `5900` | Wired LAN WebSocket | Optional `multi-ds` multi-station monitor & all-terminal E-Stop hub (`--lan-host`, pairing token + CIDR guard) |
+| `15810` | Local NT4 | AdvantageScope aggregation forwarder (`npm run aggregate`) |
 
-**Sim port conventions** (macOS cannot bind other 127/8 addresses by default, so ports distinguish endpoints; real-robot mode is unaffected): NT4 per robot 15801~15806; robot DS endpoints 15101~15106; logical DS 15001~15006 (send/receive on one socket; status packets return to the control packet's source port — real-robot mode uses a separate 1150 socket, distinguished by `LogicalDsConfig.statusPort`).
+**Simulator local ports** (all bound to `127.0.0.1` because macOS does not bind arbitrary `127/8` addresses by default; team band `9001–9009`, derived from `team % 100`):
+- Robot NT4 servers: `15801–15809`
+- Robot DS endpoints: `15101–15109`
+- Logical DS local sockets: `15001–15009` (single socket send/receive; real-robot mode binds a separate `1150` status socket via `LogicalDsConfig.statusPort`).
 
-FMS-side ports (1160/1750/1121 etc.) are not used by this project; they are recorded in the protocol notes for reference.
+FMS ports (`1160`/`1750`/`1121`, etc.) are unused and kept in [ds-protocol-2026.md](./protocol/ds-protocol-2026.md) for reference only.
 
-## Full NT4 topic set (show-protocol ntTopics)
+## NT4 Topic Set (`@roboatc/show-protocol`)
+
+### Core Show, Safety & Telemetry (`ntTopics`)
 
 | Topic | Type | Direction | Contents |
 |---|---|---|---|
-| `/roboatc/<N>/pose` | double[] | robot → console | [tShowUs, x, y, heading] (20 Hz) |
-| `/roboatc/<N>/health` | JSON | robot → console | {dsLinked, enabled, estopped, clockLinked, showState, fault} |
-| `/roboatc/<N>/cmd` | JSON | console → robot | arm (may carry path) / start / hold / resume / stop |
-| `/roboatc/clock` | JSON | console → all | {tMonotonicUs, tShowUs, running} (10 Hz; rate scaling applies here) |
-| `/roboatc/<N>/componentPoses` | JSON | robot → console | [{name,x,y,z,qx,qy,qz,qw}] (10 Hz; AS Pose3d convention) |
-| `/roboatc/<N>/telemetry/<ch>` | double | robot → console | Mechanism telemetry channel (turret speed target/actual/voltage, 10 Hz) |
-| `/roboatc/<N>/hardware` | JSON | robot → console | {rioModel, rioImage} (once at startup; §10.15) |
+| `/roboatc/clock` | JSON | console → all | `{tMonotonicUs, tShowUs, running}` (10 Hz; rehearsal rate scaling applies here) |
+| `/roboatc/safety/ladder` | `double` | console → all | Global speed/accel scale (`0.05` P1 / `0.25` P2 / `1.0` P3; robot defaults to `0.05` if unseen) |
+| `/roboatc/stage/zones` | JSON | console → all | `StageZoneConfig` polygons and speed/exclusion rules |
+| `/roboatc/<N>/pose` | `double[4]` | robot → console | `[tShowUs, xM, yM, headingRad]` (20 Hz) |
+| `/roboatc/<N>/health` | JSON | robot → console | `{dsLinked, enabled, estopped, clockLinked, showState, codeVersion, fault}` |
+| `/roboatc/<N>/cmd` | JSON | console → robot | `arm` (optional path payload) / `start` / `hold` / `resume` / `stop` |
+| `/roboatc/<N>/componentPoses` | JSON | robot → console | `[{name, xM, yM, zM, qx, qy, qz, qw}]` (10 Hz; AdvantageScope Pose3d convention) |
+| `/roboatc/<N>/telemetry/<ch>` | `double` | robot → console | Mechanism channels (`turretSpeedTarget`, `turretSpeedActual`, `turretVoltage`, 10 Hz) |
+| `/roboatc/<N>/hardware` | JSON | robot → console | `{rioModel, rioImage}` (published once at boot) |
+| `/roboatc/<N>/visionRoute` | JSON | robot → console | `VisionRerouteTrajectory` predicted path during vision tasks |
+| `/roboatc/<N>/dispatchDirective` | JSON | console → robot | `RobotDispatchDirective` (`yield_decelerate` / `yield_hold` / `priority_proceed` / `yield_auto_resume` / `switch_task` / `single_stop`) |
+| `/roboatc/<N>/yieldState` | JSON | robot → console | `RobotYieldState` and dispatch trajectory/task status report |
+| `/roboatc/<N>/perimeterCheck` | JSON | robot → console | `PerimeterRobotCheckReport` during pre-show perimeter verification |
 
-## Show-start data flow
+### Dispatch Subsystem Topics (`dispatchTopics`)
 
-1. **Preflight gate** (§10.7-3): the preflight panel checks each item (link/online/battery/at-start/disk/collisions/recording buffer) — all green before starting a show is advised;
-2. **Show-mode lock** (optional, §10.7-1): enter → force 1.0×, hide editing, enlarge e-stop;
-3. UI → multi-DS (5899): `enableAll` (DS-protocol enable);
-4. UI → each robot `arm` (NT4, may carry editor paths): preload trajectory + at-start check (>0.15 m rejected);
-5. UI → NT4: `start(tStartShowUs)` — every robot starts when the show clock reaches the mark; when the show duration is reached the UI auto-holds;
-6. Robots continuously publish pose (20 Hz) / mech telemetry (10 Hz) / component poses (10 Hz); the UI overlays them;
-7. During the show: hold/resume (clock freeze/resume), N-key cue notes, live plan-deviation display;
-8. E-stop: UI → multi-DS `estop` (unicast to all, does not depend on the NT4 link staying alive).
+`dispatchTopics` reuses `visionRoute`, `yieldState` (as `robotDispatchState`), and `dispatchDirective` (as `robotDispatchCmd`), and adds two console-side topics:
 
-## Safety chain (what happens when something crashes)
+| Topic | Type | Direction | Contents |
+|---|---|---|---|
+| `/roboatc/dispatch/snapshot` | JSON | console → radar/monitors | Fleet conflict predictions and dispatch state snapshot |
+| `/roboatc/dispatch/keypad` | JSON | keypad → console | Physical/soft keypad dispatch event payload |
 
-- **UI crash** → multi-DS loses its control connection → after a grace period (default 2 s) all robots disabled; crash marker → recovery banner after restart (§10.1-3);
-- **multi-DS crash** → heartbeat stops → the robot's NI NetComm watchdog cuts output (hundreds of ms scale; user code cannot bypass it);
-- **Robot code crash** → robot-code flag drops, visible on the DS side;
-- **Show clock stalls >750 ms** → robots stop automatically (show-time safety chain);
-- **Physical e-stop**: independent of all software chains above (report §6.4).
+## Stage Four Zones & Dynamic Perimeter Gate
 
-## Startup self-check / preflight gate (implemented)
+1. **Four zone kinds** (`StageZoneConfig`):
+   - `performance`: main show floor (full show speed up to `1.5 m/s` cap; low speed during perimeter check).
+   - `interaction`: audience-adjacent zone with an explicit speed cap (draft default `0.8 m/s`, configurable per venue and must be confirmed on real robots).
+   - `safety`: outer ring for human staff; `entry: 'forbid'`, `maxSpeedMps: 0`, cannot be relaxed by overrides, checked against the full rotated robot OBB.
+   - `entry-exit`: backstage staging wings (draft default `0.6 m/s`; forbidden during normal show, allowed in `entry_exit` mode).
+2. **Dynamic perimeter self-check** (`perimeterCheck.ts`):
+   - Generates low-speed loop paths along the inner boundary of `safety` on the passable side (draft default `0.5 m/s`, `0.15 m` extra clearance margin).
+   - State machine: `idle → running (static_check → running_loop → returning) → passed | failed | aborted`.
+   - Any safety-zone intrusion, start pose/heading error, path drift, robot spacing violation, overspeed, low battery, link loss, timeout, or E-Stop fails closed.
+3. **Preflight hard gate** (`PreflightPanel.tsx`):
+   - Checks multi-DS link, Safety Ladder level, show-file four elements (paths, audio, video, perimeter), dynamic perimeter verification pass (blocks show start until `isPerimeterReadyToStart` passes for all active robots), robots online, battery (`<11.5 V` warn / `<11.0 V` fail), field map, path violations, recording buffer, free disk (`<5 GB` warn / `<1 GB` fail), and robots at start (`<= 0.15 m`).
 
-The preflight panel (§10.7-3) covers these checks (run by clicking "Preflight" before every show):
+## Runtime Dispatch, Conflict Prediction & Media Sync
 
-1. multi-DS connection ✓/✗
-2. Robots online N/6
-3. Battery voltage (<11.5 V ⚠ / <11.0 V ✗, worst robot highlighted)
-4. Robots at start N/6 (≤0.15 m from path start)
-5. Free disk space (<5 GB ⚠ / <1 GB ✗)
-6. Planned paths + collision warnings (OBB-SAT oriented-bounding-box check)
-7. Recording buffer clean (previous take exported or no recording)
+### Show Start & Live Dispatch Flow
 
-Real-robot mode adds: local IP aliases ready, macOS local-network permission — wired in after Phase 0 (§7.3).
+1. Pass **Preflight** (including dynamic perimeter check) and optionally enable **Show mode** (locks `1.0x` rate, hides editing, enlarges E-Stop).
+2. Master console sends `enableAll` to `multi-ds` (`127.0.0.1:5899`), sends `arm` (with path payload) over NT4, then broadcasts `start(tStartShowUs)` and 10 Hz `ShowClockSample`.
+3. During the show, robots publish 20 Hz poses and optional vision re-routing predictions (`/roboatc/<N>/visionRoute`).
+4. When `DispatchController` predicts a conflict:
+   - The radar highlights the conflict zone, pair link, hold points, and ETA countdown.
+   - With **no operator input**, both robots decelerate and stop before the conflict point; the system never picks priority automatically.
+   - When the operator presses priority A/B (keyboard, USB numpad, macro pad, WebHID, or screen deck), the priority robot proceeds while the yielding robot holds. Once the priority robot clears the conflict zone, `canAutoResumeAfterYield()` allows the yielding robot to auto-resume along its original route.
+   - **Hard safety boundary**: yield auto-resume never triggers if global E-Stop or single-robot stop is active or was latched during the conflict.
+5. **Audio & video sync**: `useAudioSync` and `useVideoSync` follow `tShowUs + offsetS` at the active rehearsal rate (`0.25x` / `0.5x` / `0.75x` / `1.0x`), resyncing when drift exceeds `120 ms` (audio) or `150 ms` (video). A separate `?stageVideo=1` window receives state over same-origin `BroadcastChannel('roboatc-stage-video')` (`500 ms` heartbeat, `2.5 s` timeout) and switches to pure-black blackout on E-Stop, stop, blackout cue, or master disconnect.
 
-## Release & distribution (ADR-0007 v2)
+## Safety Chain (Failure Modes)
+
+- **Console UI crash or disconnect**: `multi-ds` disables all robots after the grace period (default `2 s`, configurable `>= 250 ms`, never off; LAN observer heartbeats never refresh the master timer). A crash marker enables post-restart recovery prompts.
+- **`multi-ds` process crash**: The 20 ms DS UDP heartbeat stops; the roboRIO NI NetComm watchdog cuts actuator output within hundreds of milliseconds (cannot be bypassed by robot code).
+- **Robot code crash**: The `robotCode` trace bit drops in DS status packets and surfaces immediately on the console.
+- **Show clock stall (`>750 ms`) or jump**: Robots stop or hold in place and report a fault; recovery requires `stop → arm → start`.
+- **Wired LAN E-Stop (`5900`)**: Any authenticated terminal (`master` / `director` / `backstage` / `observer` / `standby`) triggers full-fleet `lan.estop.trigger` (`scope: "all"`), even if the master UI disconnected. Clearing E-Stop requires explicit master `confirmed: true` and returns robots only to `disabled`.
+- **Controlled `rebootRio` fallback (`5899` master only)**: If a roboRIO image does not clear an E-Stop latch via `restartCode`, the localhost master can send `{ "type": "rebootRio", "team": <N>, "confirmed": true }` (FRC DS Request bit `0x08`). The pulse is bounded to `1.5 s`, clears immediately on link drop or E-Stop, forces `ENABLED=0` and `RESTART_CODE=0`, and never auto-enables.
+- **Single-robot `0.0.0.0` bind safety**: `--config` allows `localAddress: "0.0.0.0"` only for single-robot auto-IP bench testing; multi-robot configs sharing ports `1110`/`1150` are rejected at startup if addresses collide or overlap `0.0.0.0`.
+- **Physical E-Stop**: Always independent of and superior to all software safety chains.
+
+## Release & Distribution (ADR-0007 v2, ADR-0025)
 
 ```bash
-npm run release -- 0.1.1   # build + sign + latest.json + SHA256SUMS → dist/release/
+npm run release -- <version>          # stable release → dist/release/
+npm run release -- <version> beta     # rolling beta build → dist/release/
 ```
 
-- Three channels: browser dmg / one-line terminal / Homebrew tap (docs/RELEASE.md);
-- In-app update (§10.13): silent check at startup → automatic background download → progress badge → idle-only one-click restart (show-safety gate);
-- See docs/RELEASE.md + packaging/homebrew/roboatc.rb for details.
+- macOS distribution supports three channels (browser `.dmg`, one-line terminal install, Homebrew Cask template in [roboatc.rb](../packaging/homebrew/roboatc.rb)) plus silent in-app updater (restart blocked while armed or running). See [RELEASE.md](./RELEASE.md).
+- Linux (Ubuntu `.deb` + `AppImage`) build prerequisites, headless Xvfb verification, and offline AppImage notes live in [linux/setup.en.md](./linux/setup.en.md) and ADR-0025.
 
-## Key ADR index
+## ADR Index
 
 | ADR | Topic |
 |---|---|
-| 0002 | multi-DS as an independent process + localhost control API |
-| 0003 | NT access only through nt-link |
-| 0004 | 2026 frozen stack |
-| 0006 | Visualization & telemetry subsystem |
-| 0007 v2 | Free distribution (three channels + in-app update) |
-| 0008 | 3-language i18n + field maps |
-| 0009 | Feature-parity triage across AdvantageScope / Choreo / PathPlanner (report §九) |
-| 0010~0012 | Three batches of show-ops features + admission rules |
-| 0013 | External path import (GHPathBlender core integration) |
-| 0014 | Multi-device shows / AV cue points / hardware-free simulation |
-| 0015 | ChatGPT-style auto-update |
-| 0016 | Systemcore trigger-based track + hardware profile |
-| 0017 | License — Apache-2.0 for our own code |
+| 0001 | Monorepo and technology stack |
+| 0002 | `multi-ds` as an independent process + localhost `5899` control API |
+| 0003 | NT4 access only through `packages/nt-link` |
+| 0004 | 2026 frozen WPILib / roboRIO stack |
+| 0005 | Simulator-first hardware-free loop (`sim/fake-robot`) |
+| 0006 | Visualization and telemetry subsystem |
+| 0007 v2 | Free macOS distribution (three channels + in-app updater) |
+| 0008 | Multilingual UI and field maps |
+| 0009 | Feature-parity triage across AdvantageScope / Choreo / PathPlanner |
+| 0010–0012 | Three batches of show-ops features and admission rules |
+| 0013 | External auto-path import and interference checking (PathBlender core integration) |
+| 0014 | Multi-device shows, AV cue sync, and hardware-free simulation |
+| 0015 | In-app automatic update UX |
+| 0016 | Systemcore trigger-based track and hardware profile reporting |
+| 0017 | Apache-2.0 license for repository code |
 | 0018 | Path/robot identity labels, Choreo & PathPlanner export, in-app AI agent, live multi-device sync |
-| 0019 | AI harness references (Codex / DSH) — skeleton borrowed, binaries not embedded |
-| 0020 | Light/dark dual themes with a three-state setting |
+| 0019 | AI harness design references |
+| 0020 | Light/dark dual themes with three-state preference |
 | 0021 | Zero Chrome dependency at runtime |
-| 0022 | Dark palette rework — neutral greys |
-| 0023 | First-enable safety ladder, diagnostic bundle, segment rerun |
-| 0024 | Show-file four elements and the pre-show perimeter check |
-| 0025 | Linux distribution — .deb + AppImage, offline-capable packaging chain |
-| 0026 | Write our own robot trajectory layer (anchor-trapezoid) — renumbered from a 0009 collision |
-| 0027 | AI agent UI shipped dark — one feature flag (`aiFeature.ts`), implementation kept |
-| 0028 | Nine-language UI — language registry, English-name sort key, RTL boundary |
-| 0029 | Local multi-harness task coordination board |
+| 0022 | Neutral grey dark palette rework |
+| 0023 | First-enable Safety Ladder, diagnostic bundle, segment rerun |
+| 0024 | Show-file four elements and pre-show perimeter check |
+| 0025 | Linux distribution (`.deb` + `AppImage` and offline packaging chain) |
+| 0026 | Hand-written robot trajectory layer (anchor-exact trapezoid; renumbered from a 0009 collision) |
+| 0027 | AI agent UI dark-shipped behind a single flag (`aiFeature.ts`) |
+| 0028 | Multilingual UI registry, English-name sort key, RTL boundary |
+| 0029 | Local multi-harness task coordination workflow |
 | 0030 | Collaboration rules triage |
 | 0031 | Project rename from GHPaths to RoboATC and compatibility boundaries |
 
-> **Numbering notes.** ADR-0009 was issued twice on parallel sessions (feature-parity triage 2026-08-21
-> and the robot trajectory layer 2026-08-23); per the ADR discipline the first-merged one keeps the
-> number and the later one is now **ADR-0026**. **ADR-0025** and `docs/linux/setup.md` were written on the
-> Linux dev machine's `feat/linux-stable-adapt` branch and ported into this repository on 2026-09-18 — they
-> exist there in Chinese only, so the English variants are still owed under the repo-wide bilingual pass.
-> Next free number: **0032**.
+Next available ADR number: **0032**.

@@ -1,146 +1,137 @@
+**简体中文** | [English](./setup.en.md)
+
 # Linux（Ubuntu）环境搭建与平台差异
 
-> Linux 平台会话维护（2026-08-26 起）。定位：RoboATC 是**同一代码库的 Ubuntu 平台支持**，不是产品分叉——
-> Mac 是演控主力机（报告 §7.1 矩阵），Linux 给队里用 Ubuntu 的成员 / 廉价备用机提供演控台与开发环境。
-> 配套 CI：`.github/workflows/ci-ubuntu.yml`（Windows 会话另有 ci-windows.yml，互不改对方文件）；
-> 分发决策见 ADR-0025。
+RoboATC 在同一代码库下支持 Ubuntu Linux。macOS 仍是主力演控机，Ubuntu 面向队内 Linux 开发机、无头回归与备用演控台。Linux 分发格式与构建策略见 [ADR-0025](../decisions/0025-linux-distribution.md)。
 
-## 已验证矩阵（2026-08-26，Ubuntu 26.04 LTS · x86_64 · 4 核 7G · eMMC）
+> **真机边界说明**：Ubuntu 26.04 LTS（`x86_64`）已完成无头仿真、单测、演控台构建、Xvfb 无头 GUI、原生 Wayland 桌面启动以及 `.deb` / `AppImage` 打包验证；Linux 下连接真机 roboRIO 执行电机使能属于**真机台架待实测**范围。
 
-| 项目 | 状态 |
-| --- | --- |
-| npm install / typecheck / console build / regression 单元部分 | ✓ 实测通过 |
-| sim + probe 回路（演出驱动 8 项；beta 与 v1.12 批次 3 两轮） | ✓ 实测通过 |
-| `tauri:dev` GUI（Xvfb 无头配方 §3.2） | ✓ 实测通过（窗口渲染 + 前端自启 sidecar） |
-| **Wayland 原生会话**（真实 GNOME，无任何环境变量） | ✓ 2026-08-27 实测：窗口经 AT-SPI 确认、45s 零崩溃；真桌面开箱即用，`WEBKIT_*` 标志仅 Xvfb 需要 |
-| `.deb` 打包 → `apt install` → 实跑截图 | ✓ 实测通过 |
-| `.appimage` 打包（离线链路 §7）→ 实跑截图 | ✓ 实测通过 |
-| setup-aliases-linux.sh add/remove/status/persist/unpersist | ✓ 实测通过（persist 含 WiFi 闪断风险提示） |
-| avahi mDNS 双向（Mac↔Ubuntu，roboRIO 同机制） | ✓ 实测通过（nss-mdns + avahi-daemon 开箱即用） |
-| CI（ci-ubuntu.yml 首跑） | 待 GitHub 解封推送后 |
-| Wayland 原生会话 GUI 实测 | 待做（无头验证须 x11，见 §3.2 发现） |
+## 已验证矩阵（Ubuntu 26.04 LTS · x86_64）
 
-## 1. Node（必须 ≥23.6）
+| 项目 | 状态 | 说明 |
+| --- | --- | --- |
+| `npm install` / `typecheck` / `build` / 单元测试 | 已验证 | 需 Node `>= 23.6` |
+| 无头 `sim` + `ds` + `probe` / `probe:ds` 回路 | 已验证 | 走 `127.0.0.1` 端口区分，无需显示器或 IP 别名 |
+| `tauri:dev` GUI（Xvfb 无头 / SSH 配方） | 已验证 | 需按第 3.2 节设置 X11 与 WebKit 环境变量 |
+| Wayland 原生桌面会话（GNOME） | 已验证 | 真实桌面开箱即用，无需额外 `WEBKIT_*` 标志 |
+| `.deb` 打包 → `apt install` → 启动 | 已验证 | 打包参数见第 6 节 |
+| `AppImage` 打包（在线或离线链路）→ 启动 | 已验证 | 运行需 `libfuse2` 或 `APPIMAGE_EXTRACT_AND_RUN=1` |
+| mDNS（`avahi-daemon` + `libnss-mdns`） | 已验证 | Ubuntu 桌面版开箱可解析 `.local`（演出日仍建议直连数字 IP） |
+| Linux 真机使能联调 | 真机台架待实测 | 网络与多 IP 别名已通，电机使能待实机验证 |
 
-仓库 `engines` 要求 Node ≥23.6（`npm run sim` 直接运行 .ts，依赖默认开启的 type stripping）。
-**Ubuntu 26.04 apt 源的 nodejs 是 22.x，不满足要求**，别用 apt 装 Node。任选其一：
+## 1. Node.js（必须 `>= 23.6`）
+
+仓库 `engines` 要求 Node `>= 23.6`，因为 `npm run sim`、`npm run ds` 与测试脚本直接运行 `.ts`（依赖原生 type stripping）。
+
+Ubuntu apt 源自带的 `nodejs` 可能仍是 22.x，不满足要求。推荐直接用官方 tarball 安装 Node 24 LTS 到 `~/.local`（免 `sudo`、不动系统环境），或使用 `nvm`：
 
 ```bash
-# 方式 A：官方 tarball 装到 ~/.local（免 sudo、不动系统、随用随删；本会话实测所用）
-V=v24.11.1   # 24 LTS，与 CI 一致
+V=v24.11.1
 curl -fsSLO "https://nodejs.org/dist/$V/node-$V-linux-x64.tar.xz"
-mkdir -p ~/.local && tar -xJf node-$V-linux-x64.tar.xz -C ~/.local
-mv ~/.local/node-$V-linux-x64 ~/.local/node24 && rm node-$V-linux-x64.tar.xz
-export PATH="$HOME/.local/node24/bin:$PATH"   # 写进 ~/.profile 持久化
+mkdir -p ~/.local && tar -xJf "node-$V-linux-x64.tar.xz" -C ~/.local
+mv ~/.local/node-$V-linux-x64 ~/.local/node24 && rm "node-$V-linux-x64.tar.xz"
+export PATH="$HOME/.local/node24/bin:$PATH"   # 写入 ~/.profile 持久化
 ```
 
-方式 B：nvm / NodeSource 均可，版本 ≥23.6 就行。国内网络可改用 npmmirror 的
-`https://npmmirror.com/mirrors/node/` 下载；npm 源慢时 `npm config set registry https://registry.npmmirror.com`。
+若官方源访问较慢，可按所在网络环境自行配置 npm 镜像（`npm config set registry ...`）、Node 镜像或本地 apt 镜像源。
 
-**apt 源提示**：`archive.ubuntu.com` 在大陆线路经常停滞（本会话实测 30 秒零字节）；
-装机时建议直接换 `https://mirrors.aliyun.com/ubuntu/`（本机已切，原配置备份在
-`/etc/apt/sources.list.d/ubuntu.sources.bak-20260826`）。Node 装完后 crates 走 rsproxy（§3）。
+## 2. 无 GUI 开发与回归（仿真回路）
 
-## 2. 无 GUI 开发（sim 回路）
+非 GUI 工作流与 macOS 完全一致：
 
-全部 headless 可用，与 macOS 完全一致：`npm install` → `npm run typecheck` / `sim` / `ds` / `probe` / `build`。
-回路走 `127.0.0.1` + 端口区分（show-protocol `simTopology`：NT4 158xx、DS 15xxx），
-**不需要 IP 别名、不需要显示器**，SSH 到无头机器上开发即可。CI 的 probe 步骤即此原理。
+```bash
+npm install
+npm run typecheck
+npm run build
+npm run regression -- --no-robot --no-gui
+npm test -w @roboatc/multi-ds
+npm test -w @roboatc/fake-robot
+```
 
-## 3. Tauri 桌面壳（演控台 GUI 开发 / 打包）
+交互式仿真或 SSH 远程调试可直接运行 `npm run sim`、`npm run ds` 与 `npm run probe` / `npm run probe:ds`。仿真端点统一绑定在 `127.0.0.1` 并按端口区分（NT4 `15801–15809`、机器人 DS `15101–15109`、逻辑 DS `15001–15009`），无需二级 IP 别名，也无需显示器。
 
-### 3.1 工具链安装
+## 3. Tauri 桌面壳（GUI 开发与打包）
 
-- **Rust**：`rustup`，配 rsproxy 镜像（`~/.cargo/config.toml` 写 `sparse+https://rsproxy.cn/index/`；
-  rustup 装 stable minimal profile 实测约 3 分钟）。
-- **系统依赖**（Tauri v2 官方清单，Ubuntu 24.04 / 26.04 同名）：
+### 3.1 工具链与系统依赖
+
+1. **Rust**：通过 `rustup` 安装 stable 工具链（如网络受限可在 `~/.cargo/config.toml` 配置国内稀疏索引镜像）。
+2. **Tauri v2 构建依赖**（Ubuntu 24.04 / 26.04 同名）：
 
 ```bash
 sudo apt install -y libwebkit2gtk-4.1-dev build-essential curl wget file \
   libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
 ```
 
-- 无头验证另装：`xvfb x11-apps imagemagick`（截图/窗口树）；`avahi-utils`（mDNS 排障）。
-- 只装 .deb 运行、不开发的话，装运行时库即可：`libwebkit2gtk-4.1-0 libayatana-appindicator3-1 librsvg2-common`。
+3. **可选辅助工具**：`xvfb x11-apps imagemagick`（无头 GUI 校验与截图）、`avahi-utils`（mDNS 排障）。
+4. **仅安装运行 `.deb`（不编译）**：只需运行时库：
 
-### 3.2 无头/SSH 环境跑 GUI 的实测配方（重要发现）
+```bash
+sudo apt install -y libwebkit2gtk-4.1-0 libayatana-appindicator3-1 librsvg2-common
+```
+
+### 3.2 无头 / SSH 环境运行 GUI 的配方
+
+在真实 GNOME Wayland 桌面上，RoboATC 无需额外环境变量即可直接启动。若需在无头或 SSH 环境中用虚拟显示（`Xvfb`）跑 GUI 验证，使用以下配置：
 
 ```bash
 export DISPLAY=:99 GDK_BACKEND=x11
 export WEBKIT_DISABLE_DMABUF_RENDERER=1 WEBKIT_DISABLE_COMPOSITING_MODE=1 LIBGL_ALWAYS_SOFTWARE=1
 export LANG=C.UTF-8 LC_ALL=C.UTF-8
 Xvfb :99 -screen 0 1440x900x24 &
-dbus-run-session -- <命令>        # npm run tauri:dev / 打包产物实跑均适用
+dbus-run-session -- npm run tauri:dev
 ```
 
-实测结论（坑都在这）：
-- **GTK 默认抢物理 Wayland 会话**：机器上有真实 GNOME 会话（`/run/user/$UID/wayland-0`）时，即使
-  `DISPLAY` 指向 Xvfb，GTK 也优先连 wayland-0——窗口开到物理屏去了，Xvfb 上永远空屏。无头验证必须
-  `GDK_BACKEND=x11`。**真实 Wayland 桌面用户不受影响**（2026-08-27 实测：真 GPU 会话下不加任何
-  `WEBKIT_*` 标志即正常，45 秒窗口稳定零崩溃；`WEBKIT_DISABLE_DMABUF_RENDERER` 只在 Xvfb 虚拟显示需要）。
-- **WebKitGTK 在 Xvfb 需要 `WEBKIT_DISABLE_DMABUF_RENDERER=1`**（无 GPU 的虚拟显示上 DMABUF 渲染器
-  不出画面）；`LIBGL_ALWAYS_SOFTWARE=1` 与 compositing 关闭是双保险。
-- **裸 SSH 无 D-Bus 会话**：`dbus-run-session` 包一层（portal/gvfs 服务按需拉起，实测 webkit 初始化依赖它）。
-- 中文窗口标题在 C locale 下是 `UTF8_STRING→ANSI` 转换失败告警（无害）；`LANG=C.UTF-8` 消掉。
-- 验证窗口出现用 `xlsclients` / `xwininfo -root -tree`；截图 `import -window root out.png`。
-  注意 **AppImage 以 `APPIMAGE_EXTRACT_AND_RUN=1` 运行时 X 客户端名是 `AppRun`**，别按 `roboatc` 匹配。
+要点说明：
+- `GDK_BACKEND=x11`：防止本机存在物理 GNOME Wayland 会话（`/run/user/$UID/wayland-0`）时 GTK 把窗口开到物理屏，导致 Xvfb 空屏。
+- `WEBKIT_DISABLE_DMABUF_RENDERER=1` + `WEBKIT_DISABLE_COMPOSITING_MODE=1` + `LIBGL_ALWAYS_SOFTWARE=1`：解决无 GPU 虚拟显示下 WebKitGTK 白屏/不出画面；真实 GPU 桌面用户不需要这些标志。
+- `dbus-run-session`：为裸 SSH 提供会话总线，满足 portal 与 WebKitGTK 初始化需求。
+- `LANG=C.UTF-8`：消除中文窗口标题在 C locale 下的无害转换告警。
+- 检查窗口可用 `xlsclients` / `xwininfo -root -tree`，截图可用 `import -window root out.png`。以 `APPIMAGE_EXTRACT_AND_RUN=1` 运行 AppImage 时，X 客户端名为 `AppRun` 而非 `roboatc`。
 
-## 4. 演控机 secondary IP 别名
+## 4. 真机部署的二级 IP 别名
 
-`scripts/setup-aliases-linux.sh`——与 macOS 版 `setup-aliases.sh` 语义对齐（队号 9001~9006 → `10.90.X.5`）：
+多台真机联调时，每台逻辑 DS 按 FRC 惯例绑定各自队号的 `10.TE.AM.5`（例如队号 `9001` 对应 `10.90.1.5`）。单机台架测试时，`multi-ds --config` 支持 `"localAddress": "0.0.0.0"`，无需手动配别名。
+
+在 Linux 有线网卡（`<iface>`，如 `eth0` 或 `enp0s31f6`）上添加临时别名：
 
 ```bash
-sudo ./scripts/setup-aliases-linux.sh add              # 临时别名（ip addr add，重启/bounce 失效，启动自检兜底）
-sudo ./scripts/setup-aliases-linux.sh add auto 9001    # 单队号；网卡 auto=默认路由出口
-sudo ./scripts/setup-aliases-linux.sh status           # 查看缺哪几个
-sudo ./scripts/setup-aliases-linux.sh persist          # NetworkManager 持久化（nmcli 写连接配置，重启仍在）
-sudo ./scripts/setup-aliases-linux.sh unpersist        # 撤销持久化
+# 添加临时二级 IP（重启或网卡重连后失效）
+sudo ip addr add 10.90.1.5/24 dev <iface>
+
+# 查看当前地址
+ip -4 addr show dev <iface>
+
+# 移除临时别名
+sudo ip addr del 10.90.1.5/24 dev <iface>
 ```
 
-`persist` 会 `nmcli con up` 重启连接使地址立即生效——**WiFi 网卡会闪断一两秒**（实测 SSH 能存活，
-断连重连即可）；多个 `/24` 别名都会变 on-link 本地子网，与 macOS 行为一致，属预期。
+如需经 NetworkManager 持久化保存，可使用 `nmcli con mod "<连接名>" +ipv4.addresses 10.90.1.5/24 && nmcli con up "<连接名>"`。注意 `nmcli con up` 会短暂重置连接（约 1–2 秒闪断）。
+
+> macOS 侧由 `scripts/setup-aliases.sh` 封装 `ifconfig` 别名；Linux 侧配套脚本随 Linux 打包流程一并跟踪在 ADR-0025 中。
 
 ## 5. 平台差异速查（相对 macOS）
 
-- **没有「本地网络」权限弹窗**——macOS 15+ 的 TCC 本地网络授权在 Linux 不存在，省事。
-- **防火墙**：ufw 默认放行出站。演控台/DS 全部是出站（UDP 1110/1150 → 机器人、TCP 1740/5810 → NT4），
-  默认配置无需动；只有本机当服务端接收（如给别的机器共享 sim）才需 `sudo ufw allow`。
-  multi-DS 控制 API 固定仅 localhost:5899（ADR-0002），不对外，无需放行。
-- **mDNS**：`avahi-daemon` + `libnss-mdns` Ubuntu 桌面版默认已有，`roboRIO-XXXX-FRC.local` 直接可解析
-  （本会话双向实测：`getent hosts <host>.local` / `ping *.local` 均通，无需任何配置）。
-- **架构**：队里的 Linux 机多为 x86_64；Apple Silicon 上的 UTM Ubuntu 是 arm64——
-  跨架构包交给 CI 矩阵出（ADR-0025 决策 3）。
+- **无「本地网络」权限弹窗**：Linux 没有 macOS 15+ 的 TCC 本地网络授权拦截。
+- **防火墙（`ufw`）**：常规出站通信（UDP `1110`/`1150` DS、TCP `5810` NT4、TCP `1740` DS）默认放行。`multi-ds` 主控 API 固定仅监听 `127.0.0.1:5899`，无需放行。如果在本机启用有线局域网 `5900` 多机位监看中枢（`--lan-host`）或对外共享聚合端口（`15810`），仅在演出有线网卡上放行对应端口即可（例如 `sudo ufw allow in on <iface> to any port 5900 proto tcp`）。
+- **mDNS**：Ubuntu 桌面版自带 `avahi-daemon` 与 `libnss-mdns`，`roboRIO-XXXX-FRC.local` 开箱可解析。演出与部署时仍建议全程使用明确数字 IP（`10.TE.AM.2` / `172.22.11.2`）以确保路由确定性。
+- **CPU 架构**：队内 Linux 演控/开发机通常为 `x86_64`（`amd64`）；`aarch64` 主机可用同一套 Tauri 工具链构建。
 
-## 6. CI（ci-ubuntu.yml）
+## 6. 打包说明（`.deb` 与 `AppImage`）
 
-- 触发：push 到 `beta`/`stable` + 全部 PR（concurrency 去重，超时 20 分钟）。
-- 步骤：`npm ci` → `npm run typecheck` → `npm run build` → headless sim + `npm run probe`。
-- Node 钉 24（LTS）。待 `regression` 登陆 beta 后可改为 `npm run regression -- --no-robot --no-gui`
-  一键覆盖（beta 尚无该脚本，先不引用）。
-- **打包 job 已接入**（2026-08-27，ADR-0025）：`package` job 仅在 push beta/stable 与手动触发时跑
-  （PR 只做检查省 runner 时间）——rust 工具链 + 缓存、Tauri 系统依赖、`npm run tauri:build` 出
-  deb+AppImage 并上传 artifact。海外 runner 下载 linuxdeploy 等无障碍，无需离线链路；
-  workflow 语法已过 YAML 校验，**首跑验证待 GitHub 解封**。
-
-## 7. 打包实战（.deb + AppImage）
+当前 `beta` 的 `apps/console/src-tauri/tauri.conf.json` 默认 `bundle.targets` 为 macOS 的 `["dmg", "app"]`。在 Linux 上打包时显式传入 `--bundles`：
 
 ```bash
-npm run tauri:build          # 产物在 apps/console/src-tauri/target/release/bundle/
+npm run tauri:build -- --bundles deb,appimage
+# 产物目录：apps/console/src-tauri/target/release/bundle/{deb,appimage}/
 ```
 
-- **.deb**：海外网络一次成型；`sudo apt install ./RoboATC_0.1.0_amd64.deb` 实测即装即用。
-- **AppImage**：Tauri 需从 GitHub 下载 linuxdeploy / AppRun / plugin-{gtk,gstreamer,appimage} / type2-runtime，
-  **大陆网络会 Connection reset**。离线备胎链路（实测可用）：
-  1. 有代理的机器下载上述材料（URL 见 tauri 构建日志 `Downloading` 行）；
-  2. linuxdeploy、AppRun、两个 plugin 脚本、plugin-appimage 放 `~/.cache/tauri/`（tauri 缓存按文件名命中）；
-  3. `deb` 解出 AppDir 后，从 plugin-appimage 解出 `appimagetool`，直出：
-     `appimagetool <AppDir> <out>.AppImage --runtime-file <runtime-x86_64>`（AppRun-x86_64 需在 AppDir 或 PATH）。
-- **AppImage 运行**：需 libfuse2（Ubuntu 24.04+ 默认无，`sudo apt install libfuse2`）；
-  无 fuse 环境用 `APPIMAGE_EXTRACT_AND_RUN=1`。
-- **AppStream 元数据**：`src-tauri/org.ghfrc.roboatc.appdata.xml` 已随包进 `usr/share/metainfo`（经
-  `bundle.linux.deb.files` 注入；**files 方向 = 包内路径 → 源文件（相对 src-tauri），已重打包+落盘实测**）。
-  合规坑：ID 须 rDNS 且段内无连字符、`<developer id>` 新标签、`<launchable>` 关联桌面文件；**appstreamcli
-  校验不过则 appimagetool 拒出包**——改完 appdata 先本地 `appstreamcli validate` 再打包（详见 ADR-0025 决策 7）。
-- 首次 release 构建约 20 分钟（4 核 eMMC）；`codegen-units=1` 是 Cargo.toml 既定发布配置。
-- **Linux 性能基线（备机候选数据点）**：见 `engineering-log` 2026.8.27——4 核 eMMC 廉价机实测数字
-  （对照 Mac 基线：10 场 61fps/67MB 无泄漏）。
+- **`.deb` 安装**：`sudo apt install ./RoboATC_<版本号>_amd64.deb` 即装即用。
+- **`AppImage` 运行**：Ubuntu 24.04+ 默认未装 FUSE 2，需执行 `sudo apt install libfuse2`；无 FUSE 环境（如容器）可用 `APPIMAGE_EXTRACT_AND_RUN=1 ./RoboATC_<版本号>_amd64.AppImage`。
+- **`AppImage` 受限网络离线打包备选**：Tauri 打包 AppImage 时需从 GitHub 下载 `linuxdeploy`、`AppRun`、`linuxdeploy-plugin-gtk.sh`、`linuxdeploy-plugin-gstreamer.sh`、`linuxdeploy-plugin-appimage` 与 `type2-runtime`。若直连受阻：
+  1. 在可访问 GitHub 的环境按构建日志 `Downloading` 行下载上述文件；
+  2. 将工具与插件放入 `~/.cache/tauri/`（Tauri 按文件名命中缓存）；
+  3. 或从 `.deb` 解出 AppDir 后直接运行 `appimagetool <AppDir> <out>.AppImage --runtime-file <runtime-x86_64>`。
+- **AppStream 元数据要点（ADR-0025）**：打包注入 `usr/share/metainfo` 元数据时，组件 ID 须采用不含连字符的反向域名（与当前应用标识 `org.roboatc.console` 对齐），使用新版 `<developer id>` 与 `<launchable type="desktop-id">`，打包前先用 `appstreamcli validate` 校验通过再运行 `appimagetool`。
+- 首次 release 构建在 4 核机器上约需 15–20 分钟（`Cargo.toml` 发布配置启用了 `codegen-units = 1`）。
+
+另见：[总体架构](../architecture.zh-CN.md) · [DS 协议笔记](../protocol/ds-protocol-2026.zh-CN.md) · [ADR-0025](../decisions/0025-linux-distribution.md)。
