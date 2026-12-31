@@ -33,6 +33,10 @@ export interface LogicalDsConfig {
    * 传 null 表示与控制包共用同一 socket（sim 模式：机器人直接回控制包来源端口）。
    */
   statusPort?: number | null;
+  /** 控制心跳间隔（ms，默认 20ms；仅允许 5..100ms，不允许关闭） */
+  heartbeatMs?: number;
+  /** 状态包链路超时阈值（ms，默认 500ms；必须 ≥100ms，不可关闭） */
+  linkTimeoutMs?: number;
 }
 
 export interface DsStatusEvent {
@@ -40,10 +44,13 @@ export interface DsStatusEvent {
   linked: boolean;
   state: DsControlState;
   robot: StatusPacket | null;
+  lastStatusAgeMs: number | null;
+  linkTimedOut?: boolean;
+  wasEnabledBeforeDrop?: boolean;
 }
 
-const HEARTBEAT_MS = 20;
-const LINK_TIMEOUT_MS = 500;
+const DEFAULT_HEARTBEAT_MS = 20;
+const DEFAULT_LINK_TIMEOUT_MS = 500;
 
 export class LogicalDs extends EventEmitter {
   private state: DsControlState = 'disabled';
@@ -53,6 +60,8 @@ export class LogicalDs extends EventEmitter {
   private heartbeatTimer: NodeJS.Timeout | null = null;
   private linkCheckTimer: NodeJS.Timeout | null = null;
   private lastStatusMs = 0;
+  private lastStatusSeq = 0;
+  private hasReceivedStatus = false;
   private linked = false;
   private lastRobotStatus: StatusPacket | null = null;
   private pendingRestartCode = false;
@@ -60,9 +69,12 @@ export class LogicalDs extends EventEmitter {
   /** robotAddress 解析后的数字 IP（rinfo.address 只会是数字 IP，直接比配置字符串必失配） */
   private resolvedRobotIp = '';
   private warnedBadStatus = false;
+  private warnedSendError = false;
   private readonly controlPort: number;
   private readonly robotPort: number;
   private readonly statusPort: number | null;
+  private readonly heartbeatMs: number;
+  private readonly linkTimeoutMs: number;
 
   private readonly config: LogicalDsConfig;
 
@@ -72,6 +84,16 @@ export class LogicalDs extends EventEmitter {
     this.controlPort = config.controlPort ?? 1110;
     this.robotPort = config.robotPort ?? this.controlPort;
     this.statusPort = config.statusPort === undefined ? 1150 : config.statusPort;
+    const heartbeatMs = config.heartbeatMs ?? DEFAULT_HEARTBEAT_MS;
+    const linkTimeoutMs = config.linkTimeoutMs ?? DEFAULT_LINK_TIMEOUT_MS;
+    if (!Number.isFinite(heartbeatMs) || heartbeatMs < 5 || heartbeatMs > 100) {
+      throw new Error(`LogicalDs heartbeatMs 非法（需要 5..100ms）：${heartbeatMs}`);
+    }
+    if (!Number.isFinite(linkTimeoutMs) || linkTimeoutMs < 100) {
+      throw new Error(`LogicalDs linkTimeoutMs 非法（需要 ≥100ms）：${linkTimeoutMs}`);
+    }
+    this.heartbeatMs = heartbeatMs;
+    this.linkTimeoutMs = linkTimeoutMs;
   }
 
   get team(): number {
@@ -88,6 +110,19 @@ export class LogicalDs extends EventEmitter {
 
   get batteryVolts(): number {
     return this.lastRobotStatus?.batteryVolts ?? 0;
+  }
+
+  get boundControlPort(): number | null {
+    return this.controlSocket ? this.controlSocket.address().port : null;
+  }
+
+  get lastStatusAgeMs(): number | null {
+    if (!this.linked || this.lastStatusMs === 0) return null;
+    return Math.max(0, Math.round(performance.now() - this.lastStatusMs));
+  }
+
+  get robotEstopEcho(): boolean {
+    return this.lastRobotStatus?.estop === true;
   }
 
   async start(): Promise<void> {
@@ -115,6 +150,15 @@ export class LogicalDs extends EventEmitter {
       });
     }
 
+    const onRuntimeSocketError = (err: Error): void => {
+      if (!this.warnedSendError) {
+        this.warnedSendError = true;
+        console.warn(`[multi-ds] team ${this.team}: UDP socket 运行期异常（将按链路超时 fail-closed）: ${err.message}`);
+      }
+    };
+    control.on('error', onRuntimeSocketError);
+    if (status !== control) status.on('error', onRuntimeSocketError);
+
     status.on('message', (buf: Buffer, rinfo) => {
       if (rinfo.address !== this.resolvedRobotIp) return; // 只认本机器人（按解析后 IP）
       const pkt = decodeStatusPacket(buf);
@@ -125,57 +169,105 @@ export class LogicalDs extends EventEmitter {
         }
         return;
       }
+      // 抖动乱序防护：状态包回声的是本端单调递增的 u16 seq，丢弃滞后乱序旧包，防止陈旧 estop/状态倒灌
+      if (this.hasReceivedStatus) {
+        const delta = (pkt.seq - this.lastStatusSeq) & 0xffff;
+        if (delta === 0 || delta >= 0x8000) return;
+      }
+      this.hasReceivedStatus = true;
+      this.lastStatusSeq = pkt.seq;
+      const prevEstopEcho = this.lastRobotStatus?.estop === true;
       this.lastRobotStatus = pkt;
       this.lastStatusMs = performance.now();
+      this.warnedSendError = false;
       // clearEstop 的 restartCode 位持续到机器人回声 estop=false 为止（上限 3s 防呆）
       if (this.pendingRestartCode && !pkt.estop) this.pendingRestartCode = false;
+      // 机器人回报 estop=true 时，本地若仍在 enabled 必须立即降级（fail-closed）
+      let statusChanged = false;
+      if (pkt.estop && this.state === 'enabled') {
+        this.state = 'disabled';
+        statusChanged = true;
+      }
       if (!this.linked) {
         this.linked = true;
-        this.emitStatus();
+        statusChanged = true;
       }
+      if (prevEstopEcho !== pkt.estop) {
+        statusChanged = true;
+      }
+      if (statusChanged) this.emitStatus();
     });
 
     this.controlSocket = control;
     this.statusSocket = status === control ? null : status;
 
-    this.heartbeatTimer = setInterval(() => this.sendHeartbeat(), HEARTBEAT_MS);
+    this.heartbeatTimer = setInterval(() => this.sendHeartbeat(), this.heartbeatMs);
+    const checkEveryMs = Math.min(100, Math.max(25, Math.floor(this.linkTimeoutMs / 4)));
     this.linkCheckTimer = setInterval(() => {
-      if (this.linked && performance.now() - this.lastStatusMs > LINK_TIMEOUT_MS) {
-        this.linked = false;
-        this.lastRobotStatus = null;
-        // 链路超时即降级使能：机器人不在线期间下的 enable 不得在其恢复瞬间自动生效
-        // （真 DS 同样不保持断连期间的使能状态）
-        if (this.state === 'enabled') this.state = 'disabled';
-        this.emitStatus();
-      }
-    }, 100);
+      this.checkLinkFreshness();
+    }, checkEveryMs);
     this.sendHeartbeat(); // 立刻发首个心跳，缩短建链时间
+  }
+
+  private checkLinkFreshness(): boolean {
+    if (this.linked && performance.now() - this.lastStatusMs > this.linkTimeoutMs) {
+      const wasEnabled = this.state === 'enabled';
+      this.linked = false;
+      this.hasReceivedStatus = false;
+      this.lastRobotStatus = null;
+      // 链路超时即降级使能：机器人不在线期间下的 enable 不得在其恢复瞬间自动生效
+      // （真 DS 同样不保持断连期间的使能状态）
+      if (this.state === 'enabled') this.state = 'disabled';
+      this.emitStatus({ linkTimedOut: true, wasEnabledBeforeDrop: wasEnabled });
+    }
+    return this.linked;
   }
 
   enableAutonomous(): void {
     if (this.state === 'estopped') return; // 急停态必须先显式 clearEstop
-    this.state = 'enabled';
+    if (!this.checkLinkFreshness()) {
+      // 传输层 fail-closed：未连不发使能，防止机器人稍后上线瞬间突然动作
+      console.warn(`[multi-ds] team ${this.team}: 链路未在线，拒绝使能（fail-closed）`);
+      return;
+    }
+    if (this.lastRobotStatus?.estop) {
+      console.warn(`[multi-ds] team ${this.team}: 机器人仍处于急停闩锁，拒绝使能（需先显式 clearEstop）`);
+      return;
+    }
+    if (this.state !== 'enabled') {
+      this.state = 'enabled';
+      this.emitStatus();
+    }
     this.sendHeartbeat();
   }
 
   disable(): void {
     if (this.state === 'estopped') return; // disable 不解除急停；estop 包持续发送
-    this.state = 'disabled';
+    if (this.state !== 'disabled') {
+      this.state = 'disabled';
+      this.emitStatus();
+    }
     this.sendHeartbeat();
   }
 
   estop(): void {
+    // 急停绝对优先：立刻撤掉任何尚未结束的 restartCode 复位位，绝不同包发送
+    this.pendingRestartCode = false;
+    const changed = this.state !== 'estopped';
     this.state = 'estopped';
+    if (changed) this.emitStatus();
     this.sendHeartbeat();
   }
 
   /** 唯一解除急停的途径：补发 restartCode 请求位（真机的恢复路径），随后回到 disabled。
    *  restartCode 位持续到机器人回声 estop=false 或 3s 上限——单包易丢，不确认不撒手。 */
   clearEstop(): void {
-    if (this.state !== 'estopped') return;
+    if (this.state !== 'estopped' && !this.lastRobotStatus?.estop) return;
+    const changed = this.state !== 'disabled';
     this.state = 'disabled';
     this.pendingRestartCode = true;
     this.restartCodeSinceMs = performance.now();
+    if (changed) this.emitStatus();
     this.sendHeartbeat();
   }
 
@@ -184,8 +276,8 @@ export class LogicalDs extends EventEmitter {
     if (this.linkCheckTimer) clearInterval(this.linkCheckTimer);
     this.heartbeatTimer = null;
     this.linkCheckTimer = null;
-    // 停止前发一个 disable 心跳，让"优雅关闭"场景机器人立即失效
-    this.state = 'disabled';
+    // 停止前若为 enabled 则降为 disabled；若已 estopped 则保留 estop 标志再发出最后一个包
+    if (this.state === 'enabled') this.state = 'disabled';
     if (this.controlSocket) {
       this.sendHeartbeat();
     }
@@ -194,33 +286,46 @@ export class LogicalDs extends EventEmitter {
     this.controlSocket = null;
     this.statusSocket = null;
     this.linked = false;
+    this.hasReceivedStatus = false;
+    this.lastRobotStatus = null;
   }
 
   private sendHeartbeat(): void {
     if (!this.controlSocket) return;
+    this.checkLinkFreshness();
     this.seq = (this.seq + 1) & 0xffff;
     // restartCode 保持置位直到机器人确认（estop 回声变 false）或 3s 上限
     if (this.pendingRestartCode && performance.now() - this.restartCodeSinceMs > 3000) {
       this.pendingRestartCode = false;
     }
-    const restartCode = this.pendingRestartCode;
+    const estop = this.state === 'estopped';
+    const restartCode = !estop && this.pendingRestartCode;
+    const enabled = !estop && this.state === 'enabled' && this.linked && !this.lastRobotStatus?.estop;
     const pkt = encodeControlPacket({
       seq: this.seq,
-      enabled: this.state === 'enabled',
+      enabled,
       mode: 2, // Autonomous（表演全自动驾驶）
-      estop: this.state === 'estopped',
+      estop,
       rebootRio: false,
       restartCode,
     });
-    this.controlSocket.send(pkt, this.robotPort, this.config.robotAddress);
+    this.controlSocket.send(pkt, this.robotPort, this.config.robotAddress, (err) => {
+      if (err && !this.warnedSendError) {
+        this.warnedSendError = true;
+        console.warn(`[multi-ds] team ${this.team}: 控制包发送失败（${err.message}），等待链路超时 fail-closed`);
+      }
+    });
   }
 
-  private emitStatus(): void {
+  private emitStatus(extra?: { linkTimedOut?: boolean; wasEnabledBeforeDrop?: boolean }): void {
     this.emit('status', {
       team: this.team,
       linked: this.linked,
       state: this.state,
       robot: this.lastRobotStatus,
+      lastStatusAgeMs: this.lastStatusAgeMs,
+      ...(extra?.linkTimedOut ? { linkTimedOut: true } : {}),
+      ...(extra?.wasEnabledBeforeDrop ? { wasEnabledBeforeDrop: true } : {}),
     } satisfies DsStatusEvent);
   }
 }
@@ -260,7 +365,16 @@ export class RoboRioDsBackend implements DsBackend {
       }
       const ds = new LogicalDs(config);
       ds.on('status', (ev: DsStatusEvent) => {
-        const snap = { team: ev.team, state: ev.state, linked: ev.linked, batteryVolts: ds.batteryVolts };
+        const snap: DsStatusSnapshot = {
+          team: ev.team,
+          state: ev.state,
+          linked: ev.linked,
+          batteryVolts: ds.batteryVolts,
+          lastStatusAgeMs: ev.lastStatusAgeMs,
+          robotEstopEcho: ds.robotEstopEcho,
+          ...(ev.linkTimedOut ? { linkTimedOut: true } : {}),
+          ...(ev.wasEnabledBeforeDrop ? { wasEnabledBeforeDrop: true } : {}),
+        };
         for (const fn of this.listeners) fn(snap);
       });
       this.instances.set(config.team, ds);
@@ -311,7 +425,13 @@ export class RoboRioDsBackend implements DsBackend {
   snapshot(team: number): DsSnapshot | null {
     const ds = this.instances.get(team);
     if (!ds) return null;
-    return { state: ds.currentState, linked: ds.isLinked, batteryVolts: ds.batteryVolts };
+    return {
+      state: ds.currentState,
+      linked: ds.isLinked,
+      batteryVolts: ds.batteryVolts,
+      lastStatusAgeMs: ds.lastStatusAgeMs,
+      robotEstopEcho: ds.robotEstopEcho,
+    };
   }
 
   onStatus(listener: (ev: DsStatusSnapshot) => void): void {

@@ -1,29 +1,40 @@
 /**
- * multi-DS 独立进程入口（ADR-0002）：N 个逻辑 DS + localhost:5899 控制 API。
+ * multi-DS 独立进程入口（ADR-0002 / §10.10 / §10.26）：
+ * N 个逻辑 DS + 本机主控控制 API（默认 127.0.0.1:5899）+ 可选局域网多机位中枢（默认关闭，
+ * 传入 --lan-host 时启用，端口默认 5900，强制配对令牌与局域网网段约束）。
  *
- * 运行（根目录）：npm run ds [-- --count 6 --base-team 9001 --grace-ms 2000]
+ * 运行（根目录）：
+ *   npm run ds [-- --count 6 --base-team 9001 --grace-ms 2000]
+ *   npm run ds -- --lan-host 0.0.0.0 --lan-port 5900 --lan-token <secret> [--lan-cidr 192.168.10.0/24] [--enable-single-stop]
  *
  * 安全语义：
  *  - 本进程被杀 → 心跳停止 → 机器人看门狗失效（预期行为，验收标准之一）；
- *  - UI 断连（或从未连接后一度连接再静默）超过宽限期 → 全部 disable（estop 闩锁不解除）。
+ *  - 主控端断连/静默超过宽限期 → 全部 disable（estop 闩锁不解除；监看端心跳绝不刷新宽限期）；
+ *  - 任意已接入终端（主控/导演组/后台/监看）均可一键触发全场急停（estopAll），无需选车或二次确认。
  */
 import { readFileSync } from 'node:fs';
-import { WebSocketServer, WebSocket } from 'ws';
 import { createRoboRioBackend, ROBORIO_BACKEND_ID, type LogicalDsConfig } from './logical-ds.ts';
-import { requireBackend, type DsSnapshot } from './backend.ts';
-import {
-  MULTI_DS_CONTROL_PORT,
-  simTopology,
-  type MultiDsControl,
-  type MultiDsRobotStatus,
-} from '@roboatc/show-protocol';
+import { requireBackend } from './backend.ts';
+import { MultiDsHub, generatePairingToken } from './lan-hub.ts';
+import { MULTI_DS_LAN_PORT } from './hub-types.ts';
+import { MULTI_DS_CONTROL_PORT, simTopology } from '@roboatc/show-protocol';
 
 interface Options {
   count: number;
   baseTeam: number;
   graceMs: number;
+  observerTimeoutMs: number;
+  controlHost: string;
+  controlPort: number;
   /** 编址配置文件（真机部署:每台机器的本地/机器人地址与端口;缺省 = sim 拓扑） */
   config?: string;
+  /** 局域网多机位中枢绑定地址（传入即启用同一以太网交换机下的多终端监看与全终端急停） */
+  lanHost?: string;
+  lanPort: number;
+  lanToken?: string;
+  lanCidrs?: string[];
+  allowLanMaster: boolean;
+  enableSingleRobotStop: boolean;
 }
 
 /** 真机编址条目（--config JSON）。端口按 ds-protocol-2026:控制 UDP 1110,状态 UDP 1150 */
@@ -85,14 +96,44 @@ function loadEndpoints(path: string): RobotEndpoint[] {
 }
 
 function parseArgs(argv: string[]): Options {
-  const opts: Options = { count: simTopology.count, baseTeam: simTopology.teamBase, graceMs: 2000 };
+  const opts: Options = {
+    count: simTopology.count,
+    baseTeam: simTopology.teamBase,
+    graceMs: 2000,
+    observerTimeoutMs: 5000,
+    controlHost: '127.0.0.1',
+    controlPort: MULTI_DS_CONTROL_PORT,
+    lanPort: MULTI_DS_LAN_PORT,
+    allowLanMaster: false,
+    enableSingleRobotStop: false,
+  };
+  let explicitEmptyLanToken = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--count') opts.count = Number(argv[++i]);
     else if (a === '--base-team') opts.baseTeam = Number(argv[++i]);
     else if (a === '--grace-ms') opts.graceMs = Number(argv[++i]);
+    else if (a === '--observer-timeout-ms') opts.observerTimeoutMs = Number(argv[++i]);
+    else if (a === '--control-host') opts.controlHost = argv[++i] ?? '';
+    else if (a === '--control-port') opts.controlPort = Number(argv[++i]);
     else if (a === '--config') opts.config = argv[++i];
+    else if (a === '--lan-host') opts.lanHost = argv[++i];
+    else if (a === '--lan-port') opts.lanPort = Number(argv[++i]);
+    else if (a === '--lan-token') {
+      const val = argv[++i];
+      if (!val || val.trim().length === 0) explicitEmptyLanToken = true;
+      else opts.lanToken = val.trim();
+    } else if (a === '--lan-cidr') {
+      const raw = argv[++i] ?? '';
+      const parts = raw
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      opts.lanCidrs = [...(opts.lanCidrs ?? []), ...parts];
+    } else if (a === '--allow-lan-master') opts.allowLanMaster = true;
+    else if (a === '--enable-single-stop') opts.enableSingleRobotStop = true;
   }
+
   if (!Number.isInteger(opts.count) || opts.count < 1 || opts.count > 99) {
     console.error('--count 需要 1~99 的整数');
     process.exit(1);
@@ -104,6 +145,22 @@ function parseArgs(argv: string[]): Options {
   // 宽限期是安全链（可调不可关）：NaN 会让比较恒 false 而静默失效，必须硬校验
   if (!Number.isInteger(opts.graceMs) || opts.graceMs < 250) {
     console.error('--grace-ms 需要 ≥250 的整数（毫秒）');
+    process.exit(1);
+  }
+  if (!Number.isInteger(opts.observerTimeoutMs) || opts.observerTimeoutMs < 250) {
+    console.error('--observer-timeout-ms 需要 ≥250 的整数（毫秒）');
+    process.exit(1);
+  }
+  if (!Number.isInteger(opts.controlPort) || opts.controlPort < 1 || opts.controlPort > 65535) {
+    console.error('--control-port 需要 1~65535 的整数');
+    process.exit(1);
+  }
+  if (!Number.isInteger(opts.lanPort) || opts.lanPort < 1 || opts.lanPort > 65535) {
+    console.error('--lan-port 需要 1~65535 的整数');
+    process.exit(1);
+  }
+  if (explicitEmptyLanToken) {
+    console.error('--lan-token 不可为空（局域网中枢禁止无令牌接入）');
     process.exit(1);
   }
   return opts;
@@ -119,7 +176,7 @@ async function main(): Promise<void> {
         robotAddress: r.robotAddress,
         controlPort: r.controlPort ?? 1110,
         robotPort: r.robotPort ?? 1110,
-        statusPort: r.statusPort ?? 1150,
+        statusPort: r.statusPort === undefined ? 1150 : r.statusPort,
       }))
     : Array.from({ length: opts.count }, (_, i) => {
         const team = opts.baseTeam + i;
@@ -133,8 +190,9 @@ async function main(): Promise<void> {
           statusPort: null as number | null,
         };
       });
+
   // §10.14 协议后端抽象：主循环只经注册表取后端——不认识 LogicalDs / socket / 包格式。
-  // Systemcore 触发后换的是这里的 id,控制 API、宽限期、状态广播一律不动。
+  // Systemcore 触发后换的是这里的 id,控制 API、宽限期、状态广播与局域网中枢一律不动。
   createRoboRioBackend(endpoints);
   const backend = requireBackend(ROBORIO_BACKEND_ID);
   const teams = backend.teams;
@@ -146,89 +204,51 @@ async function main(): Promise<void> {
     console.log(`  team ${ep.team}: DS ${ep.localAddress}:${ep.controlPort} → robot ${ep.robotAddress}:${ep.robotPort}`);
   }
 
-  // ---- 控制API（仅 localhost）----
-  const wss = new WebSocketServer({
-    host: '127.0.0.1',
-    port: MULTI_DS_CONTROL_PORT,
-    // 浏览器页面必带 Origin：只接受本机来源（含 Tauri 壳的 tauri://localhost——ADR-0007 打包后的
-    // 页面 Origin），挡掉任意网页连 5899 发 clearEstop/enableAll；无 Origin（本地进程，如探针）放行
-    verifyClient: (info: { req: { headers: Record<string, string | string[] | undefined> } }): boolean => {
-      const origin = info.req.headers.origin;
-      if (origin === undefined) return true;
-      try {
-        const url = new URL(origin);
-        return (url.protocol === 'http:' || url.protocol === 'https:' || url.protocol === 'tauri:') &&
-          (url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname === '[::1]');
-      } catch {
-        return false;
-      }
-    },
+  let autoGeneratedToken = false;
+  const lanToken = opts.lanHost
+    ? (opts.lanToken ?? ((autoGeneratedToken = true), generatePairingToken()))
+    : undefined;
+
+  const hub = new MultiDsHub(backend, {
+    controlHost: opts.controlHost,
+    controlPort: opts.controlPort,
+    graceMs: opts.graceMs,
+    observerTimeoutMs: opts.observerTimeoutMs,
+    enableSingleRobotStop: opts.enableSingleRobotStop,
+    ...(opts.lanHost && lanToken
+      ? {
+          lan: {
+            host: opts.lanHost,
+            port: opts.lanPort,
+            token: lanToken,
+            allowedCidrs: opts.lanCidrs,
+            allowLanMaster: opts.allowLanMaster,
+          },
+        }
+      : {}),
   });
-  wss.on('error', (err: Error) => {
-    console.error('multi-DS 控制 API 异常（5899 被占？）:', err.message);
+
+  try {
+    await hub.start();
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(`multi-DS 控制 API / 局域网中枢启动失败（端口被占？）: ${msg}`);
+    await backend.stop();
     process.exit(1);
-  });
-  let lastUiActivityMs = 0;
-  let uiHasConnected = false;
+  }
 
-  const eachTeam = (fn: (team: number) => void): void => {
-    for (const team of backend.teams) fn(team);
-  };
-  const disableAll = (): void => eachTeam((team) => backend.setEnabled(team, false));
-
-  wss.on('connection', (ws: WebSocket) => {
-    uiHasConnected = true;
-    lastUiActivityMs = performance.now();
-    ws.on('message', (data) => {
-      lastUiActivityMs = performance.now();
-      let msg: MultiDsControl;
-      try {
-        msg = JSON.parse(String(data)) as MultiDsControl;
-      } catch {
-        return;
-      }
-      switch (msg.type) {
-        case 'enable': backend.setEnabled(msg.team, true); break;
-        case 'disable': backend.setEnabled(msg.team, false); break;
-        case 'estop': backend.estop(msg.team); break;
-        case 'clearEstop': backend.clearEstop(msg.team); break;
-        case 'enableAll': eachTeam((team) => backend.setEnabled(team, true)); break;
-        case 'disableAll': disableAll(); break;
-        case 'estopAll': eachTeam((team) => backend.estop(team)); break;
-        case 'uiPing': break; // 只刷新活动时间
-      }
-    });
-  });
-
-  // UI 宽限期监控（ADR-0002：可调时长，不可关闭）
-  setInterval(() => {
-    if (uiHasConnected && performance.now() - lastUiActivityMs > opts.graceMs) {
-      disableAll();
-    }
-  }, 200);
-
-  // 10Hz 状态广播
-  setInterval(() => {
-    const robots: MultiDsRobotStatus[] = teams.map((team) => {
-      const snap: DsSnapshot = backend.snapshot(team) ?? { state: 'disabled', linked: false, batteryVolts: 0 };
-      return {
-        team,
-        state: snap.state,
-        linked: snap.linked,
-        batteryVolts: snap.batteryVolts,
-      };
-    });
-    const payload = JSON.stringify({ type: 'status', robots });
-    for (const ws of wss.clients) {
-      if (ws.readyState === WebSocket.OPEN) ws.send(payload);
-    }
-  }, 100);
-
-  console.log(`multi-DS 就绪：${teams.length} 台（后端 ${backend.id}/${backend.platform}），控制API ws://127.0.0.1:${MULTI_DS_CONTROL_PORT}（宽限期 ${opts.graceMs}ms）`);
+  console.log(
+    `multi-DS 就绪：${teams.length} 台（后端 ${backend.id}/${backend.platform}），控制API ws://${opts.controlHost}:${hub.boundControlPort}（宽限期 ${opts.graceMs}ms，单机停止=${opts.enableSingleRobotStop ? '开启' : '关闭'}）`,
+  );
+  if (opts.lanHost && lanToken) {
+    console.log(
+      `  局域网多机位中枢：ws://${opts.lanHost}:${hub.boundLanPort}（网段限制=${opts.lanCidrs?.join(',') ?? '私有局域网/回环'}，局域网主控=${opts.allowLanMaster ? '允许' : '禁止'}，配对令牌=${autoGeneratedToken ? lanToken : '<已通过 --lan-token 指定>'}）`,
+    );
+  }
 
   const shutdown = async (): Promise<void> => {
     console.log('multi-DS 关闭：全部 disable 后退出');
-    disableAll();
+    await hub.stop();
     await backend.stop();
     process.exit(0);
   };
