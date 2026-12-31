@@ -1,49 +1,131 @@
 /**
  * 局域网多机位中枢协议与状态类型（§10.10 / §10.26 / ADR-0014）。
  *
- * 设计约束：
- *  - 保持单主控分工：至多 1 台 master 持有使能/清急停/进度发布权；
- *  - 导演组（director）、后台（backstage）、通用监看端（observer）为只读订阅终端，
- *    可实时接收全场机器人状态、任务进度与告警；
- *  - 任意已接入终端均拥有最高优先级的全场急停权（estopAll），无需选车、无需二次确认；
- *  - 可选单机停止（stopRobot）与全场急停（estopAll）严格隔离，且急停绝不触发自动续行。
+ * 契约对齐说明：
+ *  - 5900 局域网多机位通道的线协议与共用类型直接复用 `@roboatc/show-protocol` 的 `lan-monitor.ts`
+ *    （`lan.hello` / `lan.welcome` / `lan.heartbeat` / `lan.heartbeat.ack` / `lan.snapshot` /
+ *    `lan.snapshot.request` / `lan.estop.trigger` / `lan.estop.ack` / `lan.estop.clear`（`confirmed: true`）/
+ *    `lan.alert` / `lan.error`、`standby` 角色与 `entry-exit` 分区）；
+ *  - 本机 `127.0.0.1:5899` 控制通道继续 100% 向后兼容现有 `MultiDsControl` / `MultiDsStatusMsg`
+ *    （`apps/console/src/useMultiDs.ts` 与 `probe:ds`）。
  */
-import type { MultiDsControl, MultiDsRobotStatus, RobotId } from '@roboatc/show-protocol';
+import {
+  LAN_ALERT_CODES,
+  LAN_ALERT_SEVERITIES,
+  LAN_AUTH_STATES,
+  LAN_HEARTBEAT_INTERVAL_MS,
+  LAN_HEARTBEAT_TIMEOUT_MS,
+  LAN_MONITOR_DEFAULT_PORT,
+  LAN_MONITOR_PROTOCOL_VERSION,
+  LAN_SHOW_PHASES,
+  LAN_TERMINAL_ROLES,
+  STAGE_ZONE_KINDS,
+  getDefaultLanPermissions,
+  isLanGlobalEstopTrigger,
+  isLanReadonlyRole,
+  isLanTerminalRole,
+  isStageZoneKind,
+  normalizeStageZoneKind,
+  validateLanClientMessage,
+  validateLanServerMessage,
+  type ConflictPrediction,
+  type DispatchConflictState,
+  type LadderLevel,
+  type LanAlertCode,
+  type LanAlertSeverity,
+  type LanAuthState,
+  type LanClientMessage,
+  type LanGlobalEstopAudit,
+  type LanGlobalEstopState,
+  type LanGlobalEstopTriggerMessage,
+  type LanMonitorAlert,
+  type LanMonitorSnapshot,
+  type LanRobotSummary,
+  type LanServerMessage,
+  type LanShowPhase,
+  type LanShowProgress,
+  type LanTerminalIdentity,
+  type LanTerminalPermissions,
+  type LanTerminalPresence,
+  type LanTerminalRole,
+  type MultiDsControl,
+  type MultiDsRobotStatus,
+  type PerimeterVerificationSummary,
+  type PoseSample,
+  type RobotHealth,
+  type RobotId,
+  type RobotYieldState,
+  type StageZoneConfig,
+  type StageZoneKind,
+} from '@roboatc/show-protocol';
 import type { DsControlState } from './backend.ts';
 
-/** 局域网多机位默认端口（本机主控控制 API 仍保持 5899 不变） */
-export const MULTI_DS_LAN_PORT = 5900;
+export {
+  LAN_ALERT_CODES,
+  LAN_ALERT_SEVERITIES,
+  LAN_AUTH_STATES,
+  LAN_HEARTBEAT_INTERVAL_MS,
+  LAN_HEARTBEAT_TIMEOUT_MS,
+  LAN_MONITOR_DEFAULT_PORT,
+  LAN_MONITOR_PROTOCOL_VERSION,
+  LAN_SHOW_PHASES,
+  LAN_TERMINAL_ROLES,
+  STAGE_ZONE_KINDS,
+  getDefaultLanPermissions,
+  isLanGlobalEstopTrigger,
+  isLanReadonlyRole,
+  isLanTerminalRole,
+  isStageZoneKind,
+  normalizeStageZoneKind,
+  validateLanClientMessage,
+  validateLanServerMessage,
+};
 
-/** 终端角色：单主控 + 多只读监看机位 */
-export const TERMINAL_ROLES = ['master', 'director', 'backstage', 'observer'] as const;
-export type TerminalRole = (typeof TERMINAL_ROLES)[number];
+export type {
+  LanAlertCode,
+  LanAlertSeverity,
+  LanAuthState,
+  LanClientMessage,
+  LanGlobalEstopAudit,
+  LanGlobalEstopState,
+  LanGlobalEstopTriggerMessage,
+  LanMonitorAlert,
+  LanMonitorSnapshot,
+  LanRobotSummary,
+  LanServerMessage,
+  LanShowPhase,
+  LanShowProgress,
+  LanTerminalIdentity,
+  LanTerminalPermissions,
+  LanTerminalPresence,
+  LanTerminalRole,
+  StageZoneKind,
+};
 
-export type ReadonlyStationRole = Exclude<TerminalRole, 'master'>;
+/** 局域网多机位默认端口（对齐 show-protocol `LAN_MONITOR_DEFAULT_PORT = 5900`） */
+export const MULTI_DS_LAN_PORT = LAN_MONITOR_DEFAULT_PORT;
 
-export function isTerminalRole(v: unknown): v is TerminalRole {
-  return v === 'master' || v === 'director' || v === 'backstage' || v === 'observer';
-}
+/** 终端角色（直接复用 show-protocol `LAN_TERMINAL_ROLES`，含 `standby`） */
+export const TERMINAL_ROLES = LAN_TERMINAL_ROLES;
+export type TerminalRole = LanTerminalRole;
+export type ReadonlyStationRole = Exclude<LanTerminalRole, 'master'>;
+
+export const isTerminalRole = isLanTerminalRole;
 
 export function isReadonlyRole(role: TerminalRole): role is ReadonlyStationRole {
-  return role !== 'master';
+  return isLanReadonlyRole(role);
 }
 
-/** 终端权限快照（下发给终端，便于 UI 展示但服务端始终强制鉴权） */
-export interface TerminalPermissions {
-  canReadTelemetry: true;
-  /** 任意已接入终端恒为 true，不可关闭 */
-  canEstopAll: true;
-  /** 仅单主控为 true */
-  canControlFleet: boolean;
-  /** 仅单主控为 true */
-  canClearEstop: boolean;
-  /** 仅单主控为 true */
-  canPublishProgress: boolean;
-  /** 仅当开启可选单机停止且角色被授权时为 true */
-  canSingleRobotStop: boolean;
-}
+/** 终端权限快照（直接复用 show-protocol `LanTerminalPermissions`） */
+export type TerminalPermissions = LanTerminalPermissions;
 
-/** 机器人当前任务状态 */
+/** 演出阶段（直接复用 show-protocol `LanShowPhase`） */
+export type ShowPhase = LanShowPhase;
+
+/** 告警级别（直接复用 show-protocol `LanAlertSeverity`） */
+export type AlertSeverity = LanAlertSeverity;
+
+/** 机器人当前任务状态（本机中枢投影） */
 export type RobotTaskStatus =
   | 'idle'
   | 'running'
@@ -53,21 +135,7 @@ export type RobotTaskStatus =
   | 'stopped'
   | 'fault';
 
-/** 舞台四区标识（§10.26） */
-export type StageZoneKind = 'performance' | 'interaction' | 'safety' | 'staging' | 'unknown';
-
-/** 演出阶段 */
-export type ShowPhase =
-  | 'idle'
-  | 'preflight'
-  | 'perimeter_check'
-  | 'armed'
-  | 'running'
-  | 'held'
-  | 'stopped'
-  | 'estopped';
-
-/** 中枢聚合的单机实时状态（面向导演组/后台只读订阅） */
+/** 中枢聚合的单机实时状态（面向本机 5899 控制通道与内部快照；5900 通道映射为 `LanRobotSummary`） */
 export interface HubRobotState {
   team: RobotId;
   state: DsControlState;
@@ -81,11 +149,17 @@ export interface HubRobotState {
   singleStoppedBy: string | null;
   /** 由主控同步的演出/任务信息（只读投影） */
   showState: 'idle' | 'armed' | 'running' | 'held' | 'stopped' | 'unknown';
+  currentTaskId: string | null;
   currentTask: string | null;
   taskStatus: RobotTaskStatus;
   /** 0..1 */
   taskProgress: number;
-  zone: StageZoneKind;
+  /** 舞台四区类别（对齐 show-protocol `StageZoneKind | null`，使用 `entry-exit`） */
+  zone: StageZoneKind | null;
+  ntConnected: boolean;
+  pose: PoseSample | null;
+  health: RobotHealth | null;
+  yieldState: RobotYieldState | null;
   fault: string | null;
 }
 
@@ -101,6 +175,9 @@ export interface ShowProgressState {
   durationSec: number | null;
   /** 0..1 */
   overallProgress: number;
+  speedScale: number;
+  ladderLevel: LadderLevel;
+  dryTestLocked: boolean;
   updatedAtMs: number | null;
 }
 
@@ -115,20 +192,31 @@ export interface ShowProgressUpdate {
   showTimeSec?: number;
   durationSec?: number | null;
   overallProgress?: number;
+  speedScale?: number;
+  ladderLevel?: LadderLevel;
+  dryTestLocked?: boolean;
+  stageZones?: StageZoneConfig | null;
+  activeConflicts?: ConflictPrediction[];
+  activeDispatches?: DispatchConflictState[];
+  perimeterSummary?: PerimeterVerificationSummary | null;
 }
 
 /** 主控上报的单机任务进度增量 */
 export interface RobotTaskUpdate {
   team: RobotId;
   showState?: 'idle' | 'armed' | 'running' | 'held' | 'stopped' | 'unknown';
+  currentTaskId?: string | null;
   currentTask?: string | null;
   taskStatus?: RobotTaskStatus;
   taskProgress?: number;
-  zone?: StageZoneKind;
+  /** 舞台四区类别（支持 `entry-exit`，运行时兼容归一化 `staging` → `entry-exit`） */
+  zone?: StageZoneKind | null;
+  ntConnected?: boolean;
+  pose?: PoseSample | null;
+  health?: RobotHealth | null;
+  yieldState?: RobotYieldState | null;
   fault?: string | null;
 }
-
-export type AlertSeverity = 'info' | 'warning' | 'critical';
 
 export type HubAlertCode =
   | 'GLOBAL_ESTOP_ACTIVE'
@@ -136,9 +224,11 @@ export type HubAlertCode =
   | 'MASTER_DISCONNECTED'
   | 'MASTER_HEARTBEAT_TIMEOUT'
   | 'TERMINAL_DISCONNECTED'
+  | 'TERMINAL_RECONNECTED'
   | 'ROBOT_LINK_LOST'
   | 'ROBOT_BATTERY_LOW'
   | 'NETWORK_JITTER_FAIL_CLOSED'
+  | 'PAIRING_REJECTED'
   | 'UNAUTHORIZED_COMMAND'
   | 'DUPLICATE_MASTER_REJECTED'
   | 'UNKNOWN_TEAM_REJECTED'
@@ -147,6 +237,7 @@ export type HubAlertCode =
 export interface HubAlert {
   id: string;
   code: HubAlertCode;
+  lanCode: LanAlertCode;
   severity: AlertSeverity;
   message: string;
   team?: RobotId;
@@ -163,9 +254,10 @@ export interface PublishAlertInput {
   severity: AlertSeverity;
   message: string;
   team?: RobotId;
+  lanCode?: LanAlertCode;
 }
 
-/** 已接入终端名录条目 */
+/** 已接入终端名录条目（本机视图；5900 通道映射为 `LanTerminalPresence`） */
 export interface TerminalSummary {
   terminalId: string;
   role: TerminalRole;
@@ -174,13 +266,17 @@ export interface TerminalSummary {
   remoteAddress: string;
   connectedAtMs: number;
   lastHeartbeatMs: number;
+  lastHeartbeatAtMs: number;
+  rttMs: number | null;
   permissions: TerminalPermissions;
 }
 
 /** 全场急停审计记录（并发/重复急停全部留痕） */
 export interface EstopAuditEntry {
   seq: number;
+  requestId: string;
   atMs: number;
+  triggeredAtMs: number;
   terminalId: string;
   role: TerminalRole;
   label: string;
@@ -206,7 +302,7 @@ export interface HubSafetyState {
   singleStoppedTeams: RobotId[];
 }
 
-/** 全场完整实时快照（面向导演组/后台/监看端订阅） */
+/** 本机通道完整实时快照（5900 局域网通道使用权威 `LanMonitorSnapshot`） */
 export interface HubSnapshot {
   serverTimeMs: number;
   backendId: string;
@@ -218,9 +314,10 @@ export interface HubSnapshot {
   safety: HubSafetyState;
 }
 
-/** 客户端 → 中枢消息（向后兼容 @roboatc/show-protocol 的 MultiDsControl） */
+/** 客户端 → 中枢消息（同时兼容本机 5899 旧 `MultiDsControl` 与 5900 权威 `LanClientMessage`） */
 export type HubInboundMessage =
   | MultiDsControl
+  | LanClientMessage
   | {
       type: 'hello';
       terminalId: string;
@@ -231,16 +328,16 @@ export type HubInboundMessage =
   | { type: 'ping'; seq?: number }
   | { type: 'subscribe' }
   | {
-      /** 任意已接入终端一键全场急停：无需选车（即使携带 selectedTeam/team 亦忽略并硬停全队） */
+      /** 本机 5899 全场急停：无需选车（即使携带 selectedTeam/team 亦忽略并硬停全队） */
       type: 'estopAll';
       reason?: string;
       selectedTeam?: RobotId;
       team?: RobotId;
     }
   | {
-      /** 主控显式解除全场急停：必须带 confirm: true，解除后只回 disabled 绝不自动使能 */
+      /** 本机 5899 主控显式解除全场急停：必须带 confirmed: true，解除后只回 disabled 绝不自动使能 */
       type: 'clearEstopAll';
-      confirm: boolean;
+      confirmed: true;
     }
   | {
       /** 可选的单机停止接口：必须指定明确队号，与全场急停严格隔离 */
@@ -252,6 +349,7 @@ export type HubInboundMessage =
       /** 主控解除单机停止保持：绝不解除急停闩锁，绝不自动使能 */
       type: 'clearSingleStop';
       team: RobotId;
+      confirmed?: true;
     }
   | {
       /** 让行后自动续行门控：仅允许正常让行场景，急停后硬拒绝 */
@@ -291,8 +389,9 @@ export type HubCommandErrorCode =
   | 'ROBOT_NOT_LINKED'
   | 'CONFIRM_REQUIRED';
 
-/** 中枢 → 客户端消息 */
+/** 中枢 → 客户端消息（5899 本机通道返回兼容帧；5900 局域网通道严格只返回权威 `LanServerMessage`） */
 export type HubOutboundMessage =
+  | LanServerMessage
   | { type: 'status'; robots: MultiDsRobotStatus[] }
   | {
       type: 'welcome';

@@ -1,41 +1,59 @@
 /**
  * MultiDsHub —— 同一以太网交换机下的局域网多机位中枢（§10.10 / §10.26 / ADR-0002 / ADR-0014）。
  *
- * 核心分工与安全不变量：
- *  1. 保留单主控分工（Single Master）：
- *     - 本机控制通道（默认 127.0.0.1:5899）向后兼容现有 console UI（useMultiDs.ts），
- *       同时支撑单主控会话；至多 1 台活跃主控持有使能/失能/解除急停/进度发布权。
- *     - 局域网多机位通道（可选 --lan-host/--lan-port，默认 5900）面向同一以太网交换机下的
- *       导演组（director）、后台（backstage）与监看端（observer），强制配对令牌 + 局域网 CIDR 门禁，
- *       默认仅允许只读订阅与全场急停（不开放局域网抢主控）。
- *  2. 任意已接入终端一键触发全场急停（estopAll）：
- *     - 无论 master / director / backstage / observer，无需选车、无需切换主控、无需二次确认，
- *       即使消息携带 selectedTeam/team 亦忽略，直通 DsBackend 全队硬停（CONTROL_ESTOP）；
- *     - 并发/重复急停全部幂等锁存并审计留痕，绝不因二次点击复位急停；
- *     - 即使主控已断联，监看端仍可立即触发全队急停。
- *  3. 可选单机停止接口（stopRobot）严格隔离：
- *     - 与全场急停分消息、分状态、分权限；默认关闭（enableSingleRobotStop: false），
- *       开启后仅授权角色（默认仅 master）可针对明确合法队号执行单机失能保持；
- *     - 单机停止绝不影响其他车，也绝不解除或降级已锁存的急停；
- *     - 急停发生后彻底阻断自动续行（resumeAfterYield 等），清急停仅回 disabled 绝不自动使能。
- *  4. 最坏工况 fail-closed：
- *     - 主控断联/静默超过宽限期（graceMs，可调不可关，≥250ms）自动全队失能（监看端心跳绝不刷新主控宽限期）；
- *     - 监看端断联/静默超时触发告警并清理僵尸连接，但不干扰主控与其余监看端；
- *     - 机器人 DS 链路抖动超时立即降级失能并广播告警，链路恢复后绝不自动恢复使能。
+ * 协议与安全不变量：
+ *  1. 本机控制通道（默认 `127.0.0.1:5899`）保持与现有 console UI（`useMultiDs.ts`）与 `probe:ds`
+ *     的 `MultiDsControl` / `MultiDsStatusMsg` 100% 向后兼容，并支持单主控扩展控制；
+ *  2. 局域网多机位通道（默认 `:5900`）严格对齐 `@roboatc/show-protocol` 的 `lan-monitor.ts` 线协议
+ *     （`lan.hello` / `lan.welcome` / `lan.heartbeat` / `lan.heartbeat.ack` / `lan.snapshot` /
+ *     `lan.snapshot.request` / `lan.estop.trigger` / `lan.estop.ack` / `lan.estop.clear`（`confirmed: true`）/
+ *     `lan.alert` / `lan.error`、`standby` 角色与 `entry-exit` 分区），默认仅允许只读监看与全场急停；
+ *  3. 任意已接入终端（`master` / `director` / `backstage` / `observer` / `standby`）一键触发全场急停：
+ *     无需选车、无需切换主控、无需二次确认，即使携带 `selectedRobotIgnored` / `selectedTeam` / `team`
+ *     亦显式忽略并直通 `DsBackend.estop` 硬停全队；并发与连击幂等锁存留痕，绝不复位；
+ *  4. 可选单机停止接口（`stopRobot`）严格隔离，默认关闭（`enableSingleRobotStop: false`）；
+ *     急停发生后彻底阻断让行自动续行，清急停必须由主控显式 `confirmed: true` 且只回 `disabled`。
  */
 import http, { type IncomingMessage } from 'node:http';
 import crypto from 'node:crypto';
 import net from 'node:net';
 import { WebSocketServer, WebSocket, type RawData } from 'ws';
 import {
+  LAN_ALERT_CODES,
+  LAN_HEARTBEAT_INTERVAL_MS,
+  LAN_MONITOR_PROTOCOL_VERSION,
+  LAN_SHOW_PHASES,
   MULTI_DS_CONTROL_PORT,
+  getDefaultLanPermissions,
+  isLadderLevel,
+  isLanGlobalEstopTrigger,
+  isLanTerminalRole,
+  normalizeStageZoneKind,
+  validateConflictPrediction,
+  validateDispatchConflictState,
+  validateLanClientMessage,
+  validateStageZoneConfig,
+  type ConflictPrediction,
+  type DispatchConflictState,
+  type LanAlertCode,
+  type LanGlobalEstopAudit,
+  type LanMonitorAlert,
+  type LanMonitorSnapshot,
+  type LanRobotSummary,
+  type LanServerMessage,
+  type LanShowPhase,
+  type LanTerminalPresence,
   type MultiDsRobotStatus,
+  type PerimeterVerificationSummary,
+  type PoseSample,
+  type RobotHealth,
   type RobotId,
+  type RobotYieldState,
+  type StageZoneConfig,
 } from '@roboatc/show-protocol';
 import type { DsBackend, DsSnapshot, DsStatusSnapshot } from './backend.ts';
 import {
   MULTI_DS_LAN_PORT,
-  isTerminalRole,
   type AlertSeverity,
   type EstopAuditEntry,
   type HubAlert,
@@ -68,6 +86,7 @@ const DEFAULT_STATUS_INTERVAL_MS = 100;
 const DEFAULT_AUTH_TIMEOUT_MS = 2000;
 const DEFAULT_BATTERY_WARN_V = 11.5;
 const DEFAULT_BATTERY_CRIT_V = 11.0;
+const FALLBACK_MASTER_ID = 'roboatc-master-offline';
 
 /** 缺省局域网放行网段（同一交换机/内网私有地址 + 链路本地 + 回环） */
 const DEFAULT_PRIVATE_IPV4_CIDRS = [
@@ -198,17 +217,55 @@ const VALID_TASK_STATUSES = new Set([
   'stopped',
   'fault',
 ]);
-const VALID_ZONES = new Set(['performance', 'interaction', 'safety', 'staging', 'unknown']);
-const VALID_PHASES = new Set([
-  'idle',
-  'preflight',
-  'perimeter_check',
-  'armed',
-  'running',
-  'held',
-  'stopped',
-]);
+const VALID_PHASES = new Set<string>(LAN_SHOW_PHASES.filter((p) => p !== 'estopped'));
 const VALID_SEVERITIES = new Set(['info', 'warning', 'critical']);
+const VALID_LAN_ALERT_CODES = new Set<string>(LAN_ALERT_CODES);
+
+function mapHubAlertCodeToLan(code: HubAlertCode, override?: LanAlertCode): LanAlertCode {
+  if (override && VALID_LAN_ALERT_CODES.has(override)) return override;
+  switch (code) {
+    case 'GLOBAL_ESTOP_ACTIVE':
+      return 'global_estop_latched';
+    case 'SINGLE_ROBOT_STOPPED':
+      return 'single_robot_stopped';
+    case 'MASTER_DISCONNECTED':
+      return 'master_link_lost';
+    case 'MASTER_HEARTBEAT_TIMEOUT':
+      return 'master_grace_expired';
+    case 'TERMINAL_DISCONNECTED':
+      return 'terminal_heartbeat_lost';
+    case 'TERMINAL_RECONNECTED':
+      return 'terminal_reconnected';
+    case 'ROBOT_LINK_LOST':
+    case 'NETWORK_JITTER_FAIL_CLOSED':
+      return 'robot_link_lost';
+    case 'ROBOT_BATTERY_LOW':
+      return 'robot_battery_low';
+    case 'PAIRING_REJECTED':
+      return 'pairing_rejected';
+    case 'UNAUTHORIZED_COMMAND':
+    case 'DUPLICATE_MASTER_REJECTED':
+    case 'UNKNOWN_TEAM_REJECTED':
+      return 'unauthorized_command';
+    case 'CUSTOM':
+    default:
+      return 'conflict_warning';
+  }
+}
+
+function toLanAlert(alert: HubAlert): LanMonitorAlert {
+  return {
+    alertId: alert.id,
+    code: alert.lanCode,
+    severity: alert.severity,
+    message: alert.message,
+    atMs: alert.updatedAtMs,
+    active: alert.active,
+    ...(alert.terminalId !== undefined ? { terminalId: alert.terminalId } : {}),
+    ...(alert.role !== undefined ? { role: alert.role } : {}),
+    ...(alert.team !== undefined ? { robot: alert.team } : {}),
+  };
+}
 
 interface SingleStopRecord {
   team: RobotId;
@@ -219,10 +276,15 @@ interface SingleStopRecord {
 
 interface RobotTaskProjection {
   showState: HubRobotState['showState'];
+  currentTaskId: string | null;
   currentTask: string | null;
   taskStatus: RobotTaskStatus;
   taskProgress: number;
-  zone: StageZoneKind;
+  zone: StageZoneKind | null;
+  ntConnected: boolean;
+  pose: PoseSample | null;
+  health: RobotHealth | null;
+  yieldState: RobotYieldState | null;
   fault: string | null;
 }
 
@@ -230,7 +292,10 @@ interface ClientSession {
   id: string;
   ws: WebSocket;
   channel: 'local' | 'lan';
+  /** 5900 局域网通道固定走 `lan-v1`；5899 本机默认 `local`，发 `lan.hello` 时切换 `lan-v1` */
+  wireProtocol: 'local' | 'lan-v1';
   remoteAddress: string;
+  upgradeTokenVerified: boolean;
   authenticated: boolean;
   /** 本机未发 hello 的传统 console 连接：先按待定挂接，收到首条业务命令晋升为 master */
   pendingLocalMode: 'none' | 'implicit_master' | 'await_hello';
@@ -240,6 +305,8 @@ interface ClientSession {
   label: string;
   connectedAtMs: number;
   lastHeartbeatMs: number;
+  lastHeartbeatWallMs: number;
+  rttMs: number | null;
   authTimer: NodeJS.Timeout | null;
 }
 
@@ -276,12 +343,14 @@ export class MultiDsHub {
   private readonly sessions = new Set<ClientSession>();
   private sessionSeq = 0;
   private masterSession: ClientSession | null = null;
+  private lastMasterTerminalId: string | null = null;
   private masterHasConnected = false;
   private lastMasterActivityMs = 0;
   private masterGraceExpired = false;
 
   /** 全局急停锁存与逐车自动续行阻断集（急停后必须经显式清急停+人工重新使能才解除） */
   private globalEstopLatched = false;
+  private globalEstopLatchedAtMs: number | null = null;
   private readonly estopAutoResumeBlockedTeams = new Set<RobotId>();
   private estopTriggerCount = 0;
   private readonly estopAudit: EstopAuditEntry[] = [];
@@ -301,8 +370,16 @@ export class MultiDsHub {
     showTimeSec: 0,
     durationSec: null,
     overallProgress: 0,
+    speedScale: 1,
+    ladderLevel: 'P1',
+    dryTestLocked: true,
     updatedAtMs: null,
   };
+  private stageZones: StageZoneConfig | null = null;
+  private activeConflicts: ConflictPrediction[] = [];
+  private activeDispatches: DispatchConflictState[] = [];
+  private perimeterSummary: PerimeterVerificationSummary | null = null;
+  private lanSnapshotSeq = 0;
 
   /** 告警表（按 id 索引，保留时间顺序） */
   private readonly alerts = new Map<string, HubAlert>();
@@ -378,10 +455,15 @@ export class MultiDsHub {
     for (const team of backend.teams) {
       this.robotTasks.set(team, {
         showState: 'unknown',
+        currentTaskId: null,
         currentTask: null,
         taskStatus: 'idle',
         taskProgress: 0,
-        zone: 'unknown',
+        zone: null,
+        ntConnected: false,
+        pose: null,
+        health: null,
+        yieldState: null,
         fault: null,
       });
     }
@@ -399,6 +481,14 @@ export class MultiDsHub {
 
   get lanToken(): string | null {
     return this.lanConfig?.token ?? null;
+  }
+
+  private get heartbeatIntervalMs(): number {
+    return Math.min(LAN_HEARTBEAT_INTERVAL_MS, Math.max(50, Math.floor(this.observerTimeoutMs / 3)));
+  }
+
+  private get effectiveMasterTerminalId(): string {
+    return this.masterSession?.terminalId ?? this.lastMasterTerminalId ?? FALLBACK_MASTER_ID;
   }
 
   async start(): Promise<void> {
@@ -468,7 +558,7 @@ export class MultiDsHub {
     this.boundLanPortVal = null;
   }
 
-  /** 构建只读全量快照（供导演组/后台订阅或单测核验） */
+  /** 构建本机控制通道只读全量快照（5899 兼容视图） */
   getSnapshot(): HubSnapshot {
     const now = Date.now();
     this.refreshBatteryAlerts();
@@ -482,10 +572,15 @@ export class MultiDsHub {
       const stopRec = this.singleStopped.get(team) ?? null;
       const task = this.robotTasks.get(team) ?? {
         showState: 'unknown',
+        currentTaskId: null,
         currentTask: null,
         taskStatus: 'idle',
         taskProgress: 0,
-        zone: 'unknown',
+        zone: null,
+        ntConnected: false,
+        pose: null,
+        health: null,
+        yieldState: null,
         fault: null,
       };
       return {
@@ -499,10 +594,15 @@ export class MultiDsHub {
         singleStoppedAtMs: stopRec?.stoppedAtMs ?? null,
         singleStoppedBy: stopRec?.stoppedBy ?? null,
         showState: task.showState,
+        currentTaskId: task.currentTaskId,
         currentTask: task.currentTask,
         taskStatus: this.globalEstopLatched ? 'stopped' : task.taskStatus,
         taskProgress: task.taskProgress,
         zone: task.zone,
+        ntConnected: task.ntConnected,
+        pose: task.pose,
+        health: task.health,
+        yieldState: task.yieldState,
         fault: task.fault,
       };
     });
@@ -519,6 +619,8 @@ export class MultiDsHub {
         remoteAddress: s.remoteAddress,
         connectedAtMs: s.connectedAtMs,
         lastHeartbeatMs: s.lastHeartbeatMs,
+        lastHeartbeatAtMs: s.lastHeartbeatWallMs,
+        rttMs: s.rttMs,
         permissions: this.permissionsFor(s.role),
       });
     }
@@ -555,20 +657,125 @@ export class MultiDsHub {
     };
   }
 
+  /** 构建严格对齐 `@roboatc/show-protocol` `LanMonitorSnapshot` 的 5900 局域网权威快照 */
+  getLanSnapshot(hubSnap?: HubSnapshot): LanMonitorSnapshot {
+    const snap = hubSnap ?? this.getSnapshot();
+    const now = snap.serverTimeMs;
+    const lastAudit: LanGlobalEstopAudit | null = snap.safety.lastEstopBy
+      ? {
+          seq: snap.safety.lastEstopBy.seq,
+          requestId: snap.safety.lastEstopBy.requestId,
+          triggeredAtMs: snap.safety.lastEstopBy.triggeredAtMs,
+          masterReceivedAtMs: snap.safety.lastEstopBy.atMs,
+          sourceTerminalId: snap.safety.lastEstopBy.terminalId,
+          sourceRole: snap.safety.lastEstopBy.role,
+          sourceDisplayName: snap.safety.lastEstopBy.label,
+          reason: snap.safety.lastEstopBy.reason,
+        }
+      : null;
+
+    const robots: LanRobotSummary[] = snap.robots.map((r) => ({
+      robot: r.team,
+      name: `R${String(r.team % 100).padStart(2, '0')}`,
+      dsState: r.state,
+      dsLinked: r.linked,
+      ntConnected: r.ntConnected,
+      batteryVolts: r.batteryVolts,
+      pose: r.pose,
+      health: r.health,
+      currentZoneKind: r.zone,
+      currentTaskId: r.currentTaskId,
+      currentTaskLabel: r.currentTask,
+      taskProgress: r.taskProgress,
+      singleStopped: r.singleStopped,
+      yieldState: r.yieldState,
+      activeFault: r.fault,
+    }));
+
+    const terminals: LanTerminalPresence[] = snap.terminals.map((t) => ({
+      terminalId: t.terminalId,
+      displayName: t.label,
+      role: t.role,
+      connected: true,
+      lastHeartbeatAtMs: t.lastHeartbeatAtMs,
+      rttMs: t.rttMs,
+      permissions: t.permissions,
+    }));
+
+    const alerts: LanMonitorAlert[] = snap.alerts.map(toLanAlert);
+
+    const effectivePhase: LanShowPhase = snap.progress.phase;
+    return {
+      protocolVersion: LAN_MONITOR_PROTOCOL_VERSION,
+      seq: ++this.lanSnapshotSeq,
+      masterTerminalId: this.effectiveMasterTerminalId,
+      sentAtMs: now,
+      progress: {
+        showId: snap.progress.showId,
+        showName: snap.progress.showName,
+        phase: effectivePhase,
+        segmentIndex: snap.progress.segmentIndex,
+        segmentCount: snap.progress.segmentCount,
+        segmentName: snap.progress.segmentName,
+        tShowUs: Math.round(snap.progress.showTimeSec * 1_000_000),
+        durationShowUs: Math.round((snap.progress.durationSec ?? 0) * 1_000_000),
+        progressRatio: clamp01(snap.progress.overallProgress),
+        speedScale: this.globalEstopLatched ? 0 : snap.progress.speedScale,
+        ladderLevel: snap.progress.ladderLevel,
+        dryTestLocked: snap.progress.dryTestLocked,
+        updatedAtMs: snap.progress.updatedAtMs ?? now,
+      },
+      estop: {
+        latched: snap.safety.globalEstopActive,
+        latchedTeams: snap.safety.estopLatchedTeams,
+        latchedAtMs: this.globalEstopLatchedAtMs,
+        lastTriggeredBy: lastAudit,
+        triggerCount: snap.safety.estopTriggerCount,
+        autoResumeAllowed: false,
+      },
+      robots,
+      terminals,
+      alerts,
+      stageZones: this.stageZones,
+      activeConflicts: this.activeConflicts,
+      activeDispatches: this.activeDispatches,
+      perimeterSummary: this.perimeterSummary,
+    };
+  }
+
   /**
    * 编程式/终端一键全场急停入口：
    *  - 无需选车、无需二次确认，直通全队硬停（DsBackend.estop）；
    *  - 并发/重复触发恒幂等锁存，绝不复位；
    *  - 阻断一切自动续行。
    */
-  triggerGlobalEstop(actor: { terminalId: string; role: TerminalRole; label: string; reason?: string | null }): EstopAuditEntry {
+  triggerGlobalEstop(actor: {
+    terminalId: string;
+    role: TerminalRole;
+    label: string;
+    reason?: string | null;
+    requestId?: string;
+    triggeredAtMs?: number;
+  }): EstopAuditEntry {
     const now = Date.now();
     this.globalEstopLatched = true;
+    if (this.globalEstopLatchedAtMs === null) {
+      this.globalEstopLatchedAtMs = now;
+    }
     this.estopTriggerCount += 1;
+
+    const requestId =
+      sanitizeText(actor.requestId, 128) ?? `estop-${this.estopTriggerCount}-${now}`;
+    const triggeredAtMs =
+      typeof actor.triggeredAtMs === 'number' && Number.isFinite(actor.triggeredAtMs) && actor.triggeredAtMs >= 0
+        ? actor.triggeredAtMs
+        : now;
 
     const entry: EstopAuditEntry = {
       seq: this.estopTriggerCount,
+      requestId,
       atMs: now,
+      triggeredAtMs,
       terminalId: actor.terminalId,
       role: actor.role,
       label: actor.label,
@@ -688,19 +895,19 @@ export class MultiDsHub {
   }
 
   /**
-   * 显式解除全场急停（仅主控 + 必须 confirm: true）：
+   * 显式解除全场急停（仅主控 + 必须 confirmed: true）：
    * 解除后全队仅回到 disabled，绝不自动使能，且 autoResumeBlocked 仍为 true 直到显式人工重新使能。
    */
   clearGlobalEstop(
-    confirm: boolean,
+    confirmed: boolean,
     actor: { terminalId: string; role: TerminalRole },
   ): { ok: boolean; code?: HubCommandErrorCode; message?: string } {
     if (actor.role !== 'master') {
-      this.raiseUnauthorizedAlert(actor.terminalId, actor.role, 'clearEstopAll');
+      this.raiseUnauthorizedAlert(actor.terminalId, actor.role, 'lan.estop.clear');
       return { ok: false, code: 'FORBIDDEN', message: '只有主控端可解除全场急停' };
     }
-    if (confirm !== true) {
-      return { ok: false, code: 'CONFIRM_REQUIRED', message: '解除全场急停必须显式传入 confirm: true' };
+    if (confirmed !== true) {
+      return { ok: false, code: 'CONFIRM_REQUIRED', message: '解除全场急停必须显式传入 confirmed: true' };
     }
     for (const team of this.backend.teams) {
       this.backend.clearEstop(team);
@@ -711,14 +918,10 @@ export class MultiDsHub {
   }
 
   private permissionsFor(role: TerminalRole): TerminalPermissions {
-    const isMaster = role === 'master';
+    const base = getDefaultLanPermissions(role, this.enableSingleRobotStop);
     return {
-      canReadTelemetry: true,
-      canEstopAll: true,
-      canControlFleet: isMaster,
-      canClearEstop: isMaster,
-      canPublishProgress: isMaster,
-      canSingleRobotStop: this.enableSingleRobotStop && this.singleStopAllowedRoles.has(role),
+      ...base,
+      canStopSingleRobot: this.enableSingleRobotStop && this.singleStopAllowedRoles.has(role),
     };
   }
 
@@ -737,6 +940,7 @@ export class MultiDsHub {
             ok: true,
             service: 'roboatc-multi-ds',
             channel,
+            protocolVersion: LAN_MONITOR_PROTOCOL_VERSION,
             backendId: snap.backendId,
             platform: snap.platform,
             teamCount: snap.robots.length,
@@ -872,11 +1076,19 @@ export class MultiDsHub {
       // 忽略异常 URL
     }
 
+    const upgradeToken = channel === 'lan' ? this.extractUpgradeToken(req) : undefined;
+    const upgradeTokenVerified =
+      channel === 'lan' &&
+      upgradeToken !== undefined &&
+      verifyPairingToken(this.lanConfig?.token ?? '', upgradeToken);
+
     const session: ClientSession = {
       id: sessionId,
       ws,
       channel,
+      wireProtocol: channel === 'lan' ? 'lan-v1' : 'local',
       remoteAddress,
+      upgradeTokenVerified,
       authenticated: false,
       pendingLocalMode: 'none',
       isLegacyAnonymousMaster: false,
@@ -885,12 +1097,15 @@ export class MultiDsHub {
       label: sanitizeText(queryLabel, 64) ?? sessionId,
       connectedAtMs: now,
       lastHeartbeatMs: monoNow,
+      lastHeartbeatWallMs: now,
+      rttMs: null,
       authTimer: null,
     };
     this.sessions.add(session);
 
     ws.on('pong', () => {
       session.lastHeartbeatMs = performance.now();
+      session.lastHeartbeatWallMs = Date.now();
       // 仅本机/活跃主控的 pong 不替代 uiPing（主控仍须主动发 uiPing/业务包维持宽限期）
     });
 
@@ -907,9 +1122,8 @@ export class MultiDsHub {
     });
 
     if (channel === 'lan') {
-      const upgradeToken = this.extractUpgradeToken(req);
-      if (upgradeToken !== undefined && verifyPairingToken(this.lanConfig?.token ?? '', upgradeToken) && isTerminalRole(queryRole)) {
-        // 握手阶段已完成认证与角色声明
+      if (upgradeTokenVerified && isLanTerminalRole(queryRole)) {
+        // 握手阶段已完成令牌与角色声明（仍按 lan-monitor 线协议下发 lan.welcome + lan.snapshot）
         this.completeRegistration(session, {
           role: queryRole,
           terminalId: sanitizeText(queryTerminalId, 64) ?? sessionId,
@@ -917,17 +1131,11 @@ export class MultiDsHub {
           isLegacyAnonymous: false,
         });
       } else {
-        // 要求在 authTimeoutMs 内发送带令牌的 hello
+        // 要求在 authTimeoutMs 内发送带令牌的 lan.hello
         const timeoutMs = this.lanConfig?.authTimeoutMs ?? DEFAULT_AUTH_TIMEOUT_MS;
         session.authTimer = setTimeout(() => {
           if (!session.authenticated && session.ws.readyState === WebSocket.OPEN) {
-            this.sendTo(session.ws, {
-              type: 'commandResult',
-              command: 'hello',
-              ok: false,
-              code: 'UNAUTHORIZED',
-              message: '局域网终端鉴权超时，连接已关闭',
-            });
+            this.sendLanError(session.ws, 'UNAUTHORIZED', '局域网终端鉴权超时，连接已关闭');
             session.ws.close(4401, 'auth timeout');
           }
         }, timeoutMs);
@@ -937,7 +1145,7 @@ export class MultiDsHub {
 
     // 本机通道（127.0.0.1:5899）：
     if (queryRole !== null) {
-      if (!isTerminalRole(queryRole)) {
+      if (!isLanTerminalRole(queryRole)) {
         this.sendTo(ws, {
           type: 'commandResult',
           command: 'hello',
@@ -957,7 +1165,7 @@ export class MultiDsHub {
       return;
     }
 
-    // 未带 ?role 的本机连接：若尚无主控则按向后兼容模式待定（首包为 hello 则走显式角色，首包为传统控制包则晋升为单主控）
+    // 未带 ?role 的本机连接：若尚无主控则按向后兼容模式待定（首包为 hello/lan.hello 走显式角色，首包为传统控制包则晋升为单主控）
     if (!this.hasActiveMaster()) {
       session.pendingLocalMode = 'implicit_master';
       // 立即送一帧传统 status，保持 useMultiDs.ts 零延迟首帧体验
@@ -969,6 +1177,35 @@ export class MultiDsHub {
 
   private hasActiveMaster(): boolean {
     return this.masterSession !== null && this.masterSession.ws.readyState === WebSocket.OPEN;
+  }
+
+  private sendLanWelcome(
+    ws: WebSocket,
+    authState: 'authorized' | 'rejected',
+    permissions: TerminalPermissions,
+    rejectReason?: string,
+  ): void {
+    const welcome: LanServerMessage = {
+      type: 'lan.welcome',
+      protocolVersion: LAN_MONITOR_PROTOCOL_VERSION,
+      masterTerminalId: this.effectiveMasterTerminalId,
+      authState,
+      permissions,
+      heartbeatIntervalMs: this.heartbeatIntervalMs,
+      heartbeatTimeoutMs: this.observerTimeoutMs,
+      ...(rejectReason !== undefined ? { rejectReason } : {}),
+    };
+    this.sendTo(ws, welcome);
+  }
+
+  private sendLanError(ws: WebSocket, code: string, message: string, requestId?: string): void {
+    const errMsg: LanServerMessage = {
+      type: 'lan.error',
+      code,
+      message,
+      ...(requestId !== undefined ? { requestId } : {}),
+    };
+    this.sendTo(ws, errMsg);
   }
 
   private completeRegistration(
@@ -983,13 +1220,18 @@ export class MultiDsHub {
     if (reg.role === 'master') {
       if (session.channel === 'lan' && !this.lanConfig?.allowLanMaster) {
         this.raiseUnauthorizedAlert(reg.terminalId, 'master', 'lan_master_denied');
-        this.sendTo(session.ws, {
-          type: 'commandResult',
-          command: 'hello',
-          ok: false,
-          code: 'FORBIDDEN',
-          message: '局域网通道禁止抢占主控（保留单主控分工，请以 director/backstage/observer 接入）',
-        });
+        const reason = '局域网通道禁止抢占主控（保留单主控分工，请以 director/backstage/observer/standby 接入）';
+        if (session.wireProtocol === 'lan-v1') {
+          this.sendLanWelcome(session.ws, 'rejected', getDefaultLanPermissions('observer', false), reason);
+        } else {
+          this.sendTo(session.ws, {
+            type: 'commandResult',
+            command: 'hello',
+            ok: false,
+            code: 'FORBIDDEN',
+            message: reason,
+          });
+        }
         session.ws.close(4403, 'lan master forbidden');
         return false;
       }
@@ -1003,13 +1245,18 @@ export class MultiDsHub {
           role: 'master',
           source: 'hub',
         });
-        this.sendTo(session.ws, {
-          type: 'commandResult',
-          command: 'hello',
-          ok: false,
-          code: 'MASTER_ALREADY_CONNECTED',
-          message: '已有活跃主控连接，拒绝双主控接入（单主控不变量）',
-        });
+        const reason = '已有活跃主控连接，拒绝双主控接入（单主控不变量）';
+        if (session.wireProtocol === 'lan-v1') {
+          this.sendLanWelcome(session.ws, 'rejected', getDefaultLanPermissions('observer', false), reason);
+        } else {
+          this.sendTo(session.ws, {
+            type: 'commandResult',
+            command: 'hello',
+            ok: false,
+            code: 'MASTER_ALREADY_CONNECTED',
+            message: reason,
+          });
+        }
         session.ws.close(4409, 'master already connected');
         this.broadcastImmediate();
         return false;
@@ -1022,14 +1269,17 @@ export class MultiDsHub {
       session.pendingLocalMode = 'none';
       session.isLegacyAnonymousMaster = reg.isLegacyAnonymous;
       session.lastHeartbeatMs = performance.now();
+      session.lastHeartbeatWallMs = Date.now();
 
       this.masterSession = session;
+      this.lastMasterTerminalId = reg.terminalId;
       this.masterHasConnected = true;
       this.lastMasterActivityMs = performance.now();
       this.masterGraceExpired = false;
       this.resolveAlert('hub:master-disconnected');
       this.resolveAlert('hub:master-timeout');
     } else {
+      const wasDisconnected = this.alerts.get(`hub:terminal-disconnected:${reg.terminalId}`)?.active === true;
       session.role = reg.role;
       session.terminalId = reg.terminalId;
       session.label = reg.label;
@@ -1037,19 +1287,40 @@ export class MultiDsHub {
       session.pendingLocalMode = 'none';
       session.isLegacyAnonymousMaster = false;
       session.lastHeartbeatMs = performance.now();
+      session.lastHeartbeatWallMs = Date.now();
       this.resolveAlert(`hub:terminal-disconnected:${reg.terminalId}`);
+      if (wasDisconnected) {
+        this.upsertAlert({
+          id: `hub:terminal-reconnected:${reg.terminalId}`,
+          code: 'TERMINAL_RECONNECTED',
+          severity: 'info',
+          message: `监看终端已重连：${reg.label} [${reg.role}/${reg.terminalId}]`,
+          terminalId: reg.terminalId,
+          role: reg.role,
+          source: 'hub',
+        });
+      }
     }
 
+    const permissions = this.permissionsFor(session.role);
     const snapshot = this.getSnapshot();
-    this.sendTo(session.ws, {
-      type: 'welcome',
-      terminalId: session.terminalId,
-      role: session.role,
-      label: session.label,
-      permissions: this.permissionsFor(session.role),
-      snapshot,
-    });
-    this.sendLegacyStatus(session.ws);
+    if (session.wireProtocol === 'lan-v1') {
+      this.sendLanWelcome(session.ws, 'authorized', permissions);
+      this.sendTo(session.ws, {
+        type: 'lan.snapshot',
+        snapshot: this.getLanSnapshot(snapshot),
+      });
+    } else {
+      this.sendTo(session.ws, {
+        type: 'welcome',
+        terminalId: session.terminalId,
+        role: session.role,
+        label: session.label,
+        permissions,
+        snapshot,
+      });
+      this.sendLegacyStatus(session.ws);
+    }
     // 通知其余终端新机位已接入
     this.broadcastImmediate();
     return true;
@@ -1060,7 +1331,9 @@ export class MultiDsHub {
     try {
       parsed = JSON.parse(String(data));
     } catch {
-      if (session.authenticated) {
+      if (session.wireProtocol === 'lan-v1') {
+        this.sendLanError(session.ws, 'INVALID_PAYLOAD', 'JSON 解析失败');
+      } else if (session.authenticated) {
         this.sendTo(session.ws, {
           type: 'commandResult',
           command: 'unknown',
@@ -1073,23 +1346,82 @@ export class MultiDsHub {
     }
 
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-      this.sendTo(session.ws, {
-        type: 'commandResult',
-        command: 'unknown',
-        ok: false,
-        code: 'INVALID_PAYLOAD',
-        message: '消息体必须为 JSON 对象',
-      });
+      if (session.wireProtocol === 'lan-v1') {
+        this.sendLanError(session.ws, 'INVALID_PAYLOAD', '消息体必须为 JSON 对象');
+      } else {
+        this.sendTo(session.ws, {
+          type: 'commandResult',
+          command: 'unknown',
+          ok: false,
+          code: 'INVALID_PAYLOAD',
+          message: '消息体必须为 JSON 对象',
+        });
+      }
       return;
     }
 
     const msg = parsed as Record<string, unknown>;
     const msgType = typeof msg.type === 'string' ? msg.type : '';
+    const requestId = typeof msg.requestId === 'string' ? msg.requestId : undefined;
 
-    // ---- 1) 处理 hello 鉴权与角色注册 ----
-    if (msgType === 'hello') {
+    // ---- 1A) 权威 `lan.hello` 鉴权与角色注册（5900 强制，5899 也支持并切至 lan-v1） ----
+    if (msgType === 'lan.hello') {
       if (session.authenticated) {
-        // 已认证会话重复 hello：拒绝提权，仅返回最新快照
+        this.sendLanError(session.ws, 'FORBIDDEN', '会话已完成身份注册，不允许运行期切换角色');
+        return;
+      }
+      session.wireProtocol = 'lan-v1';
+      const errs = validateLanClientMessage(msg);
+      if (errs.length > 0) {
+        this.sendLanError(session.ws, 'INVALID_PAYLOAD', errs.join('; '));
+        session.ws.close(4400, 'invalid lan.hello');
+        return;
+      }
+      const terminal = msg.terminal as { terminalId: string; displayName: string; role: TerminalRole };
+      if (session.channel === 'lan') {
+        const providedToken = typeof msg.pairingToken === 'string' ? msg.pairingToken : undefined;
+        const tokenOk =
+          (providedToken !== undefined && verifyPairingToken(this.lanConfig?.token ?? '', providedToken)) ||
+          (providedToken === undefined && session.upgradeTokenVerified);
+        if (!tokenOk) {
+          this.upsertAlert({
+            id: `hub:pairing-rejected:${terminal.terminalId}`,
+            code: 'PAIRING_REJECTED',
+            severity: 'warning',
+            message: `配对令牌校验失败：${terminal.terminalId} [${terminal.role}]`,
+            terminalId: terminal.terminalId,
+            role: terminal.role,
+            source: 'hub',
+          });
+          this.sendLanWelcome(
+            session.ws,
+            'rejected',
+            getDefaultLanPermissions(terminal.role, false),
+            '配对令牌校验失败',
+          );
+          session.ws.close(4401, 'invalid token');
+          return;
+        }
+      }
+      const terminalId = sanitizeText(terminal.terminalId, 64);
+      const displayName = sanitizeText(terminal.displayName, 64);
+      if (!terminalId || !displayName) {
+        this.sendLanError(session.ws, 'INVALID_PAYLOAD', 'lan.hello.terminal 标识或名称非法');
+        session.ws.close(4400, 'invalid terminal identity');
+        return;
+      }
+      this.completeRegistration(session, {
+        role: terminal.role,
+        terminalId,
+        label: displayName,
+        isLegacyAnonymous: false,
+      });
+      return;
+    }
+
+    // ---- 1B) 本机 5899 兼容 `hello`（5900 局域网通道严格走 `lan.hello`） ----
+    if (msgType === 'hello' && session.channel === 'local') {
+      if (session.authenticated) {
         this.sendTo(session.ws, {
           type: 'commandResult',
           command: 'hello',
@@ -1099,27 +1431,13 @@ export class MultiDsHub {
         });
         return;
       }
-      if (session.channel === 'lan') {
-        const token = typeof msg.token === 'string' ? msg.token : undefined;
-        if (!verifyPairingToken(this.lanConfig?.token ?? '', token)) {
-          this.sendTo(session.ws, {
-            type: 'commandResult',
-            command: 'hello',
-            ok: false,
-            code: 'UNAUTHORIZED',
-            message: '配对令牌校验失败',
-          });
-          session.ws.close(4401, 'invalid token');
-          return;
-        }
-      }
-      if (!isTerminalRole(msg.role)) {
+      if (!isLanTerminalRole(msg.role)) {
         this.sendTo(session.ws, {
           type: 'commandResult',
           command: 'hello',
           ok: false,
           code: 'INVALID_PAYLOAD',
-          message: 'hello 缺少合法 role（master/director/backstage/observer）',
+          message: 'hello 缺少合法 role（master/director/backstage/observer/standby）',
         });
         session.ws.close(4400, 'invalid role');
         return;
@@ -1167,18 +1485,12 @@ export class MultiDsHub {
           command: msgType || 'unknown',
           ok: false,
           code: 'MASTER_ALREADY_CONNECTED',
-          message: '本机已有活跃主控；如需只读监看请先发送 hello 声明 director/backstage/observer 角色',
+          message: '本机已有活跃主控；如需只读监看请先发送 hello 或 lan.hello 声明非主控角色',
         });
         session.ws.close(4409, 'master already connected');
         return;
       } else {
-        this.sendTo(session.ws, {
-          type: 'commandResult',
-          command: msgType || 'unknown',
-          ok: false,
-          code: 'UNAUTHORIZED',
-          message: '终端尚未完成鉴权注册，拒绝执行指令',
-        });
+        this.sendLanError(session.ws, 'UNAUTHORIZED', '终端尚未完成 lan.hello 鉴权注册，拒绝执行指令', requestId);
         session.ws.close(4401, 'unauthorized');
         return;
       }
@@ -1186,13 +1498,55 @@ export class MultiDsHub {
 
     // ---- 3) 刷新心跳（严格隔离主控与监看端！） ----
     const nowMono = performance.now();
+    const nowWall = Date.now();
     session.lastHeartbeatMs = nowMono;
+    session.lastHeartbeatWallMs = nowWall;
     if (session === this.masterSession && session.role === 'master') {
       this.lastMasterActivityMs = nowMono;
     }
 
-    // ---- 4) 最高优先级：任意已接入终端一键全场急停（无需选车/二次确认） ----
-    if (msgType === 'estopAll') {
+    // ---- 4A) 最高优先级：权威 `lan.estop.trigger`（任意已接入终端一键全场急停） ----
+    if (msgType === 'lan.estop.trigger') {
+      const errs = validateLanClientMessage(msg);
+      if (errs.length > 0 || !isLanGlobalEstopTrigger(msg)) {
+        this.sendLanError(
+          session.ws,
+          'INVALID_PAYLOAD',
+          errs.length > 0 ? errs.join('; ') : 'lan.estop.trigger 报文校验失败（scope 必须为 "all"）',
+          requestId,
+        );
+        return;
+      }
+      const receivedAtMs = Date.now();
+      // 刻意忽略 msg.selectedRobotIgnored，并以服务端鉴权身份为准：全场急停永远作用于全队
+      this.triggerGlobalEstop({
+        terminalId: session.terminalId,
+        role: session.role,
+        label: session.label,
+        reason: msg.reason,
+        requestId: msg.requestId,
+        triggeredAtMs: msg.triggeredAtMs,
+      });
+      const forwardedAtMs = Date.now();
+      const ack: LanServerMessage = {
+        type: 'lan.estop.ack',
+        requestId: msg.requestId,
+        scope: 'all',
+        accepted: true,
+        latched: true,
+        autoResumeAllowed: false,
+        sourceTerminalId: session.terminalId,
+        sourceRole: session.role,
+        masterReceivedAtMs: receivedAtMs,
+        forwardedToMultiDsAtMs: forwardedAtMs,
+        affectedTeams: [...this.backend.teams],
+      };
+      this.sendTo(session.ws, ack);
+      return;
+    }
+
+    // ---- 4B) 本机 5899 兼容 `estopAll` ----
+    if (msgType === 'estopAll' && session.wireProtocol === 'local') {
       const reason = sanitizeText(msg.reason, 200);
       // 刻意忽略 msg.team / msg.selectedTeam：全场急停永远作用于全队
       const entry = this.triggerGlobalEstop({
@@ -1212,17 +1566,88 @@ export class MultiDsHub {
       return;
     }
 
-    // ---- 5) 通用只读保活与订阅 ----
-    if (msgType === 'ping') {
-      const seq = typeof msg.seq === 'number' && Number.isFinite(msg.seq) ? msg.seq : undefined;
-      this.sendTo(session.ws, { type: 'pong', ...(seq !== undefined ? { seq } : {}), serverTimeMs: Date.now() });
+    // ---- 5A) 权威 `lan.heartbeat` & `lan.snapshot.request` ----
+    if (msgType === 'lan.heartbeat') {
+      const errs = validateLanClientMessage(msg);
+      if (errs.length > 0) {
+        this.sendLanError(session.ws, 'INVALID_PAYLOAD', errs.join('; '));
+        return;
+      }
+      const sentAtMs = msg.sentAtMs as number;
+      const seq = msg.seq as number;
+      const delta = nowWall - sentAtMs;
+      session.rttMs = delta >= 0 && delta < 60_000 ? delta : null;
+      const ack: LanServerMessage = {
+        type: 'lan.heartbeat.ack',
+        terminalId: session.terminalId,
+        echoSentAtMs: sentAtMs,
+        masterTimeMs: nowWall,
+        seq,
+      };
+      this.sendTo(session.ws, ack);
       return;
     }
 
-    if (msgType === 'subscribe') {
-      this.sendTo(session.ws, { type: 'hubSnapshot', snapshot: this.getSnapshot() });
-      this.sendLegacyStatus(session.ws);
+    if (msgType === 'lan.snapshot.request') {
+      const errs = validateLanClientMessage(msg);
+      if (errs.length > 0) {
+        this.sendLanError(session.ws, 'INVALID_PAYLOAD', errs.join('; '));
+        return;
+      }
+      this.sendTo(session.ws, {
+        type: 'lan.snapshot',
+        snapshot: this.getLanSnapshot(),
+      });
       return;
+    }
+
+    // ---- 5B) 权威 `lan.estop.clear`（仅主控且必须 `confirmed: true`，解除后只回 disabled） ----
+    if (msgType === 'lan.estop.clear') {
+      if (session.role !== 'master' || session !== this.masterSession) {
+        this.raiseUnauthorizedAlert(session.terminalId, session.role, 'lan.estop.clear');
+        this.sendLanError(session.ws, 'FORBIDDEN', '只有主控端可解除全场急停', requestId);
+        return;
+      }
+      if (msg.confirmed !== true) {
+        this.sendLanError(
+          session.ws,
+          'CONFIRM_REQUIRED',
+          'lan.estop.clear 必须显式传入 confirmed: true（禁止无确认复位急停）',
+          requestId,
+        );
+        return;
+      }
+      const errs = validateLanClientMessage(msg);
+      if (errs.length > 0) {
+        this.sendLanError(session.ws, 'INVALID_PAYLOAD', errs.join('; '), requestId);
+        return;
+      }
+      const res = this.clearGlobalEstop(true, {
+        terminalId: session.terminalId,
+        role: session.role,
+      });
+      if (!res.ok) {
+        this.sendLanError(session.ws, res.code ?? 'FORBIDDEN', res.message ?? '解除急停失败', requestId);
+        return;
+      }
+      if (session.wireProtocol === 'local') {
+        this.sendTo(session.ws, { type: 'commandResult', command: 'lan.estop.clear', ok: true });
+      }
+      return;
+    }
+
+    // ---- 5C) 本机 5899 兼容只读保活与订阅 ----
+    if (session.wireProtocol === 'local') {
+      if (msgType === 'ping') {
+        const seq = typeof msg.seq === 'number' && Number.isFinite(msg.seq) ? msg.seq : undefined;
+        this.sendTo(session.ws, { type: 'pong', ...(seq !== undefined ? { seq } : {}), serverTimeMs: Date.now() });
+        return;
+      }
+      if (msgType === 'subscribe') {
+        this.sendTo(session.ws, { type: 'hubSnapshot', snapshot: this.getSnapshot() });
+        this.sendLegacyStatus(session.ws);
+        return;
+      }
     }
 
     // ---- 6) 可选单机停止接口（严格隔离，独立权限与开关校验） ----
@@ -1234,14 +1659,20 @@ export class MultiDsHub {
         role: session.role,
         reason,
       });
-      this.sendTo(session.ws, {
-        type: 'commandResult',
-        command: 'stopRobot',
-        ok: res.ok,
-        ...(res.code ? { code: res.code } : {}),
-        ...(res.message ? { message: res.message } : {}),
-        ...(Number.isInteger(team) ? { team } : {}),
-      });
+      if (session.wireProtocol === 'lan-v1') {
+        if (!res.ok) {
+          this.sendLanError(session.ws, res.code ?? 'FORBIDDEN', res.message ?? '单机停止失败', requestId);
+        }
+      } else {
+        this.sendTo(session.ws, {
+          type: 'commandResult',
+          command: 'stopRobot',
+          ok: res.ok,
+          ...(res.code ? { code: res.code } : {}),
+          ...(res.message ? { message: res.message } : {}),
+          ...(Number.isInteger(team) ? { team } : {}),
+        });
+      }
       return;
     }
 
@@ -1251,34 +1682,45 @@ export class MultiDsHub {
         terminalId: session.terminalId,
         role: session.role,
       });
-      this.sendTo(session.ws, {
-        type: 'commandResult',
-        command: 'clearSingleStop',
-        ok: res.ok,
-        ...(res.code ? { code: res.code } : {}),
-        ...(res.message ? { message: res.message } : {}),
-        ...(Number.isInteger(team) ? { team } : {}),
-      });
+      if (session.wireProtocol === 'lan-v1') {
+        if (!res.ok) {
+          this.sendLanError(session.ws, res.code ?? 'FORBIDDEN', res.message ?? '解除单机停止失败', requestId);
+        }
+      } else {
+        this.sendTo(session.ws, {
+          type: 'commandResult',
+          command: 'clearSingleStop',
+          ok: res.ok,
+          ...(res.code ? { code: res.code } : {}),
+          ...(res.message ? { message: res.message } : {}),
+          ...(Number.isInteger(team) ? { team } : {}),
+        });
+      }
       return;
     }
 
-    // ---- 7) 以下均为单主控专属指令：只读终端一律硬拒绝并告警 ----
+    // ---- 7) 以下均为单主控专属指令：只读终端（含 standby）一律硬拒绝并告警 ----
     if (session.role !== 'master' || session !== this.masterSession) {
       this.raiseUnauthorizedAlert(session.terminalId, session.role, msgType || 'unknown');
-      this.sendTo(session.ws, {
-        type: 'commandResult',
-        command: msgType || 'unknown',
-        ok: false,
-        code: 'FORBIDDEN',
-        message: `只读终端（${session.role}）禁止执行主控指令：${msgType}`,
-      });
+      const rejectMsg = `只读终端（${session.role}）禁止执行主控指令：${msgType}`;
+      if (session.wireProtocol === 'lan-v1') {
+        this.sendLanError(session.ws, 'FORBIDDEN', rejectMsg, requestId);
+      } else {
+        this.sendTo(session.ws, {
+          type: 'commandResult',
+          command: msgType || 'unknown',
+          ok: false,
+          code: 'FORBIDDEN',
+          message: rejectMsg,
+        });
+      }
       return;
     }
 
-    this.handleMasterCommand(session, msg as unknown as HubInboundMessage);
+    this.handleMasterCommand(session, msg as unknown as HubInboundMessage, requestId);
   }
 
-  private handleMasterCommand(session: ClientSession, msg: HubInboundMessage): void {
+  private handleMasterCommand(session: ClientSession, msg: HubInboundMessage, requestId?: string): void {
     switch (msg.type) {
       case 'uiPing':
         // 主控保活：lastMasterActivityMs 已在入口刷新
@@ -1286,22 +1728,22 @@ export class MultiDsHub {
 
       case 'enable': {
         const team = msg.team;
-        if (!this.validateKnownTeam(team, 'enable', session)) return;
+        if (!this.validateKnownTeam(team, 'enable', session, requestId)) return;
         if (this.globalEstopLatched) {
-          this.sendCmdError(session, 'enable', 'ESTOP_ACTIVE', '全场急停锁存中，禁止使能', team);
+          this.sendCmdError(session, 'enable', 'ESTOP_ACTIVE', '全场急停锁存中，禁止使能', team, requestId);
           return;
         }
         if (this.singleStopped.has(team)) {
-          this.sendCmdError(session, 'enable', 'SINGLE_STOP_ACTIVE', `队号 ${team} 处于单机停止保持，需先显式解除`, team);
+          this.sendCmdError(session, 'enable', 'SINGLE_STOP_ACTIVE', `队号 ${team} 处于单机停止保持，需先显式解除`, team, requestId);
           return;
         }
         const snap = this.backend.snapshot(team);
         if (!snap || !snap.linked) {
-          this.sendCmdError(session, 'enable', 'ROBOT_NOT_LINKED', `队号 ${team} 链路未在线，拒绝使能（fail-closed）`, team);
+          this.sendCmdError(session, 'enable', 'ROBOT_NOT_LINKED', `队号 ${team} 链路未在线，拒绝使能（fail-closed）`, team, requestId);
           return;
         }
         if (snap.state === 'estopped' || snap.robotEstopEcho) {
-          this.sendCmdError(session, 'enable', 'ESTOP_ACTIVE', `队号 ${team} 处于急停闩锁或待确认解除，拒绝使能`, team);
+          this.sendCmdError(session, 'enable', 'ESTOP_ACTIVE', `队号 ${team} 处于急停闩锁或待确认解除，拒绝使能`, team, requestId);
           return;
         }
         this.backend.setEnabled(team, true);
@@ -1309,59 +1751,72 @@ export class MultiDsHub {
         if (this.backend.snapshot(team)?.state === 'enabled') {
           this.estopAutoResumeBlockedTeams.delete(team);
         }
-        this.sendTo(session.ws, { type: 'commandResult', command: 'enable', ok: true, team });
+        if (session.wireProtocol === 'local') {
+          this.sendTo(session.ws, { type: 'commandResult', command: 'enable', ok: true, team });
+        }
         this.broadcastImmediate();
         return;
       }
 
       case 'disable': {
         const team = msg.team;
-        if (!this.validateKnownTeam(team, 'disable', session)) return;
+        if (!this.validateKnownTeam(team, 'disable', session, requestId)) return;
         this.backend.setEnabled(team, false);
-        this.sendTo(session.ws, { type: 'commandResult', command: 'disable', ok: true, team });
+        if (session.wireProtocol === 'local') {
+          this.sendTo(session.ws, { type: 'commandResult', command: 'disable', ok: true, team });
+        }
         this.broadcastImmediate();
         return;
       }
 
       case 'estop': {
         const team = msg.team;
-        if (!this.validateKnownTeam(team, 'estop', session)) return;
+        if (!this.validateKnownTeam(team, 'estop', session, requestId)) return;
         this.estopAutoResumeBlockedTeams.add(team);
         this.backend.estop(team);
-        this.sendTo(session.ws, { type: 'commandResult', command: 'estop', ok: true, team });
+        if (session.wireProtocol === 'local') {
+          this.sendTo(session.ws, { type: 'commandResult', command: 'estop', ok: true, team });
+        }
         this.broadcastImmediate();
         return;
       }
 
       case 'clearEstop': {
         const team = msg.team;
-        if (!this.validateKnownTeam(team, 'clearEstop', session)) return;
+        if (!this.validateKnownTeam(team, 'clearEstop', session, requestId)) return;
         // 解除急停只回到 disabled，绝不自动使能，也不解除 estopAutoResumeBlockedTeams
         this.backend.clearEstop(team);
         this.recomputeGlobalEstopLatch();
-        this.sendTo(session.ws, { type: 'commandResult', command: 'clearEstop', ok: true, team });
+        if (session.wireProtocol === 'local') {
+          this.sendTo(session.ws, { type: 'commandResult', command: 'clearEstop', ok: true, team });
+        }
         this.broadcastImmediate();
         return;
       }
 
       case 'clearEstopAll': {
-        const res = this.clearGlobalEstop(msg.confirm === true, {
+        const confirmed = (msg as { confirmed?: unknown }).confirmed === true;
+        const res = this.clearGlobalEstop(confirmed, {
           terminalId: session.terminalId,
           role: session.role,
         });
-        this.sendTo(session.ws, {
-          type: 'commandResult',
-          command: 'clearEstopAll',
-          ok: res.ok,
-          ...(res.code ? { code: res.code } : {}),
-          ...(res.message ? { message: res.message } : {}),
-        });
+        if (session.wireProtocol === 'lan-v1') {
+          if (!res.ok) this.sendLanError(session.ws, res.code ?? 'CONFIRM_REQUIRED', res.message ?? '确认失败', requestId);
+        } else {
+          this.sendTo(session.ws, {
+            type: 'commandResult',
+            command: 'clearEstopAll',
+            ok: res.ok,
+            ...(res.code ? { code: res.code } : {}),
+            ...(res.message ? { message: res.message } : {}),
+          });
+        }
         return;
       }
 
       case 'enableAll': {
         if (this.globalEstopLatched) {
-          this.sendCmdError(session, 'enableAll', 'ESTOP_ACTIVE', '全场急停锁存中，禁止全队使能');
+          this.sendCmdError(session, 'enableAll', 'ESTOP_ACTIVE', '全场急停锁存中，禁止全队使能', undefined, requestId);
           return;
         }
         for (const team of this.backend.teams) {
@@ -1373,21 +1828,25 @@ export class MultiDsHub {
             this.estopAutoResumeBlockedTeams.delete(team);
           }
         }
-        this.sendTo(session.ws, { type: 'commandResult', command: 'enableAll', ok: true });
+        if (session.wireProtocol === 'local') {
+          this.sendTo(session.ws, { type: 'commandResult', command: 'enableAll', ok: true });
+        }
         this.broadcastImmediate();
         return;
       }
 
       case 'disableAll': {
         this.disableAllNonEstopped();
-        this.sendTo(session.ws, { type: 'commandResult', command: 'disableAll', ok: true });
+        if (session.wireProtocol === 'local') {
+          this.sendTo(session.ws, { type: 'commandResult', command: 'disableAll', ok: true });
+        }
         this.broadcastImmediate();
         return;
       }
 
       case 'resumeAfterYield': {
         const team = msg.team;
-        if (!this.validateKnownTeam(team, 'resumeAfterYield', session)) return;
+        if (!this.validateKnownTeam(team, 'resumeAfterYield', session, requestId)) return;
         const snap = this.backend.snapshot(team);
         // 安全红线：让行自动续行规则绝不适用于急停（急停期间与急停解除后未人工重新使能前均硬阻断）
         if (this.globalEstopLatched || this.estopAutoResumeBlockedTeams.has(team) || snap?.state === 'estopped') {
@@ -1397,6 +1856,7 @@ export class MultiDsHub {
             'ESTOP_BLOCKS_AUTO_RESUME',
             '急停绝不触发自动续行：请先显式解除急停并由人工重新使能',
             team,
+            requestId,
           );
           return;
         }
@@ -1407,6 +1867,7 @@ export class MultiDsHub {
             'SINGLE_STOP_ACTIVE',
             `队号 ${team} 处于单机停止保持，禁止自动续行`,
             team,
+            requestId,
           );
           return;
         }
@@ -1417,6 +1878,7 @@ export class MultiDsHub {
             'ROBOT_NOT_LINKED',
             `队号 ${team} 未处于在线且使能状态，拒绝自动续行`,
             team,
+            requestId,
           );
           return;
         }
@@ -1424,42 +1886,55 @@ export class MultiDsHub {
         if (task) {
           task.taskStatus = 'running';
         }
-        this.sendTo(session.ws, { type: 'commandResult', command: 'resumeAfterYield', ok: true, team });
+        if (session.wireProtocol === 'local') {
+          this.sendTo(session.ws, { type: 'commandResult', command: 'resumeAfterYield', ok: true, team });
+        }
         this.broadcastImmediate();
         return;
       }
 
       case 'publishProgress': {
         this.applyProgressUpdate(msg.progress, msg.robots);
-        this.sendTo(session.ws, { type: 'commandResult', command: 'publishProgress', ok: true });
+        if (session.wireProtocol === 'local') {
+          this.sendTo(session.ws, { type: 'commandResult', command: 'publishProgress', ok: true });
+        }
         this.broadcastImmediate();
         return;
       }
 
       case 'publishAlert': {
-        this.applyMasterAlert(msg.alert, session);
+        this.applyMasterAlert(msg.alert, session, requestId);
         return;
       }
 
       case 'clearAlert': {
         const alertId = sanitizeText(msg.alertId, 128);
         if (!alertId) {
-          this.sendCmdError(session, 'clearAlert', 'INVALID_PAYLOAD', 'alertId 不能为空');
+          this.sendCmdError(session, 'clearAlert', 'INVALID_PAYLOAD', 'alertId 不能为空', undefined, requestId);
           return;
         }
         const existing = this.alerts.get(alertId);
         if (existing && existing.source === 'hub') {
-          this.sendCmdError(session, 'clearAlert', 'FORBIDDEN', '中枢安全告警由状态机管理，禁止直接清除');
+          this.sendCmdError(session, 'clearAlert', 'FORBIDDEN', '中枢安全告警由状态机管理，禁止直接清除', undefined, requestId);
           return;
         }
         this.resolveAlert(alertId);
-        this.sendTo(session.ws, { type: 'commandResult', command: 'clearAlert', ok: true });
+        if (session.wireProtocol === 'local') {
+          this.sendTo(session.ws, { type: 'commandResult', command: 'clearAlert', ok: true });
+        }
         this.broadcastImmediate();
         return;
       }
 
       default:
-        this.sendCmdError(session, String((msg as { type?: unknown }).type ?? 'unknown'), 'INVALID_PAYLOAD', '不支持的控制消息类型');
+        this.sendCmdError(
+          session,
+          String((msg as { type?: unknown }).type ?? 'unknown'),
+          'INVALID_PAYLOAD',
+          '不支持的控制消息类型',
+          undefined,
+          requestId,
+        );
     }
   }
 
@@ -1489,6 +1964,29 @@ export class MultiDsHub {
       if (typeof progress.overallProgress === 'number') {
         this.showProgress.overallProgress = clamp01(progress.overallProgress);
       }
+      if (typeof progress.speedScale === 'number' && Number.isFinite(progress.speedScale) && progress.speedScale >= 0) {
+        this.showProgress.speedScale = progress.speedScale;
+      }
+      if (progress.ladderLevel !== undefined && isLadderLevel(progress.ladderLevel)) {
+        this.showProgress.ladderLevel = progress.ladderLevel;
+      }
+      if (typeof progress.dryTestLocked === 'boolean') {
+        this.showProgress.dryTestLocked = progress.dryTestLocked;
+      }
+      if (progress.stageZones === null) {
+        this.stageZones = null;
+      } else if (progress.stageZones !== undefined && validateStageZoneConfig(progress.stageZones).length === 0) {
+        this.stageZones = progress.stageZones;
+      }
+      if (Array.isArray(progress.activeConflicts)) {
+        this.activeConflicts = progress.activeConflicts.filter((c) => validateConflictPrediction(c).length === 0);
+      }
+      if (Array.isArray(progress.activeDispatches)) {
+        this.activeDispatches = progress.activeDispatches.filter((d) => validateDispatchConflictState(d).length === 0);
+      }
+      if (progress.perimeterSummary !== undefined) {
+        this.perimeterSummary = progress.perimeterSummary;
+      }
       this.showProgress.updatedAtMs = now;
     }
 
@@ -1500,6 +1998,9 @@ export class MultiDsHub {
         if (item.showState !== undefined && VALID_SHOW_STATES.has(item.showState)) {
           target.showState = item.showState;
         }
+        if (item.currentTaskId !== undefined) {
+          target.currentTaskId = sanitizeText(item.currentTaskId, 128);
+        }
         if (item.currentTask !== undefined) {
           target.currentTask = sanitizeText(item.currentTask, 160);
         }
@@ -1509,8 +2010,20 @@ export class MultiDsHub {
         if (typeof item.taskProgress === 'number') {
           target.taskProgress = clamp01(item.taskProgress);
         }
-        if (item.zone !== undefined && VALID_ZONES.has(item.zone)) {
-          target.zone = item.zone;
+        if (item.zone !== undefined) {
+          target.zone = item.zone === null ? null : normalizeStageZoneKind(item.zone);
+        }
+        if (typeof item.ntConnected === 'boolean') {
+          target.ntConnected = item.ntConnected;
+        }
+        if (item.pose !== undefined) {
+          target.pose = item.pose;
+        }
+        if (item.health !== undefined) {
+          target.health = item.health;
+        }
+        if (item.yieldState !== undefined) {
+          target.yieldState = item.yieldState;
         }
         if (item.fault !== undefined) {
           target.fault = sanitizeText(item.fault, 200);
@@ -1519,14 +2032,14 @@ export class MultiDsHub {
     }
   }
 
-  private applyMasterAlert(input: PublishAlertInput | undefined, session: ClientSession): void {
+  private applyMasterAlert(input: PublishAlertInput | undefined, session: ClientSession, requestId?: string): void {
     if (!input || typeof input !== 'object' || !VALID_SEVERITIES.has(input.severity)) {
-      this.sendCmdError(session, 'publishAlert', 'INVALID_PAYLOAD', '告警缺少合法 severity（info/warning/critical）');
+      this.sendCmdError(session, 'publishAlert', 'INVALID_PAYLOAD', '告警缺少合法 severity（info/warning/critical）', undefined, requestId);
       return;
     }
     const message = sanitizeText(input.message, 256);
     if (!message) {
-      this.sendCmdError(session, 'publishAlert', 'INVALID_PAYLOAD', '告警 message 不能为空');
+      this.sendCmdError(session, 'publishAlert', 'INVALID_PAYLOAD', '告警 message 不能为空', undefined, requestId);
       return;
     }
     const customId = sanitizeText(input.id, 96);
@@ -1535,6 +2048,7 @@ export class MultiDsHub {
     this.upsertAlert({
       id,
       code: 'CUSTOM',
+      lanCode: input.lanCode,
       severity: input.severity,
       message,
       ...(team !== undefined ? { team } : {}),
@@ -1542,7 +2056,9 @@ export class MultiDsHub {
       role: session.role,
       source: 'master',
     });
-    this.sendTo(session.ws, { type: 'commandResult', command: 'publishAlert', ok: true });
+    if (session.wireProtocol === 'local') {
+      this.sendTo(session.ws, { type: 'commandResult', command: 'publishAlert', ok: true });
+    }
     this.broadcastImmediate();
   }
 
@@ -1735,6 +2251,7 @@ export class MultiDsHub {
     if (!this.globalEstopLatched) return;
     if (!this.hasAnyEstoppedTeam()) {
       this.globalEstopLatched = false;
+      this.globalEstopLatchedAtMs = null;
       this.resolveAlert('hub:global-estop');
       if (this.showProgress.phase === 'estopped') {
         this.showProgress.phase = 'stopped';
@@ -1743,14 +2260,19 @@ export class MultiDsHub {
     }
   }
 
-  private validateKnownTeam(team: number, command: string, session: ClientSession): boolean {
+  private validateKnownTeam(
+    team: number,
+    command: string,
+    session: ClientSession,
+    requestId?: string,
+  ): boolean {
     if (!Number.isInteger(team) || team < 1) {
-      this.sendCmdError(session, command, 'INVALID_TEAM', '队号必须为正整数');
+      this.sendCmdError(session, command, 'INVALID_TEAM', '队号必须为正整数', undefined, requestId);
       return false;
     }
     if (!this.teamSet.has(team)) {
       this.raiseUnknownTeamAlert(team, command, session.terminalId, session.role);
-      this.sendCmdError(session, command, 'UNKNOWN_TEAM', `未知队号 ${team}，已拒绝 ${command}`, team);
+      this.sendCmdError(session, command, 'UNKNOWN_TEAM', `未知队号 ${team}，已拒绝 ${command}`, team, requestId);
       return false;
     }
     return true;
@@ -1789,7 +2311,12 @@ export class MultiDsHub {
     code: HubCommandErrorCode,
     message: string,
     team?: RobotId,
+    requestId?: string,
   ): void {
+    if (session.wireProtocol === 'lan-v1') {
+      this.sendLanError(session.ws, code, message, requestId);
+      return;
+    }
     this.sendTo(session.ws, {
       type: 'commandResult',
       command,
@@ -1803,6 +2330,7 @@ export class MultiDsHub {
   private upsertAlert(input: {
     id: string;
     code: HubAlertCode;
+    lanCode?: LanAlertCode;
     severity: AlertSeverity;
     message: string;
     team?: RobotId;
@@ -1815,6 +2343,7 @@ export class MultiDsHub {
     const alert: HubAlert = {
       id: input.id,
       code: input.code,
+      lanCode: mapHubAlertCodeToLan(input.code, input.lanCode),
       severity: input.severity,
       message: input.message,
       ...(input.team !== undefined ? { team: input.team } : {}),
@@ -1849,12 +2378,12 @@ export class MultiDsHub {
 
   private broadcastAlert(alert: HubAlert): void {
     if (!this.started) return;
-    const payload = JSON.stringify({ type: 'alert', alert } satisfies HubOutboundMessage);
+    const localPayload = JSON.stringify({ type: 'alert', alert } satisfies HubOutboundMessage);
+    const lanPayload = JSON.stringify({ type: 'lan.alert', alert: toLanAlert(alert) } satisfies LanServerMessage);
     for (const session of this.sessions) {
       if (!session.authenticated) continue;
-      if (session.ws.readyState === WebSocket.OPEN) {
-        session.ws.send(payload);
-      }
+      if (session.ws.readyState !== WebSocket.OPEN) continue;
+      session.ws.send(session.wireProtocol === 'lan-v1' ? lanPayload : localPayload);
     }
   }
 
@@ -1882,17 +2411,29 @@ export class MultiDsHub {
   }
 
   private broadcastPeriodic(): void {
+    const hubSnapshot = this.getSnapshot();
     const legacyPayload = this.buildLegacyStatusPayload();
-    const snapshotPayload = JSON.stringify({
+    const localSnapshotPayload = JSON.stringify({
       type: 'hubSnapshot',
-      snapshot: this.getSnapshot(),
+      snapshot: hubSnapshot,
     } satisfies HubOutboundMessage);
+    let lanSnapshotPayload: string | null = null;
 
     for (const session of this.sessions) {
       if (session.ws.readyState !== WebSocket.OPEN) continue;
       if (session.authenticated) {
-        session.ws.send(legacyPayload);
-        session.ws.send(snapshotPayload);
+        if (session.wireProtocol === 'lan-v1') {
+          if (lanSnapshotPayload === null) {
+            lanSnapshotPayload = JSON.stringify({
+              type: 'lan.snapshot',
+              snapshot: this.getLanSnapshot(hubSnapshot),
+            } satisfies LanServerMessage);
+          }
+          session.ws.send(lanSnapshotPayload);
+        } else {
+          session.ws.send(legacyPayload);
+          session.ws.send(localSnapshotPayload);
+        }
       } else if (session.channel === 'local' && session.pendingLocalMode === 'implicit_master') {
         session.ws.send(legacyPayload);
       }

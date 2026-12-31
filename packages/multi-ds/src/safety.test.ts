@@ -36,6 +36,13 @@ import {
   TRACE_ROBOT_CODE,
   encodeControlPacket,
 } from './packet.ts';
+import {
+  LAN_MONITOR_PROTOCOL_VERSION,
+  validateLanClientMessage,
+  validateLanServerMessage,
+  type LanMonitorSnapshot,
+  type LanServerMessage,
+} from '@roboatc/show-protocol';
 import { LogicalDs, RoboRioDsBackend } from './logical-ds.ts';
 import { MultiDsHub, isLanAddressAllowed, verifyPairingToken } from './lan-hub.ts';
 import type { HubOutboundMessage, HubSnapshot } from './hub-types.ts';
@@ -288,18 +295,26 @@ class UdpJitterProxy {
   }
 }
 
-/** 测试用 WS 客户端封装：记录全部收到消息并支持等待特定断言 */
+/** 测试用 WS 客户端封装：记录全部收到消息并支持校验 5900 通道纯 LanServerMessage 契约 */
 class TestWsClient {
   readonly ws: WebSocket;
   readonly messages: HubOutboundMessage[] = [];
+  readonly lanProtocolViolations: string[] = [];
   closeCode: number | null = null;
   closed = false;
 
-  constructor(url: string, headers?: Record<string, string>) {
+  constructor(url: string, headers?: Record<string, string>, enforceLanV1 = false) {
     this.ws = new WebSocket(url, headers ? { headers } : undefined);
     this.ws.on('message', (data) => {
       try {
-        this.messages.push(JSON.parse(String(data)) as HubOutboundMessage);
+        const parsed = JSON.parse(String(data)) as HubOutboundMessage;
+        this.messages.push(parsed);
+        if (enforceLanV1) {
+          const errs = validateLanServerMessage(parsed);
+          if (errs.length > 0) {
+            this.lanProtocolViolations.push(`${JSON.stringify(parsed)} => ${errs.join('; ')}`);
+          }
+        }
       } catch {
         // 忽略
       }
@@ -338,14 +353,22 @@ class TestWsClient {
     return null;
   }
 
+  latestLanSnapshot(): LanMonitorSnapshot | null {
+    for (let i = this.messages.length - 1; i >= 0; i--) {
+      const m = this.messages[i];
+      if (m?.type === 'lan.snapshot') return m.snapshot;
+    }
+    return null;
+  }
+
   async waitMessage<T extends HubOutboundMessage>(
     pred: (m: HubOutboundMessage) => m is T,
     timeoutMs = 1500,
+    fromIndex = 0,
   ): Promise<T> {
-    const startIdx = 0;
     const deadline = performance.now() + timeoutMs;
     while (performance.now() < deadline) {
-      for (let i = startIdx; i < this.messages.length; i++) {
+      for (let i = fromIndex; i < this.messages.length; i++) {
         const m = this.messages[i];
         if (m && pred(m)) return m;
       }
@@ -364,6 +387,14 @@ class TestWsClient {
       await sleep(15);
     }
     assert.fail(`waitNextResult(${command}) 超时`);
+  }
+
+  async waitNextLanError(fromIndex: number, timeoutMs = 1500): Promise<Extract<LanServerMessage, { type: 'lan.error' }>> {
+    return this.waitMessage(
+      (m): m is Extract<LanServerMessage, { type: 'lan.error' }> => m.type === 'lan.error',
+      timeoutMs,
+      fromIndex,
+    );
   }
 
   async close(): Promise<void> {
@@ -554,25 +585,35 @@ describe('multi-ds 安全与局域网多机位中枢最坏工况测试', () => {
       await silentUnauth.waitOpen();
       await waitUntil(() => silentUnauth.closed && silentUnauth.closeCode === 4401, 1500);
 
-      // 2.2c 畸形 JSON / 非对象消息不得崩溃中枢
+      // 2.2c 畸形 JSON / 非对象消息不得崩溃中枢，且 5900 仅返回合法 LanServerMessage
       const probeMal = env.track(
-        new TestWsClient(`${env.lanUrl}?role=observer&terminalId=obs-mal&token=${env.token}`),
+        new TestWsClient(`${env.lanUrl}?role=observer&terminalId=obs-mal&token=${env.token}`, undefined, true),
       );
       await probeMal.waitOpen();
-      await probeMal.waitMessage((m): m is Extract<HubOutboundMessage, { type: 'welcome' }> => m.type === 'welcome');
+      await probeMal.waitMessage((m): m is Extract<LanServerMessage, { type: 'lan.welcome' }> => m.type === 'lan.welcome');
       const malIdx = probeMal.messages.length;
       probeMal.ws.send('{broken-json');
       probeMal.ws.send('[1,2,3]');
-      const malRes = await probeMal.waitNextResult('unknown', malIdx);
-      assert.equal(malRes.ok, false);
+      const malRes = await probeMal.waitNextLanError(malIdx);
       assert.equal(malRes.code, 'INVALID_PAYLOAD');
+      assert.deepEqual(probeMal.lanProtocolViolations, []);
       await probeMal.close();
 
-      // 2.3 局域网端尝试以 master 接入 → 被拒（保留本机单主控分工）
-      const lanMasterAttempt = env.track(new TestWsClient(env.lanUrl));
+      // 2.3 局域网端尝试以 master 接入（lan.hello）→ 收到 authState=rejected 的 lan.welcome 并关闭 4403
+      const lanMasterAttempt = env.track(new TestWsClient(env.lanUrl, undefined, true));
       await lanMasterAttempt.waitOpen();
-      lanMasterAttempt.send({ type: 'hello', token: env.token, role: 'master', terminalId: 'rogue-lan-master' });
+      lanMasterAttempt.send({
+        type: 'lan.hello',
+        protocolVersion: LAN_MONITOR_PROTOCOL_VERSION,
+        terminal: { terminalId: 'rogue-lan-master', displayName: '非法主控', role: 'master' },
+        pairingToken: env.token,
+      });
+      const rejWelcome = await lanMasterAttempt.waitMessage(
+        (m): m is Extract<LanServerMessage, { type: 'lan.welcome' }> => m.type === 'lan.welcome',
+      );
+      assert.equal(rejWelcome.authState, 'rejected');
       await waitUntil(() => lanMasterAttempt.closed && lanMasterAttempt.closeCode === 4403);
+      assert.deepEqual(lanMasterAttempt.lanProtocolViolations, []);
 
       // 2.4 本机主控以传统无 hello 模式接入（验证 100% 向后兼容 useMultiDs.ts）
       const master = env.track(new TestWsClient(env.localUrl));
@@ -586,37 +627,73 @@ describe('multi-ds 安全与局域网多机位中枢最坏工况测试', () => {
       dupMaster.send({ type: 'hello', role: 'master', terminalId: 'second-master' });
       await waitUntil(() => dupMaster.closed && dupMaster.closeCode === 4409);
 
-      // 2.6 导演组（hello 认证）与后台（Header + Query 零 RTT 认证）接入只读订阅
-      const director = env.track(new TestWsClient(env.lanUrl));
+      // 2.6 导演组（lan.hello 认证）、后台（Header + Query 零 RTT 认证）与备机（standby 角色）接入只读订阅
+      const director = env.track(new TestWsClient(env.lanUrl, undefined, true));
       await director.waitOpen();
-      director.send({
-        type: 'hello',
-        token: env.token,
-        role: 'director',
-        terminalId: 'dir-main',
-        label: '导演台主屏',
-      });
+      const dirHello = {
+        type: 'lan.hello' as const,
+        protocolVersion: LAN_MONITOR_PROTOCOL_VERSION,
+        terminal: { terminalId: 'dir-main', displayName: '导演台主屏', role: 'director' as const },
+        pairingToken: env.token,
+      };
+      assert.deepEqual(validateLanClientMessage(dirHello), []);
+      director.send(dirHello);
       const dirWelcome = await director.waitMessage(
-        (m): m is Extract<HubOutboundMessage, { type: 'welcome' }> => m.type === 'welcome',
+        (m): m is Extract<LanServerMessage, { type: 'lan.welcome' }> => m.type === 'lan.welcome',
       );
+      assert.equal(dirWelcome.authState, 'authorized');
       assert.equal(dirWelcome.permissions.canReadTelemetry, true);
-      assert.equal(dirWelcome.permissions.canEstopAll, true);
+      assert.equal(dirWelcome.permissions.canTriggerGlobalEstop, true);
       assert.equal(dirWelcome.permissions.canControlFleet, false);
       assert.equal(dirWelcome.permissions.canClearEstop, false);
 
+      // 导演端发 lan.heartbeat → 收到 lan.heartbeat.ack
+      const hbMsg = {
+        type: 'lan.heartbeat' as const,
+        terminalId: 'dir-main',
+        sentAtMs: Date.now(),
+        seq: 7,
+      };
+      assert.deepEqual(validateLanClientMessage(hbMsg), []);
+      director.send(hbMsg);
+      const hbAck = await director.waitMessage(
+        (m): m is Extract<LanServerMessage, { type: 'lan.heartbeat.ack' }> =>
+          m.type === 'lan.heartbeat.ack' && m.seq === 7,
+      );
+      assert.equal(hbAck.terminalId, 'dir-main');
+
       const backstage = env.track(
-        new TestWsClient(`${env.lanUrl}?role=backstage&terminalId=bs-left&label=后台左侧`, {
-          'x-roboatc-token': env.token,
-        }),
+        new TestWsClient(
+          `${env.lanUrl}?role=backstage&terminalId=bs-left&label=后台左侧`,
+          { 'x-roboatc-token': env.token },
+          true,
+        ),
       );
       await backstage.waitOpen();
       const bsWelcome = await backstage.waitMessage(
-        (m): m is Extract<HubOutboundMessage, { type: 'welcome' }> => m.type === 'welcome',
+        (m): m is Extract<LanServerMessage, { type: 'lan.welcome' }> => m.type === 'lan.welcome',
       );
-      assert.equal(bsWelcome.role, 'backstage');
+      assert.equal(bsWelcome.authState, 'authorized');
       assert.equal(bsWelcome.permissions.canControlFleet, false);
+      assert.equal(bsWelcome.permissions.canTriggerGlobalEstop, true);
 
-      // 2.7 主控发布演出任务进度、单机状态与自定义告警 → 导演组与后台实时只读同步
+      // standby 角色通过 lan.hello 接入只读订阅
+      const standby = env.track(new TestWsClient(env.lanUrl, undefined, true));
+      await standby.waitOpen();
+      standby.send({
+        type: 'lan.hello',
+        protocolVersion: LAN_MONITOR_PROTOCOL_VERSION,
+        terminal: { terminalId: 'sb-1', displayName: '备机监看', role: 'standby' },
+        pairingToken: env.token,
+      });
+      const sbWelcome = await standby.waitMessage(
+        (m): m is Extract<LanServerMessage, { type: 'lan.welcome' }> => m.type === 'lan.welcome',
+      );
+      assert.equal(sbWelcome.authState, 'authorized');
+      assert.equal(sbWelcome.permissions.canTriggerGlobalEstop, true);
+      assert.equal(sbWelcome.permissions.canControlFleet, false);
+
+      // 2.7 主控发布演出任务进度、单机状态（含 entry-exit 分区）与自定义告警 → 导演组/后台/备机实时只读同步
       master.send({
         type: 'publishProgress',
         progress: {
@@ -629,11 +706,14 @@ describe('multi-ds 安全与局域网多机位中枢最坏工况测试', () => {
           showTimeSec: 42.5,
           durationSec: 120,
           overallProgress: 0.35,
+          ladderLevel: 'P2',
+          dryTestLocked: false,
         },
         robots: [
           {
             team: 9001,
             showState: 'running',
+            currentTaskId: 'task-yolo-3',
             currentTask: 'YOLO 捡球 #3',
             taskStatus: 'running',
             taskProgress: 0.6,
@@ -642,10 +722,20 @@ describe('multi-ds 安全与局域网多机位中枢最坏工况测试', () => {
           {
             team: 9002,
             showState: 'held',
+            currentTaskId: 'task-yield-2',
             currentTask: '交叉点等待让行',
             taskStatus: 'waiting_yield',
             taskProgress: 0.4,
             zone: 'interaction',
+          },
+          {
+            team: 9003,
+            showState: 'idle',
+            currentTaskId: 'task-stage-3',
+            currentTask: '进退场待命',
+            taskStatus: 'idle',
+            taskProgress: 0,
+            zone: 'entry-exit',
           },
         ],
       });
@@ -654,20 +744,27 @@ describe('multi-ds 安全与局域网多机位中枢最坏工况测试', () => {
         alert: { id: 'conflict-1', severity: 'warning', message: '9001 与 9002 预计 2.2s 后交叉', team: 9002 },
       });
 
+      // 主动请求一次 lan.snapshot.request 验证按需快照
+      standby.send({ type: 'lan.snapshot.request', terminalId: 'sb-1' });
+
       await waitUntil(() => {
-        const ds = director.latestSnapshot();
-        const bs = backstage.latestSnapshot();
+        const ds = director.latestLanSnapshot();
+        const bs = backstage.latestLanSnapshot();
+        const sb = standby.latestLanSnapshot();
         return (
           ds?.progress.showId === 'spring-gala-2027' &&
+          ds?.progress.ladderLevel === 'P2' &&
           bs?.progress.segmentName === '圆弧交叉编队' &&
-          ds?.robots.find((r) => r.team === 9001)?.currentTask === 'YOLO 捡球 #3' &&
-          bs?.robots.find((r) => r.team === 9002)?.zone === 'interaction' &&
+          ds?.robots.find((r) => r.robot === 9001)?.currentTaskLabel === 'YOLO 捡球 #3' &&
+          bs?.robots.find((r) => r.robot === 9002)?.currentZoneKind === 'interaction' &&
+          sb?.robots.find((r) => r.robot === 9003)?.currentZoneKind === 'entry-exit' &&
           bs?.alerts.some((a) => a.active && a.message.includes('预计 2.2s 后交叉')) === true &&
-          ds?.terminals.length === 3
+          ds?.terminals.some((t) => t.role === 'standby') === true &&
+          ds?.terminals.length === 4
         );
       });
 
-      // 2.8 只读终端越权尝试全部被拒且不改变任何机器人状态
+      // 2.8 只读终端（含 director 与 standby）越权尝试全部返回 lan.error(FORBIDDEN) 且不改变任何机器人状态
       for (const forbiddenCmd of [
         { type: 'enable', team: 9001 },
         { type: 'enableAll' },
@@ -675,71 +772,122 @@ describe('multi-ds 安全与局域网多机位中枢最坏工况测试', () => {
         { type: 'disableAll' },
         { type: 'estop', team: 9001 },
         { type: 'clearEstop', team: 9001 },
-        { type: 'clearEstopAll', confirm: true },
+        {
+          type: 'lan.estop.clear',
+          requestId: 'forbid-clr-1',
+          sourceTerminalId: 'dir-main',
+          sourceRole: 'master',
+          confirmed: true,
+          issuedAtMs: Date.now(),
+        },
         { type: 'publishProgress', progress: { phase: 'running' } },
         { type: 'publishAlert', alert: { severity: 'critical', message: '伪造告警' } },
         { type: 'resumeAfterYield', team: 9002 },
-        { type: 'hello', token: env.token, role: 'master', terminalId: 'escalate' },
+        {
+          type: 'lan.hello',
+          protocolVersion: LAN_MONITOR_PROTOCOL_VERSION,
+          terminal: { terminalId: 'escalate', displayName: 'Escalate', role: 'master' },
+          pairingToken: env.token,
+        },
       ] as Record<string, unknown>[]) {
         const idx = director.messages.length;
         director.send(forbiddenCmd);
-        const res = await director.waitNextResult(String(forbiddenCmd.type), idx);
-        assert.equal(res.ok, false, `只读终端执行 ${String(forbiddenCmd.type)} 必须被拒绝`);
-        assert.equal(res.code, 'FORBIDDEN');
+        const res = await director.waitNextLanError(idx);
+        assert.equal(res.code, 'FORBIDDEN', `只读终端执行 ${String(forbiddenCmd.type)} 必须被拒绝`);
       }
+
+      const sbIdx = standby.messages.length;
+      standby.send({ type: 'enableAll' });
+      assert.equal((await standby.waitNextLanError(sbIdx)).code, 'FORBIDDEN', 'standby 禁止使能机队');
+
       for (const team of env.teams) {
         assert.equal(env.robots.get(team)!.enabled, false, '越权指令不得使能任何机器人');
       }
+      assert.deepEqual(director.lanProtocolViolations, []);
+      assert.deepEqual(backstage.lanProtocolViolations, []);
+      assert.deepEqual(standby.lanProtocolViolations, []);
     } finally {
       await env.cleanup();
     }
   });
 
-  it('3) 多终端并发一键全场急停：无需选车/二次确认、忽略 selectedTeam、竞态压过 enableAll、连击绝不复位', async () => {
+  it('3) 多终端并发一键全场急停（lan.estop.trigger）：无需选车/二次确认、忽略 selectedRobotIgnored、竞态压过 enableAll、连击绝不复位', async () => {
     const env = await createTestFleet();
     try {
       const master = env.track(new TestWsClient(`${env.localUrl}?role=master&terminalId=master-1&label=主控台`));
       const dir1 = env.track(
-        new TestWsClient(`${env.lanUrl}?role=director&terminalId=dir-1&label=导演1&token=${env.token}`),
+        new TestWsClient(`${env.lanUrl}?role=director&terminalId=dir-1&label=导演1&token=${env.token}`, undefined, true),
       );
       const dir2 = env.track(
-        new TestWsClient(`${env.lanUrl}?role=director&terminalId=dir-2&label=导演2&token=${env.token}`),
+        new TestWsClient(`${env.lanUrl}?role=director&terminalId=dir-2&label=导演2&token=${env.token}`, undefined, true),
       );
       const bs1 = env.track(
-        new TestWsClient(`${env.lanUrl}?role=backstage&terminalId=bs-1&label=后台1&token=${env.token}`),
+        new TestWsClient(`${env.lanUrl}?role=backstage&terminalId=bs-1&label=后台1&token=${env.token}`, undefined, true),
       );
       const bs2 = env.track(
-        new TestWsClient(`${env.lanUrl}?role=backstage&terminalId=bs-2&label=后台2&token=${env.token}`),
+        new TestWsClient(`${env.lanUrl}?role=backstage&terminalId=bs-2&label=后台2&token=${env.token}`, undefined, true),
       );
-      const obs1 = env.track(
-        new TestWsClient(`${env.lanUrl}?role=observer&terminalId=obs-1&label=侧幕安全员&token=${env.token}`),
+      const sb1 = env.track(
+        new TestWsClient(`${env.lanUrl}?role=standby&terminalId=sb-1&label=备机安全员&token=${env.token}`, undefined, true),
       );
 
-      await Promise.all([master, dir1, dir2, bs1, bs2, obs1].map((c) => c.waitOpen()));
+      await Promise.all([master, dir1, dir2, bs1, bs2, sb1].map((c) => c.waitOpen()));
+      await master.waitMessage((m): m is Extract<HubOutboundMessage, { type: 'welcome' }> => m.type === 'welcome');
       await Promise.all(
-        [master, dir1, dir2, bs1, bs2, obs1].map((c) =>
-          c.waitMessage((m): m is Extract<HubOutboundMessage, { type: 'welcome' }> => m.type === 'welcome'),
+        [dir1, dir2, bs1, bs2, sb1].map((c) =>
+          c.waitMessage((m): m is Extract<LanServerMessage, { type: 'lan.welcome' }> => m.type === 'lan.welcome'),
         ),
       );
+
+      // 非法 scope 的 lan.estop.trigger（如 scope='single'）必须被协议校验拒绝
+      const badEstopIdx = dir1.messages.length;
+      dir1.send({
+        type: 'lan.estop.trigger',
+        requestId: 'bad-scope-1',
+        scope: 'single',
+        sourceTerminalId: 'dir-1',
+        sourceRole: 'director',
+        triggeredAtMs: Date.now(),
+      });
+      assert.equal((await dir1.waitNextLanError(badEstopIdx)).code, 'INVALID_PAYLOAD');
 
       // 全队使能，确认真实 UDP 端点全部进入 enabled
       master.send({ type: 'enableAll' });
       await waitUntil(() => env.teams.every((t) => env.robots.get(t)!.enabled === true));
 
-      // 最坏并发：5 台监看端同时砸全场急停（其中携带 selectedTeam/team 干扰），主控同时发 enableAll 抢跑
+      const makeLanEstop = (
+        requestId: string,
+        sourceTerminalId: string,
+        sourceRole: 'director' | 'backstage' | 'standby',
+        extra?: { reason?: string; selectedRobotIgnored?: number },
+      ) => ({
+        type: 'lan.estop.trigger' as const,
+        requestId,
+        scope: 'all' as const,
+        sourceTerminalId,
+        sourceRole,
+        triggeredAtMs: Date.now(),
+        ...(extra ?? {}),
+      });
+
+      // 最坏并发：5 台局域网监看端（含 standby 与携带 selectedRobotIgnored 干扰）同时砸 lan.estop.trigger，主控同时发 enableAll 抢跑
       await Promise.all([
         Promise.resolve().then(() => master.send({ type: 'enableAll' })),
-        Promise.resolve().then(() => dir1.send({ type: 'estopAll' })),
-        Promise.resolve().then(() => bs1.send({ type: 'estopAll', selectedTeam: 9001, team: 9001 })),
-        Promise.resolve().then(() => dir2.send({ type: 'estopAll', reason: '道具倾倒' })),
-        Promise.resolve().then(() => bs2.send({ type: 'estopAll' })),
-        Promise.resolve().then(() => obs1.send({ type: 'estopAll' })),
+        Promise.resolve().then(() => dir1.send(makeLanEstop('req-dir1', 'dir-1', 'director'))),
+        Promise.resolve().then(() =>
+          bs1.send(makeLanEstop('req-bs1', 'bs-1', 'backstage', { selectedRobotIgnored: 9001 })),
+        ),
+        Promise.resolve().then(() =>
+          dir2.send(makeLanEstop('req-dir2', 'dir-2', 'director', { reason: '道具倾倒' })),
+        ),
+        Promise.resolve().then(() => bs2.send(makeLanEstop('req-bs2', 'bs-2', 'backstage'))),
+        Promise.resolve().then(() => sb1.send(makeLanEstop('req-sb1', 'sb-1', 'standby'))),
         Promise.resolve().then(() => master.send({ type: 'enable', team: 9002 })),
       ]);
 
       // 连续二次/多次重砸急停键，验证绝不会“再按一次就复位”
       for (let i = 0; i < 5; i++) {
-        dir1.send({ type: 'estopAll' });
+        dir1.send(makeLanEstop(`req-repeat-d-${i}`, 'dir-1', 'director'));
         master.send({ type: 'estopAll' });
       }
 
@@ -749,12 +897,20 @@ describe('multi-ds 安全与局域网多机位中枢最坏工况测试', () => {
         1000,
       );
 
-      // 验证全部触发端均收到 estopAck 且审计计数 ≥ 15
-      await Promise.all(
-        [dir1, dir2, bs1, bs2, obs1].map((c) =>
-          c.waitMessage((m): m is Extract<HubOutboundMessage, { type: 'estopAck' }> => m.type === 'estopAck'),
+      // 验证全部 5900 触发端均收到合法 lan.estop.ack 且审计计数 ≥ 15
+      const acks = await Promise.all(
+        [dir1, dir2, bs1, bs2, sb1].map((c) =>
+          c.waitMessage((m): m is Extract<LanServerMessage, { type: 'lan.estop.ack' }> => m.type === 'lan.estop.ack'),
         ),
       );
+      for (const ack of acks) {
+        assert.equal(ack.scope, 'all');
+        assert.equal(ack.accepted, true);
+        assert.equal(ack.latched, true);
+        assert.equal(ack.autoResumeAllowed, false);
+        assert.deepEqual(ack.affectedTeams, [9001, 9002, 9003]);
+      }
+
       await waitUntil(() => env.hub.getSnapshot().safety.estopTriggerCount >= 15);
       const snap = env.hub.getSnapshot();
       assert.equal(snap.safety.globalEstopActive, true);
@@ -766,23 +922,44 @@ describe('multi-ds 安全与局域网多机位中枢最坏工况测试', () => {
         true,
       );
 
-      // 急停后：主控再发 enableAll / 未确认 clearEstopAll / 监看端发 clearEstopAll 均被硬拒
+      // 急停后：主控再发 enableAll / 未确认 clearEstopAll / 未确认 lan.estop.clear / 监看端发 lan.estop.clear 均被硬拒
       const mIdx1 = master.messages.length;
       master.send({ type: 'enableAll' });
       assert.equal((await master.waitNextResult('enableAll', mIdx1)).code, 'ESTOP_ACTIVE');
 
       const mIdx2 = master.messages.length;
-      master.send({ type: 'clearEstopAll', confirm: false });
+      master.send({ type: 'clearEstopAll', confirmed: false });
       assert.equal((await master.waitNextResult('clearEstopAll', mIdx2)).code, 'CONFIRM_REQUIRED');
 
-      const dIdx = dir1.messages.length;
-      dir1.send({ type: 'clearEstopAll', confirm: true });
-      assert.equal((await dir1.waitNextResult('clearEstopAll', dIdx)).code, 'FORBIDDEN');
+      const mIdx3 = master.messages.length;
+      master.send({
+        type: 'lan.estop.clear',
+        requestId: 'clr-unconfirmed',
+        sourceTerminalId: 'master-1',
+        sourceRole: 'master',
+        confirmed: false,
+        issuedAtMs: Date.now(),
+      });
+      assert.equal((await master.waitNextLanError(mIdx3)).code, 'CONFIRM_REQUIRED');
 
-      // 全部机器人依然保持硬停锁存
+      const dIdx = dir1.messages.length;
+      dir1.send({
+        type: 'lan.estop.clear',
+        requestId: 'clr-dir-forbid',
+        sourceTerminalId: 'dir-1',
+        sourceRole: 'master',
+        confirmed: true,
+        issuedAtMs: Date.now(),
+      });
+      assert.equal((await dir1.waitNextLanError(dIdx)).code, 'FORBIDDEN');
+
+      // 全部机器人依然保持硬停锁存，且所有 5900 帧零契约违例
       for (const team of env.teams) {
         assert.equal(env.robots.get(team)!.estopped, true);
         assert.equal(env.robots.get(team)!.enabled, false);
+      }
+      for (const c of [dir1, dir2, bs1, bs2, sb1]) {
+        assert.deepEqual(c.lanProtocolViolations, []);
       }
     } finally {
       await env.cleanup();
@@ -808,17 +985,17 @@ describe('multi-ds 安全与局域网多机位中枢最坏工况测试', () => {
       await defaultEnv.cleanup();
     }
 
-    // 4B：显式开启单机停止 → 验证严格隔离与急停阻断自动续行
+    // 4B：显式开启单机停止 → 验证严格隔离与急停阻断自动续行（含 lan.estop.clear confirmed: true）
     const env = await createTestFleet({ enableSingleRobotStop: true });
     try {
       const master = env.track(new TestWsClient(`${env.localUrl}?role=master&terminalId=m1`));
       const director = env.track(
-        new TestWsClient(`${env.lanUrl}?role=director&terminalId=d1&token=${env.token}`),
+        new TestWsClient(`${env.lanUrl}?role=director&terminalId=d1&token=${env.token}`, undefined, true),
       );
       await Promise.all([master.waitOpen(), director.waitOpen()]);
       await Promise.all([
         master.waitMessage((m): m is Extract<HubOutboundMessage, { type: 'welcome' }> => m.type === 'welcome'),
-        director.waitMessage((m): m is Extract<HubOutboundMessage, { type: 'welcome' }> => m.type === 'welcome'),
+        director.waitMessage((m): m is Extract<LanServerMessage, { type: 'lan.welcome' }> => m.type === 'lan.welcome'),
       ]);
 
       master.send({ type: 'enableAll' });
@@ -837,7 +1014,7 @@ describe('multi-ds 安全与局域网多机位中枢最坏工况测试', () => {
       // 只读导演端调用单机停止必须被拒
       const dIdx = director.messages.length;
       director.send({ type: 'stopRobot', team: 9002 });
-      assert.equal((await director.waitNextResult('stopRobot', dIdx)).code, 'FORBIDDEN');
+      assert.equal((await director.waitNextLanError(dIdx)).code, 'FORBIDDEN');
 
       // 主控对 9002 执行单机停止：仅 9002 失能（非 estop），9001 与 9003 保持使能不受影响
       idx = master.messages.length;
@@ -865,8 +1042,15 @@ describe('multi-ds 安全与局域网多机位中枢最坏工况测试', () => {
       master.send({ type: 'resumeAfterYield', team: 9002 });
       assert.equal((await master.waitNextResult('resumeAfterYield', idx)).code, 'SINGLE_STOP_ACTIVE');
 
-      // 导演端触发全场急停 → 包括已单机停止的 9002 在内全队立即升级为 estopped
-      director.send({ type: 'estopAll' });
+      // 导演端经 lan.estop.trigger 触发全场急停 → 包括已单机停止的 9002 在内全队立即升级为 estopped
+      director.send({
+        type: 'lan.estop.trigger',
+        requestId: 'dir-estop-4b',
+        scope: 'all',
+        sourceTerminalId: 'd1',
+        sourceRole: 'director',
+        triggeredAtMs: Date.now(),
+      });
       await waitUntil(() => env.teams.every((t) => env.robots.get(t)!.estopped === true && env.robots.get(t)!.enabled === false));
 
       // clearSingleStop(9002) 与 disableAll 绝不解除急停
@@ -892,13 +1076,20 @@ describe('multi-ds 安全与局域网多机位中枢最坏工况测试', () => {
       master.send({ type: 'resumeAfterYield', team: 9001 });
       assert.equal((await master.waitNextResult('resumeAfterYield', idx)).code, 'ESTOP_BLOCKS_AUTO_RESUME');
 
-      // 主控显式确认 clearEstopAll → 全队仅回 disabled（绝不自动使能），且仍阻断自动续行
+      // 主控显式确认 lan.estop.clear（confirmed: true）→ 全队仅回 disabled（绝不自动使能），且仍阻断自动续行
       idx = master.messages.length;
-      master.send({ type: 'clearEstopAll', confirm: true });
-      assert.equal((await master.waitNextResult('clearEstopAll', idx)).ok, true);
+      master.send({
+        type: 'lan.estop.clear',
+        requestId: 'm1-clr-4b',
+        sourceTerminalId: 'm1',
+        sourceRole: 'master',
+        confirmed: true,
+        issuedAtMs: Date.now(),
+      });
+      assert.equal((await master.waitNextResult('lan.estop.clear', idx)).ok, true);
       await waitUntil(() => env.teams.every((t) => env.robots.get(t)!.estopped === false));
       for (const team of env.teams) {
-        assert.equal(env.robots.get(team)!.enabled, false, 'clearEstopAll 后绝不可自动使能');
+        assert.equal(env.robots.get(team)!.enabled, false, 'lan.estop.clear 后绝不可自动使能');
       }
       assert.equal(env.hub.getSnapshot().safety.autoResumeBlocked, true);
 
@@ -920,26 +1111,27 @@ describe('multi-ds 安全与局域网多机位中枢最坏工况测试', () => {
       idx = master.messages.length;
       master.send({ type: 'resumeAfterYield', team: 9002 });
       assert.equal((await master.waitNextResult('resumeAfterYield', idx)).code, 'ESTOP_BLOCKS_AUTO_RESUME');
+      assert.deepEqual(director.lanProtocolViolations, []);
     } finally {
       await env.cleanup();
     }
   });
 
-  it('5) 监看端突然断联与主控端突然断联/静默：监看心跳绝不刷新主控宽限期，无主控时监看端仍可急停', async () => {
+  it('5) 监看端突然断联与主控端突然断联/静默：监看 lan.heartbeat 绝不刷新主控宽限期，无主控时监看端仍可急停', async () => {
     const env = await createTestFleet({ graceMs: 320, observerTimeoutMs: 450 });
     try {
       const master = env.track(new TestWsClient(`${env.localUrl}?role=master&terminalId=master-1&label=主控`));
       const dir = env.track(
-        new TestWsClient(`${env.lanUrl}?role=director&terminalId=dir-drop&label=导演台&token=${env.token}`),
+        new TestWsClient(`${env.lanUrl}?role=director&terminalId=dir-drop&label=导演台&token=${env.token}`, undefined, true),
       );
       const bs = env.track(
-        new TestWsClient(`${env.lanUrl}?role=backstage&terminalId=bs-stay&label=后台&token=${env.token}`),
+        new TestWsClient(`${env.lanUrl}?role=backstage&terminalId=bs-stay&label=后台&token=${env.token}`, undefined, true),
       );
       await Promise.all([master.waitOpen(), dir.waitOpen(), bs.waitOpen()]);
+      await master.waitMessage((m): m is Extract<HubOutboundMessage, { type: 'welcome' }> => m.type === 'welcome');
       await Promise.all([
-        master.waitMessage((m): m is Extract<HubOutboundMessage, { type: 'welcome' }> => m.type === 'welcome'),
-        dir.waitMessage((m): m is Extract<HubOutboundMessage, { type: 'welcome' }> => m.type === 'welcome'),
-        bs.waitMessage((m): m is Extract<HubOutboundMessage, { type: 'welcome' }> => m.type === 'welcome'),
+        dir.waitMessage((m): m is Extract<LanServerMessage, { type: 'lan.welcome' }> => m.type === 'lan.welcome'),
+        bs.waitMessage((m): m is Extract<LanServerMessage, { type: 'lan.welcome' }> => m.type === 'lan.welcome'),
       ]);
 
       // 主控定时发 uiPing，先使能全队
@@ -950,10 +1142,11 @@ describe('multi-ds 安全与局域网多机位中枢最坏工况测试', () => {
         }
       }, 80);
 
-      // 后台定时发 ping 保持在线（故意用高频 ping 验证其绝不会续命主控宽限期！）
+      // 后台定时发 lan.heartbeat 保持在线（故意用高频心跳验证其绝不会续命主控宽限期！）
+      let bsHbSeq = 0;
       const bsPingIv = setInterval(() => {
         if (bs.ws.readyState === WebSocket.OPEN) {
-          bs.send({ type: 'ping', seq: 1 });
+          bs.send({ type: 'lan.heartbeat', terminalId: 'bs-stay', sentAtMs: Date.now(), seq: ++bsHbSeq });
         }
       }, 50);
 
@@ -977,22 +1170,21 @@ describe('multi-ds 安全与局域网多机位中枢最坏工况测试', () => {
 
         // 导演端重连后告警自动解除
         const dirRe = env.track(
-          new TestWsClient(`${env.lanUrl}?role=director&terminalId=dir-drop&label=导演台&token=${env.token}`),
+          new TestWsClient(`${env.lanUrl}?role=director&terminalId=dir-drop&label=导演台&token=${env.token}`, undefined, true),
         );
         await dirRe.waitOpen();
-        await dirRe.waitMessage((m): m is Extract<HubOutboundMessage, { type: 'welcome' }> => m.type === 'welcome');
+        await dirRe.waitMessage((m): m is Extract<LanServerMessage, { type: 'lan.welcome' }> => m.type === 'lan.welcome');
         assert.equal(
           env.hub.getSnapshot().alerts.some((a) => a.id === 'hub:terminal-disconnected:dir-drop' && a.active),
           false,
         );
 
-        // 5A-2：监看端静默半开挂死（TCP 不断但不回 pong / 不发 ping）→ 超过 observerTimeoutMs 强制清理并告警，且不干扰演出
+        // 5A-2：监看端静默半开挂死（TCP 不断但不回 pong / 不发心跳）→ 超过 observerTimeoutMs 强制清理并告警，且不干扰演出
         const silentObs = env.track(
-          new TestWsClient(`${env.lanUrl}?role=observer&terminalId=obs-hang&label=静默侧幕&token=${env.token}`),
+          new TestWsClient(`${env.lanUrl}?role=observer&terminalId=obs-hang&label=静默侧幕&token=${env.token}`, undefined, true),
         );
         await silentObs.waitOpen();
-        await silentObs.waitMessage((m): m is Extract<HubOutboundMessage, { type: 'welcome' }> => m.type === 'welcome');
-        // 暂停底层 TCP socket 读入，模拟网线拔掉但未发 FIN 的半开静默状态（不再回 pong）
+        await silentObs.waitMessage((m): m is Extract<LanServerMessage, { type: 'lan.welcome' }> => m.type === 'lan.welcome');
         const rawSocket = (silentObs.ws as unknown as { _socket?: { pause?: () => void } })._socket;
         rawSocket?.pause?.();
         await waitUntil(
@@ -1006,18 +1198,18 @@ describe('multi-ds 安全与局域网多机位中枢最坏工况测试', () => {
           assert.equal(env.robots.get(team)!.enabled, true, '静默监看端超时清理不得中断主控使能');
         }
 
-        // 5B：主控端突然断联（terminate），尽管后台每 50ms 持续发 ping，宽限期到后必须全部 fail-closed 失能
+        // 5B：主控端突然断联（terminate），尽管后台每 50ms 持续发 lan.heartbeat，宽限期到后必须全部 fail-closed 失能
         sendMasterPing = false;
         master.terminate();
 
-        // 后台应立即看到 MASTER_DISCONNECTED 严重告警
+        // 后台应立即看到 master_link_lost 严重告警（lan-monitor.ts 规范告警码）
         await waitUntil(
           () =>
-            bs.latestSnapshot()?.alerts.some((a) => a.code === 'MASTER_DISCONNECTED' && a.active) === true,
+            bs.latestLanSnapshot()?.alerts.some((a) => a.code === 'master_link_lost' && a.active) === true,
           500,
         );
 
-        // 等待超过 graceMs（320ms），确认全部机器人被强制失能（后台高频 ping 绝不续命主控宽限期！）
+        // 等待超过 graceMs（320ms），确认全部机器人被强制失能（后台高频 lan.heartbeat 绝不续命主控宽限期！）
         await waitUntil(
           () =>
             env.teams.every((t) => env.robots.get(t)!.enabled === false) &&
@@ -1025,7 +1217,7 @@ describe('multi-ds 安全与局域网多机位中枢最坏工况测试', () => {
           1200,
         );
         assert.equal(
-          env.hub.getSnapshot().alerts.some((a) => a.code === 'MASTER_HEARTBEAT_TIMEOUT' && a.active),
+          bs.latestLanSnapshot()?.alerts.some((a) => a.code === 'master_grace_expired' && a.active),
           true,
         );
 
@@ -1042,7 +1234,6 @@ describe('multi-ds 安全与局域网多机位中枢最坏工况测试', () => {
         // 5D：主控静默冻结（TCP 不断但停止发 uiPing）→ 宽限期到强制全队失能并踢掉僵尸主控
         master2.send({ type: 'enableAll' });
         await waitUntil(() => env.teams.every((t) => env.robots.get(t)!.enabled === true));
-        // 停止任何 master2 消息，模拟主控进程挂死/半开连接
         await waitUntil(
           () =>
             env.teams.every((t) => env.robots.get(t)!.enabled === false) &&
@@ -1051,7 +1242,7 @@ describe('multi-ds 安全与局域网多机位中枢最坏工况测试', () => {
           1500,
         );
 
-        // 5E：主控再次连接使能后突然崩溃，宽限期尚未到期前，导演端一键全场急停必须立刻硬停全队，且宽限期到期后不解除急停！
+        // 5E：主控再次连接使能后突然崩溃，宽限期尚未到期前，导演端一键 lan.estop.trigger 必须立刻硬停全队，且宽限期到期后不解除急停！
         const master3 = env.track(new TestWsClient(`${env.localUrl}?role=master&terminalId=master-3`));
         await master3.waitOpen();
         await master3.waitMessage((m): m is Extract<HubOutboundMessage, { type: 'welcome' }> => m.type === 'welcome');
@@ -1059,7 +1250,15 @@ describe('multi-ds 安全与局域网多机位中枢最坏工况测试', () => {
         await waitUntil(() => env.teams.every((t) => env.robots.get(t)!.enabled === true));
         master3.terminate();
         await sleep(40); // 宽限期内且无主控
-        dirRe.send({ type: 'estopAll', reason: '主控崩溃应急硬停' });
+        dirRe.send({
+          type: 'lan.estop.trigger',
+          requestId: 'dir-estop-nomaster',
+          scope: 'all',
+          sourceTerminalId: 'dir-drop',
+          sourceRole: 'director',
+          triggeredAtMs: Date.now(),
+          reason: '主控崩溃应急硬停',
+        });
         await waitUntil(() => env.teams.every((t) => env.robots.get(t)!.estopped === true));
         // 等宽限期（320ms）超时触发 disableAll，验证 estop 闩锁未被解除
         await sleep(420);
@@ -1067,6 +1266,8 @@ describe('multi-ds 安全与局域网多机位中枢最坏工况测试', () => {
           assert.equal(env.robots.get(team)!.estopped, true, '主控宽限期 disableAll 绝不得解除急停闩锁');
           assert.equal(env.robots.get(team)!.enabled, false);
         }
+        assert.deepEqual(bs.lanProtocolViolations, []);
+        assert.deepEqual(dirRe.lanProtocolViolations, []);
       } finally {
         clearInterval(masterPingIv);
         clearInterval(bsPingIv);
@@ -1109,12 +1310,14 @@ describe('multi-ds 安全与局域网多机位中枢最坏工况测试', () => {
     const master = new TestWsClient(`ws://127.0.0.1:${hub.boundControlPort}?role=master&terminalId=m-jitter`);
     const director = new TestWsClient(
       `ws://127.0.0.1:${hub.boundLanPort}?role=director&terminalId=d-jitter&token=jitter-token`,
+      undefined,
+      true,
     );
     try {
       await Promise.all([master.waitOpen(), director.waitOpen()]);
       await Promise.all([
         master.waitMessage((m): m is Extract<HubOutboundMessage, { type: 'welcome' }> => m.type === 'welcome'),
-        director.waitMessage((m): m is Extract<HubOutboundMessage, { type: 'welcome' }> => m.type === 'welcome'),
+        director.waitMessage((m): m is Extract<LanServerMessage, { type: 'lan.welcome' }> => m.type === 'lan.welcome'),
       ]);
 
       // 6A：未连时下发 enable / enableAll → 必须被拒，线上绝不发出 CONTROL_ENABLED=1
@@ -1163,11 +1366,12 @@ describe('multi-ds 安全与局域网多机位中枢最坏工况测试', () => {
         );
         // DS 降级后发出的控制包立刻撤销 ENABLED 位，机器人端同步失能
         await waitUntil(() => robot.enabled === false, 600);
-        // 导演端必须收到链路丢失与抖动 fail-closed 告警
+        // 导演端必须收到链路丢失与抖动 fail-closed 告警（映射为 lan-monitor 规范码 robot_link_lost）
         await waitUntil(
           () =>
-            director.latestSnapshot()?.alerts.some((a) => a.code === 'NETWORK_JITTER_FAIL_CLOSED' && a.active) ===
-            true,
+            director.latestLanSnapshot()?.alerts.some(
+              (a) => a.code === 'robot_link_lost' && a.active && a.message.includes('fail-closed'),
+            ) === true,
           600,
         );
       } finally {
@@ -1181,13 +1385,21 @@ describe('multi-ds 安全与局域网多机位中枢最坏工况测试', () => {
       assert.equal(backend.snapshot(9001)?.state, 'disabled');
       assert.equal(robot.enabled, false, '网络抖动恢复后绝不可自动复活使能');
 
-      // 6D：高丢包（65% 丢包 + 35ms 抖动）下导演端触发全场急停 → 20ms 持续心跳仍能可靠打通硬停
+      // 6D：高丢包（65% 丢包 + 35ms 抖动）下导演端经 lan.estop.trigger 触发全场急停 → 20ms 持续心跳仍能可靠打通硬停
       master.send({ type: 'enable', team: 9001 });
       await waitUntil(() => robot.enabled === true, 1000);
       proxy.dropRate = 0.65;
       proxy.minJitterMs = 10;
       proxy.maxJitterMs = 35;
-      director.send({ type: 'estopAll', reason: '抖动下紧急硬停' });
+      director.send({
+        type: 'lan.estop.trigger',
+        requestId: 'jitter-estop-1',
+        scope: 'all',
+        sourceTerminalId: 'd-jitter',
+        sourceRole: 'director',
+        triggeredAtMs: Date.now(),
+        reason: '抖动下紧急硬停',
+      });
       await waitUntil(() => robot.estopped === true && robot.enabled === false, 1200);
 
       // 6E：完全黑洞断网（100% 丢包）→ 机器人端独立看门狗在 ≤500ms 内失联保护
@@ -1196,7 +1408,7 @@ describe('multi-ds 安全与局域网多机位中枢最坏工况测试', () => {
       proxy.maxJitterMs = 0;
       // 等抖动期残余在途包落定，再由主控显式清急停并等 DS 收到机器人 estop=false 回声确认
       await sleep(80);
-      master.send({ type: 'clearEstopAll', confirm: true });
+      master.send({ type: 'clearEstopAll', confirmed: true });
       await waitUntil(
         () => robot.estopped === false && backend.snapshot(9001)?.robotEstopEcho === false,
         1000,
@@ -1212,11 +1424,12 @@ describe('multi-ds 安全与局域网多机位中枢最坏工况测试', () => {
       robot.setBatteryVolts(10.8);
       await waitUntil(
         () =>
-          director.latestSnapshot()?.alerts.some(
-            (a) => a.code === 'ROBOT_BATTERY_LOW' && a.active && a.severity === 'critical' && a.team === 9001,
+          director.latestLanSnapshot()?.alerts.some(
+            (a) => a.code === 'robot_battery_low' && a.active && a.severity === 'critical' && a.robot === 9001,
           ) === true,
         1000,
       );
+      assert.deepEqual(director.lanProtocolViolations, []);
     } finally {
       master.terminate();
       director.terminate();
@@ -1355,17 +1568,18 @@ describe('multi-ds 安全与局域网多机位中枢最坏工况测试', () => {
       master.send({ type: 'uiPing' });
       await master.waitMessage((msg): msg is Extract<HubOutboundMessage, { type: 'welcome' }> => msg.type === 'welcome');
 
-      director = new TestWsClient(`ws://127.0.0.1:${lanPort}?role=director&terminalId=dir-e2e&token=${token}`);
+      director = new TestWsClient(`ws://127.0.0.1:${lanPort}?role=director&terminalId=dir-e2e&token=${token}`, undefined, true);
       await director.waitOpen();
-      await director.waitMessage((msg): msg is Extract<HubOutboundMessage, { type: 'welcome' }> => msg.type === 'welcome');
+      await director.waitMessage((msg): msg is Extract<LanServerMessage, { type: 'lan.welcome' }> => msg.type === 'lan.welcome');
 
-      // 使能两台机器人并通过局域网导演端验证只读订阅
+      // 使能两台机器人并通过局域网导演端验证只读订阅（lan.snapshot 符合 show-protocol）
       master.send({ type: 'enableAll' });
       await waitUntil(() => r1.enabled && r2.enabled, 1500);
       await waitUntil(
-        () => director?.latestSnapshot()?.robots.every((rb) => rb.state === 'enabled' && rb.linked) === true,
+        () => director?.latestLanSnapshot()?.robots.every((rb) => rb.dsState === 'enabled' && rb.dsLinked) === true,
         1000,
       );
+      assert.deepEqual(director.lanProtocolViolations, []);
 
       // kill -9 模拟进程崩溃：机器人端看门狗必须在 ≤1000ms 内全部切断使能
       const killAt = performance.now();
