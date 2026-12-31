@@ -4,7 +4,7 @@
  * 所有外部 JSON 报文（机器人上报、调度下发、按键板动作、动态轨迹）均经此模块校验：
  * 坏数据返回明确错误原因而非抛未捕获异常或静默放行 NaN/Infinity。
  */
-import type { RobotId } from '../index.ts';
+import { ntTopics, type RobotId } from '../index.ts';
 import type {
   DispatchFootprint,
   DispatchTrajectory,
@@ -21,12 +21,19 @@ import type {
   TaskExecutionPhase,
 } from './types.ts';
 
-/** §10.26 调度子系统 NT4 主题约定（全部位于 /roboatc/ 前缀下） */
+/**
+ * §10.26 调度子系统 NT4 主题约定（直接对齐 `ntTopics`，全部位于 `/roboatc/` 前缀下）。
+ * - `robotDispatchState` 直接复用 `ntTopics.yieldState`（`/roboatc/<N>/yieldState`）；
+ * - `robotDispatchCmd` 直接复用 `ntTopics.dispatchDirective`（`/roboatc/<N>/dispatchDirective`）；
+ * - `visionRoute` 直接复用 `ntTopics.visionRoute`（`/roboatc/<N>/visionRoute`）。
+ */
 export const dispatchTopics = {
-  /** 机器人 → 演控：运行时轨迹、进度、吸球与任务状态上报（JSON） */
-  robotDispatchState: (robot: RobotId) => `/roboatc/${robot}/dispatch/state`,
-  /** 演控 → 机器人：让行限速/停车/续行/取消吸球换任务下发指令（JSON） */
-  robotDispatchCmd: (robot: RobotId) => `/roboatc/${robot}/dispatch/cmd`,
+  /** 机器人 → 演控：视觉改线预测轨迹上报（直接复用 ntTopics.visionRoute） */
+  visionRoute: (robot: RobotId) => ntTopics.visionRoute(robot),
+  /** 机器人 → 演控：运行时轨迹、进度、吸球与让行调度状态上报（直接复用 ntTopics.yieldState） */
+  robotDispatchState: (robot: RobotId) => ntTopics.yieldState(robot),
+  /** 演控 → 机器人：让行限速/停车/续行/取消吸球换任务下发指令（直接复用 ntTopics.dispatchDirective） */
+  robotDispatchCmd: (robot: RobotId) => ntTopics.dispatchDirective(robot),
   /** 演控 → 雷达/监看端：全场冲突预测与调度快照（JSON） */
   dispatchSnapshot: '/roboatc/dispatch/snapshot',
   /** 按键板 → 演控：现场按键板输入事件（JSON） */
@@ -399,26 +406,55 @@ export function parseKeypadAction(raw: unknown): ParseResult<KeypadAction> {
         },
       };
     }
-    case 'single_stop':
-    case 'clear_single_stop': {
+    case 'single_stop': {
       if (!isPositiveRobotId(obj.robot)) {
-        return { ok: false, error: `${obj.kind}.robot 非法` };
+        return { ok: false, error: 'single_stop.robot 非法' };
+      }
+      if (obj.scope !== undefined && obj.scope !== 'single') {
+        return { ok: false, error: 'single_stop.scope 必须为 "single"（与全场急停隔离）' };
       }
       return {
         ok: true,
         value: {
-          kind: obj.kind,
+          kind: 'single_stop',
           robot: obj.robot,
+          scope: 'single',
+          issuedAtUs: obj.issuedAtUs,
+          ...(operatorId !== undefined ? { operatorId } : {}),
+        },
+      };
+    }
+    case 'clear_single_stop': {
+      if (!isPositiveRobotId(obj.robot)) {
+        return { ok: false, error: 'clear_single_stop.robot 非法' };
+      }
+      if (obj.scope !== 'single') {
+        return { ok: false, error: 'clear_single_stop.scope 必须显式为 "single"' };
+      }
+      if (obj.confirmed !== true) {
+        return { ok: false, error: 'clear_single_stop.confirmed 必须显式为 true（禁止无确认解除单机停止）' };
+      }
+      return {
+        ok: true,
+        value: {
+          kind: 'clear_single_stop',
+          robot: obj.robot,
+          scope: 'single',
+          confirmed: true,
           issuedAtUs: obj.issuedAtUs,
           ...(operatorId !== undefined ? { operatorId } : {}),
         },
       };
     }
     case 'global_estop':
+      if (obj.scope !== undefined && obj.scope !== 'all') {
+        return { ok: false, error: 'global_estop.scope 必须为 "all"（严禁缩窄为单机）' };
+      }
       return {
         ok: true,
         value: {
           kind: 'global_estop',
+          scope: 'all',
           issuedAtUs: obj.issuedAtUs,
           ...(operatorId !== undefined ? { operatorId } : {}),
         },

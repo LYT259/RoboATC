@@ -236,17 +236,25 @@ export type KeypadAction =
   | {
       kind: 'single_stop';
       robot: RobotId;
+      /** 与全场急停严格隔离：单机停止作用域恒为 'single' */
+      scope?: 'single';
       issuedAtUs: number;
       operatorId?: string;
     }
   | {
       kind: 'clear_single_stop';
       robot: RobotId;
+      /** 与全场急停严格隔离：必须显式声明 scope: 'single' */
+      scope: 'single';
+      /** 禁止无确认解除单机停止：必须显式 confirmed === true */
+      confirmed: true;
       issuedAtUs: number;
       operatorId?: string;
     }
   | {
       kind: 'global_estop';
+      /** 全场急停作用域恒为 'all'（忽略任何选中单机） */
+      scope?: 'all';
       issuedAtUs: number;
       operatorId?: string;
     }

@@ -600,14 +600,44 @@ test('安全红线：急停严禁适用自动继续、二次点击绝不复位�
   assert.ok(snap.commands[9002]!.speedScale > 0);
   assert.equal(snap.commands[9002]!.directive, 'proceed');
 
-  // 单机停止隔离验证：停 9002 不影响 9001，且不自动恢复
-  assert.equal(ctrl.applyKeypadAction({ kind: 'single_stop', robot: 9002, issuedAtUs: nowUs }).ok, true);
+  // 单机停止隔离验证：停 9002 不影响 9001，且 clear_single_stop 必须显式带 scope: 'single' 与 confirmed: true
+  assert.equal(ctrl.applyKeypadAction({ kind: 'single_stop', robot: 9002, scope: 'single', issuedAtUs: nowUs }).ok, true);
   nowUs += dtUs;
   snap = ctrl.step([carToReport(carA, nowUs), carToReport(carB, nowUs)], nowUs);
   assert.equal(snap.commands[9002]!.directive, 'single_stop_locked');
   assert.equal(snap.commands[9002]!.speedScale, 0);
   assert.ok(snap.commands[9001]!.speedScale > 0);
-  assert.equal(ctrl.applyKeypadAction({ kind: 'clear_single_stop', robot: 9002, issuedAtUs: nowUs }).ok, true);
+  // 缺 confirmed: true 或错误 scope 的 clear_single_stop 必须被拒绝
+  assert.equal(
+    ctrl.applyKeypadAction({
+      kind: 'clear_single_stop',
+      robot: 9002,
+      scope: 'single',
+      confirmed: false as unknown as true,
+      issuedAtUs: nowUs,
+    }).ok,
+    false,
+  );
+  assert.equal(
+    ctrl.applyKeypadAction({
+      kind: 'clear_single_stop',
+      robot: 9002,
+      scope: 'all' as unknown as 'single',
+      confirmed: true,
+      issuedAtUs: nowUs,
+    }).ok,
+    false,
+  );
+  assert.equal(
+    ctrl.applyKeypadAction({
+      kind: 'clear_single_stop',
+      robot: 9002,
+      scope: 'single',
+      confirmed: true,
+      issuedAtUs: nowUs,
+    }).ok,
+    true,
+  );
 });
 
 test('安全红线：单机上报 estopped 后即使冲突解除且机器人清除急停位，仍不自动续行', () => {

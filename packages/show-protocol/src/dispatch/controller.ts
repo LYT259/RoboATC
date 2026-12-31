@@ -22,6 +22,11 @@ import {
   predictPairConflict,
   type PredictableRobotState,
 } from './predictor.ts';
+import {
+  validateKeypadDispatchCommand,
+  type KeypadDispatchCommand,
+} from '../keypad-dispatch.ts';
+import { fromKeypadDispatchCommand } from './adapters.ts';
 import { isSwitchableTaskKind, validateTrajectory } from './topics.ts';
 import {
   DEFAULT_DISPATCH_CONFIG,
@@ -115,6 +120,34 @@ export class DispatchController {
   }
 
   /**
+   * 直接受理权威 `@roboatc/show-protocol` `KeypadDispatchCommand`：
+   * 先经 `validateKeypadDispatchCommand` 校验，再无损适配并交由 `applyKeypadAction` 执行。
+   */
+  applyKeypadDispatchCommand(
+    cmd: KeypadDispatchCommand,
+    nowShowUs: number,
+    opts?: { trajectory?: DispatchTrajectory; label?: string },
+  ): KeypadActionResult {
+    const errs = validateKeypadDispatchCommand(cmd);
+    if (errs.length > 0) {
+      const actionKind: KeypadAction['kind'] =
+        cmd.kind === 'switch_task'
+          ? 'cancel_intake_and_switch_task'
+          : cmd.kind === 'stop_single_robot'
+            ? 'single_stop'
+            : cmd.kind;
+      this.pendingEvents.push({
+        tShowUs: nowShowUs,
+        type: 'keypad_action_rejected',
+        actionKind,
+        reason: `invalid_keypad_command:${errs[0]}`,
+      });
+      return { ok: false, actionKind, reason: `invalid_keypad_command:${errs[0]}` };
+    }
+    return this.applyKeypadAction(fromKeypadDispatchCommand(cmd, nowShowUs, opts));
+  }
+
+  /**
    * 受理现场按键板输入（指定先行车 / 取消吸球切换任务 / 单机停止 / 全场急停与显式确认复位）。
    * 返回确定性受理/拒绝结果，并写入审计事件队列（随下一次 step() 一并导出）。
    */
@@ -132,6 +165,9 @@ export class DispatchController {
 
     switch (action.kind) {
       case 'global_estop': {
+        if (action.scope !== undefined && action.scope !== 'all') {
+          return reject('invalid_scope');
+        }
         // 最高优先级、幂等锁存：二次点击绝不复位急停
         this.latchGlobalEstop(action.issuedAtUs, operatorId);
         return { ok: true, actionKind: 'global_estop', detail: 'global_estop_latched' };
@@ -195,6 +231,9 @@ export class DispatchController {
       }
 
       case 'single_stop': {
+        if (action.scope !== undefined && action.scope !== 'single') {
+          return reject('invalid_scope');
+        }
         this.singleStoppedRobots.add(action.robot);
         const st = this.robots.get(action.robot);
         if (st) {
@@ -212,6 +251,12 @@ export class DispatchController {
       }
 
       case 'clear_single_stop': {
+        if (action.scope !== 'single') {
+          return reject('invalid_scope');
+        }
+        if (action.confirmed !== true) {
+          return reject('confirmation_required');
+        }
         if (this.globalEstopLatched) {
           return reject('blocked_by_global_estop');
         }

@@ -2,7 +2,8 @@
  * DispatchNtClient —— sim/fake-robot 闭环测试与仿真桥接专用的轻量 NT4 v4.1 客户端。
  *
  * 直接复用 sim/fake-robot 既有依赖 ws + @msgpack/msgpack，不改动 packages/nt-link，
- * 负责订阅单台 FakeRobot 的 /roboatc/<N>/dispatch/state 并下发 /roboatc/<N>/dispatch/cmd。
+ * 负责订阅单台 FakeRobot 的 `dispatchTopics.robotDispatchState`（`/roboatc/<N>/yieldState`）
+ * 并下发 `dispatchTopics.robotDispatchCmd`（`/roboatc/<N>/dispatchDirective`）。
  */
 import WebSocket from 'ws';
 import { decodeMulti, encode } from '@msgpack/msgpack';
