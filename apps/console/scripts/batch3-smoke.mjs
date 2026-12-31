@@ -64,9 +64,9 @@ await page.getByRole('button', { name: '演出报告' }).click();
 const d = await dl;
 await d.saveAs('/tmp/batch3-report.md');
 const md = readFileSync('/tmp/batch3-report.md', 'utf8');
-ok('报告含标题', md.includes('# 演出报告'));
+ok('报告含标题', md.includes('# RoboATC 演后复盘报告'));
 ok('报告含事件流', md.includes('- ') && /start|ended/.test(md));
-ok('报告含电池表', md.includes('| 机器人 | 最低 | 结束 |'));
+ok('报告含电池表', md.includes('| 机器人 | 最低电压 | 结束电压 |'));
 
 // ---- 3. 遥测数值表 ----
 await page.getByRole('button', { name: '开演检查' }).click();

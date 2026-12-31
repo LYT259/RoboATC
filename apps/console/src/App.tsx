@@ -700,15 +700,41 @@ export function App() {
   });
   const videoPanelStrings = useMemo(() => videoPanelStringsFromI18n(S), [S]);
 
-  /** §10.24 四要素校验:机队/场地/编排/音视频轨变化即重算 */
+  /** §10.24 四要素校验:机队/场地/编排/音视频轨变化即重算（fail-closed，绝不因场地切换瞬态或编辑期非法四区抛崩整页） */
   useEffect(() => {
-    const file = upgradeToFourElements(activeShow, activeRobots, fieldMap.map.sizeM, {
-      audio: audioSync.track,
-      video: videoSync.track,
-      stageZones: radarDispatch.stageZones,
-    });
-    setFourIssues(validateFourElements(file, activeRobots));
-  }, [activeShow, activeRobots, fieldMap.map, audioSync.track, videoSync.track, radarDispatch.stageZones]);
+    try {
+      const zonesMatchField = radarDispatch.stageZones.fieldMapId === fieldMap.map.id;
+      const file = upgradeToFourElements(activeShow, activeRobots, fieldMap.map.sizeM, {
+        audio: audioSync.track,
+        video: videoSync.track,
+        ...(zonesMatchField
+          ? {
+              stageZones: radarDispatch.stageZones,
+              perimeterPaths: radarDispatch.perimeterError ? [] : radarDispatch.perimeterPaths,
+            }
+          : {}),
+      });
+      const issues = validateFourElements(file, activeRobots, {
+        stage: fieldMap.map.sizeM,
+      });
+      if (zonesMatchField && radarDispatch.perimeterError && issues.length === 0) {
+        issues.push(`巡边路径生成失败：${radarDispatch.perimeterError}`);
+      }
+      setFourIssues(issues);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setFourIssues([`四要素/四区校验失败：${msg}`]);
+    }
+  }, [
+    activeShow,
+    activeRobots,
+    fieldMap.map,
+    audioSync.track,
+    videoSync.track,
+    radarDispatch.stageZones,
+    radarDispatch.perimeterPaths,
+    radarDispatch.perimeterError,
+  ]);
 
   // Stage 5 一键载入 2.5 分钟（150s）6 机示范演出工程模板（默认应用内静音、不动系统音量）
   const pendingShowcaseZonesRef = useRef<StageZoneConfig | null>(null);
@@ -1320,6 +1346,17 @@ export function App() {
         editorFileRef.current?.click();
         break;
       case 'file-save-bundle': {
+        const zonesMatchField = radarDispatch.stageZones.fieldMapId === fieldMap.map.id;
+        const safePerimeter =
+          zonesMatchField && !radarDispatch.perimeterError
+            ? radarDispatch.perimeterPaths
+            : (() => {
+                try {
+                  return defaultPerimeterPaths(activeRobots, fieldMap.map.sizeM);
+                } catch {
+                  return [];
+                }
+              })();
         const bundle = {
           type: 'roboatc-show-bundle',
           v: 2,
@@ -1327,7 +1364,7 @@ export function App() {
           field: fieldMap.map,
           audio: audioSync.track,
           video: videoSync.track,
-          perimeter: defaultPerimeterPaths(activeRobots, fieldMap.map.sizeM),
+          perimeter: safePerimeter,
         };
         const a = document.createElement('a');
         a.href = URL.createObjectURL(new Blob([JSON.stringify(bundle)], { type: 'application/json' }));
@@ -1675,13 +1712,13 @@ export function App() {
           onMap={() => setMapDlgOpen(true)} onOpen={() => handleMenuFile('file-open')}
           onSave={() => handleMenuFile('file-save-bundle')} onNavigate={navigate} />
         <section
-          className="audio-panel"
+          className="showcase-template-panel"
           data-testid="showcase-template-card"
           aria-label={S.wsShowcaseTitle}
           style={{ maxWidth: 1160, margin: '18px auto 0', padding: '16px 20px' }}
         >
-          <div className="audio-panel-head">
-            <div className="audio-panel-title">
+          <div className="showcase-template-head">
+            <div className="showcase-template-title">
               <h3>{S.wsShowcaseTitle}</h3>
             </div>
             <button
