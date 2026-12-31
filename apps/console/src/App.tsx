@@ -3,7 +3,7 @@ import { fieldDisplayName } from './fieldName';
 import { toChoreoTraj, toPathPlannerPath, toGhostAuto } from './pathExport';
 import { AiPanel } from './AiPanel';
 import { aiUiEnabled } from './aiFeature';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   DEFAULT_FOOTPRINT,
   SHOWCASE_DEFAULT_TEAMS,
@@ -17,7 +17,7 @@ import {
   type RobotFootprint,
   type StageZoneConfig,
 } from '@roboatc/field-model';
-import { simTopology, type MultiDsRobotStatus, type RobotDispatchReport, type RobotId } from '@roboatc/show-protocol';
+import { ntTopics, simTopology, type MultiDsRobotStatus, type RobotDispatchReport, type RobotId } from '@roboatc/show-protocol';
 import { useRobots, type RobotState } from './useRobots';
 import { useMultiDs } from './useMultiDs';
 import { useShow } from './useShow';
@@ -52,7 +52,10 @@ import { useI18n } from './i18n';
 import type { Strings } from './ui-strings';
 import { Preferences } from './Preferences';
 import { FieldMapDialog } from './FieldMapDialog';
-import { buildPreflight } from './PreflightPanel';
+import { buildPreflight, TopicBrowser } from './PreflightPanel';
+import { MechanismChart, type MechSeries } from './MechanismChart';
+import { LinkQualityAggregator, type FleetLinkSummary } from './linkQuality';
+import { TopicBrowserStore, type PinToChartPayload, type TopicEntry } from './topicBrowserModel';
 import { usePerimeterVerification } from './usePerimeterVerification';
 import { FirstRunGuide, shouldShowFirstRun } from './FirstRunGuide';
 import { FieldBackdrop, FieldGrid } from './FieldBackdrop';
@@ -88,6 +91,14 @@ import { VideoTrackPanel, videoPanelStringsFromI18n } from './VideoTrackPanel';
 import { externalImportStringsFromI18n } from './ExternalImportPanel';
 import { RadioFlasherPanel } from './RadioFlasherPanel';
 import { loadRadioProfiles, type SavedRadioRecord } from './radioProfile';
+
+const LinkQualityPanelLazy = lazy(() =>
+  import('./LinkQualityPanel').then((m) => ({ default: m.LinkQualityPanel })),
+);
+const TopicBrowserPanelLazy = lazy(() =>
+  import('./TopicBrowserPanel').then((m) => ({ default: m.TopicBrowserPanel })),
+);
+const PINNED_TOPIC_COLORS = ['var(--c1)', 'var(--c2)', 'var(--c3)', 'var(--c4)', 'var(--c5)', 'var(--c6)'] as const;
 // exportSave 按需动态导入(浏览器模式永不加载 Tauri 插件)
 
 const RAD2DEG = 180 / Math.PI;
@@ -337,24 +348,108 @@ export function App() {
   const [editorMsg, setEditorMsg] = useState<string | null>(null);
   
   const dispatchReportsRef = useRef<Map<RobotId, RobotDispatchReport>>(new Map());
+  const linkAggRef = useRef<LinkQualityAggregator | null>(null);
+  if (linkAggRef.current === null) {
+    linkAggRef.current = new LinkQualityAggregator();
+  }
+  const topicStoreRef = useRef<TopicBrowserStore | null>(null);
+  if (topicStoreRef.current === null) {
+    topicStoreRef.current = new TopicBrowserStore();
+  }
+  const [selectedLinkRobot, setSelectedLinkRobot] = useState<RobotId | null>(null);
+  const [watchedTopics, setWatchedTopics] = useState<string[]>([]);
+  const [pinnedChartTopics, setPinnedChartTopics] = useState<string[]>([]);
+  const [diagSnapshot, setDiagSnapshot] = useState<{
+    nowMs: number;
+    linkSummary: FleetLinkSummary;
+    topics: TopicEntry[];
+  }>(() => {
+    const now = performance.now();
+    return {
+      nowMs: now,
+      linkSummary: linkAggRef.current!.getFleetSummary(now),
+      topics: topicStoreRef.current!.listTopics(),
+    };
+  });
+
   const { robots, sendCommand, sendDispatchCommand, publishClock, publishLadder, publishStageZones } = useRobots({
     teams: activeRobots,
     targets,
     enabled,
     tap: {
       onPose: (robot, pose) => {
-      recorder.pushPose(robot, pose);
-      telemetry.onPose(robot, pose);
-      telemetry.onShowClock(pose.tShowUs);
-    },
-    onHealth: recorder.pushHealth,
+        recorder.pushPose(robot, pose);
+        telemetry.onPose(robot, pose);
+        telemetry.onShowClock(pose.tShowUs);
+        const now = performance.now();
+        linkAggRef.current?.recordMessage(robot, 1, 48, now);
+        topicStoreRef.current?.upsert({
+          name: ntTopics.pose(robot),
+          type: 'double[]',
+          value: [pose.tShowUs, pose.xM, pose.yM, pose.headingRad],
+          updatedAtMs: now,
+          robot,
+        });
+      },
+      onHealth: (robot, health) => {
+        recorder.pushHealth(robot, health);
+        const now = performance.now();
+        linkAggRef.current?.recordMessage(robot, 1, 128, now);
+        topicStoreRef.current?.upsert({
+          name: ntTopics.health(robot),
+          type: 'json',
+          value: health,
+          updatedAtMs: now,
+          robot,
+        });
+      },
       onMech: (robot, sample) => {
         mech.push(robot, sample);
         recorder.pushMech(robot, sample.channel, sample.value);
+        const now = performance.now();
+        linkAggRef.current?.recordMessage(robot, 1, 32, now);
+        topicStoreRef.current?.upsert({
+          name: ntTopics.mech(robot, sample.channel),
+          type: 'double',
+          value: sample.value,
+          updatedAtMs: now,
+          robot,
+        });
       },
-      onComponentPoses: mech.setComponentPoses,
+      onComponentPoses: (robot, poses) => {
+        mech.setComponentPoses(robot, poses);
+        const now = performance.now();
+        linkAggRef.current?.recordMessage(robot, 1, Math.max(64, poses.length * 48), now);
+        topicStoreRef.current?.upsert({
+          name: ntTopics.componentPoses(robot),
+          type: 'json',
+          value: poses,
+          updatedAtMs: now,
+          robot,
+        });
+      },
+      onHardware: (robot, hw) => {
+        const now = performance.now();
+        linkAggRef.current?.recordMessage(robot, 1, 96, now);
+        topicStoreRef.current?.upsert({
+          name: ntTopics.hardware(robot),
+          type: 'json',
+          value: hw,
+          updatedAtMs: now,
+          robot,
+        });
+      },
       onDispatchReport: (robot, report) => {
         dispatchReportsRef.current.set(robot, report);
+        const now = performance.now();
+        linkAggRef.current?.recordMessage(robot, 1, 160, now);
+        topicStoreRef.current?.upsert({
+          name: ntTopics.yieldState(robot),
+          type: 'json',
+          value: report,
+          updatedAtMs: now,
+          robot,
+        });
       },
     },
   });
@@ -1228,6 +1323,209 @@ export function App() {
     }
   }, [multiDs.robots, recorder.pushDs, telemetry.onBattery]);
 
+  // §10.6 链路质量诊断聚合 + §8.5 通用 NT4 Topic 浏览器快照同步（后台低开销采样，仅开演检查页展开时刷新视图）
+  const diagLatestRef = useRef({
+    robots,
+    dsMap: multiDs.robots,
+    activeRobots,
+    ladder,
+    showPhase: show.phase,
+    tShowSeconds: show.tShowSeconds,
+    zoneCount: radarDispatch.stageZones.zones.length,
+    preflightOpen,
+  });
+  diagLatestRef.current = {
+    robots,
+    dsMap: multiDs.robots,
+    activeRobots,
+    ladder,
+    showPhase: show.phase,
+    tShowSeconds: show.tShowSeconds,
+    zoneCount: radarDispatch.stageZones.zones.length,
+    preflightOpen,
+  };
+  const trackedLinkTeamsRef = useRef<Set<RobotId>>(new Set());
+
+  const syncDiagnosticsNow = useCallback((flushUi: boolean): void => {
+    const agg = linkAggRef.current;
+    const store = topicStoreRef.current;
+    if (!agg || !store) return;
+    const cur = diagLatestRef.current;
+    const now = performance.now();
+
+    const activeSet = new Set(cur.activeRobots);
+    for (const oldTeam of trackedLinkTeamsRef.current) {
+      if (!activeSet.has(oldTeam)) {
+        agg.removeRobot(oldTeam);
+        trackedLinkTeamsRef.current.delete(oldTeam);
+      }
+    }
+
+    for (const r of cur.robots) {
+      trackedLinkTeamsRef.current.add(r.robot);
+      const ds = cur.dsMap.get(r.robot) ?? null;
+      agg.ingestSnapshot(
+        {
+          robot: r.robot,
+          linked: r.linked,
+          connected: r.connected,
+          live: r.live,
+          rttMs: r.rttMs,
+          health: r.health,
+          ds,
+        },
+        now,
+      );
+      store.upsert({
+        name: `/roboatc/${r.robot}/link/connected`,
+        type: 'boolean',
+        value: r.connected,
+        updatedAtMs: now,
+        robot: r.robot,
+      });
+      if (r.rttMs >= 0 && Number.isFinite(r.rttMs)) {
+        store.upsert({
+          name: `/roboatc/${r.robot}/link/rttMs`,
+          type: 'double',
+          value: r.rttMs,
+          updatedAtMs: now,
+          robot: r.robot,
+        });
+      }
+      if (ds) {
+        if (ds.linked && Number.isFinite(ds.batteryVolts)) {
+          store.upsert({
+            name: `/roboatc/${r.robot}/ds/batteryVolts`,
+            type: 'double',
+            value: ds.batteryVolts,
+            updatedAtMs: now,
+            robot: r.robot,
+          });
+        }
+        store.upsert({
+          name: `/roboatc/${r.robot}/ds/enabled`,
+          type: 'boolean',
+          value: ds.state === 'enabled',
+          updatedAtMs: now,
+          robot: r.robot,
+        });
+        store.upsert({
+          name: `/roboatc/${r.robot}/ds/estopped`,
+          type: 'boolean',
+          value: ds.state === 'estopped',
+          updatedAtMs: now,
+          robot: r.robot,
+        });
+      }
+    }
+
+    store.upsert({
+      name: ntTopics.clock,
+      type: 'json',
+      value: { tShowUs: Math.round(cur.tShowSeconds * 1e6), running: cur.showPhase === 'running' },
+      updatedAtMs: now,
+      robot: null,
+    });
+    store.upsert({
+      name: ntTopics.ladder,
+      type: 'double',
+      value: LADDER_SCALE[cur.ladder],
+      updatedAtMs: now,
+      robot: null,
+    });
+    store.upsert({
+      name: ntTopics.stageZones,
+      type: 'json',
+      value: { zoneCount: cur.zoneCount },
+      updatedAtMs: now,
+      robot: null,
+    });
+    const latestSpacing = telemetry.spacing[telemetry.spacing.length - 1];
+    if (latestSpacing && Number.isFinite(latestSpacing.v)) {
+      store.upsert({
+        name: '/roboatc/telemetry/minSeparationM',
+        type: 'double',
+        value: latestSpacing.v,
+        updatedAtMs: now,
+        robot: null,
+      });
+    }
+
+    if (flushUi || cur.preflightOpen) {
+      setDiagSnapshot({
+        nowMs: now,
+        linkSummary: agg.getFleetSummary(now),
+        topics: store.listTopics(),
+      });
+    }
+  }, [telemetry.spacing]);
+
+  useEffect(() => {
+    syncDiagnosticsNow(preflightOpen);
+    const timer = setInterval(() => {
+      syncDiagnosticsNow(diagLatestRef.current.preflightOpen);
+    }, 600);
+    return () => clearInterval(timer);
+  }, [preflightOpen, syncDiagnosticsNow]);
+
+  useEffect(() => {
+    if (selectedLinkRobot !== null && !activeRobots.includes(selectedLinkRobot)) {
+      setSelectedLinkRobot(null);
+    }
+  }, [activeRobots, selectedLinkRobot]);
+
+  const effectiveSelectedLinkRobot =
+    selectedLinkRobot !== null && activeRobots.includes(selectedLinkRobot) ? selectedLinkRobot : null;
+
+  const handleResetLinkQuality = useCallback(() => {
+    const agg = linkAggRef.current;
+    if (!agg) return;
+    agg.reset();
+    trackedLinkTeamsRef.current.clear();
+    const now = performance.now();
+    setDiagSnapshot((prev) => ({
+      ...prev,
+      nowMs: now,
+      linkSummary: agg.getFleetSummary(now),
+    }));
+  }, []);
+
+  const handleToggleWatchTopic = useCallback((topicName: string) => {
+    const store = topicStoreRef.current;
+    if (!store) return;
+    store.toggleWatch(topicName);
+    setWatchedTopics(store.getWatchedNames());
+  }, []);
+
+  const togglePinChartTopic = useCallback((topicName: string) => {
+    setPinnedChartTopics((prev) => {
+      if (prev.includes(topicName)) return prev.filter((t) => t !== topicName);
+      if (prev.length >= PINNED_TOPIC_COLORS.length) return [...prev.slice(1), topicName];
+      return [...prev, topicName];
+    });
+  }, []);
+
+  const handlePinToChart = useCallback(
+    (payload: PinToChartPayload) => {
+      togglePinChartTopic(payload.topic);
+    },
+    [togglePinChartTopic],
+  );
+
+  const pinnedChartSet = useMemo(() => new Set(pinnedChartTopics), [pinnedChartTopics]);
+  const pinnedChartSeries = useMemo<MechSeries[]>(() => {
+    if (pinnedChartTopics.length === 0) return [];
+    const byName = new Map(diagSnapshot.topics.map((t) => [t.name, t]));
+    return pinnedChartTopics.map((name, i) => {
+      const entry = byName.get(name);
+      return {
+        name,
+        color: PINNED_TOPIC_COLORS[i % PINNED_TOPIC_COLORS.length]!,
+        points: entry ? entry.history : [],
+      };
+    });
+  }, [pinnedChartTopics, diagSnapshot.topics]);
+
   // 未导出的日志在关页/刷新前拦一道 + 崩溃快速恢复标记（§10.1-3）
   useEffect(() => {
     const onBeforeUnload = (): void => {
@@ -1837,6 +2135,63 @@ export function App() {
             multiDs.send({ type: 'enableAll' });
             show.start();
           }}
+          linkQualitySlot={(
+            <div className="lq-diag-stack">
+              <Suspense fallback={null}>
+                <LinkQualityPanelLazy
+                  summary={diagSnapshot.linkSummary}
+                  selectedRobot={effectiveSelectedLinkRobot}
+                  onSelectRobot={setSelectedLinkRobot}
+                  onReset={handleResetLinkQuality}
+                  i18n={S}
+                />
+              </Suspense>
+            </div>
+          )}
+          topicBrowserSlot={(
+            <div className="lq-diag-stack">
+              {pinnedChartSeries.length > 0 && (
+                <div className="tb-pinned-chart-wrap" data-testid="tb-pinned-chart">
+                  <div className="tb-pinned-chart-bar">
+                    <span className="tb-pinned-chart-title">
+                      {S.tbPinnedChartTitle(pinnedChartSeries.length)}
+                    </span>
+                    <div className="tb-pinned-chart-chips">
+                      {pinnedChartTopics.map((tp) => (
+                        <button
+                          key={tp}
+                          type="button"
+                          className="ltt-mini-btn is-active"
+                          onClick={() => togglePinChartTopic(tp)}
+                          data-testid={`tb-unpin-chart-${tp}`}
+                        >
+                          {tp} ×
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <MechanismChart
+                    title={S.tbPinnedChartHeading}
+                    series={pinnedChartSeries}
+                    windowMs={60_000}
+                    noDataHint={S.tbPinnedChartWaiting}
+                  />
+                </div>
+              )}
+              <Suspense fallback={null}>
+                <TopicBrowserPanelLazy
+                  topics={diagSnapshot.topics}
+                  watchedTopics={watchedTopics}
+                  onToggleWatch={handleToggleWatchTopic}
+                  pinnedChartTopics={pinnedChartSet}
+                  onPinToChart={handlePinToChart}
+                  nowMs={diagSnapshot.nowMs}
+                  i18n={S}
+                />
+              </Suspense>
+              <TopicBrowser robots={robots} />
+            </div>
+          )}
         />
       )}
 
