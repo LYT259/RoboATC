@@ -579,16 +579,8 @@ export function VideoTrackPanel({
         </p>
       )}
 
-      {/* 主体：左侧小窗预览 + 右侧同步/安全/音量控件 */}
-      <div
-        className="video-panel-body"
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'minmax(220px, 280px) minmax(0, 1fr)',
-          gap: '10px',
-          alignItems: 'start',
-        }}
-      >
+      {/* 主体：左侧小窗预览 + 右侧同步/安全/音量控件（窄侧栏自动堆叠单列） */}
+      <div className="video-panel-body">
         {/* 信控小窗预览 */}
         <div
           className="video-preview-box"
