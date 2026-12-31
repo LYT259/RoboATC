@@ -296,10 +296,24 @@ try {
   const safeRep = await panel.locator('[data-testid="external-import-report"]').textContent();
   ok('全队安全路线 + 舞台四区达标时预检全绿通过', /预检通过/.test(safeRep ?? ''), safeRep ?? '');
 
-  // ---- 5. 切至路径编排页核验接入与既有配置包 file input 兼容性 ----
+  // ---- 5. 切至路径编排页核验接入、一屏画布/时间轴不塌陷（Fixes #33）与配置包 file input 兼容性 ----
+  await page.setViewportSize({ width: 1100, height: 820 });
   await page.locator('.workspace-nav .rail-btn', { hasText: '路径编排' }).click();
   await page.locator('.editor-bar').waitFor();
   ok('路径编排页同样挂载外部路径导入面板', await page.locator('[data-testid="external-import-panel"]').isVisible());
+
+  const stageBox = await page.locator('svg.stage').boundingBox();
+  const timelineBox = await page.locator('.show-timeline').boundingBox();
+  ok(
+    `1100×820 视口路径编排页画布保持充足可视高度（${stageBox ? Math.round(stageBox.height) : 0}px >= 200px）`,
+    Boolean(stageBox && stageBox.height >= 200 && stageBox.width >= 300),
+    JSON.stringify(stageBox),
+  );
+  ok(
+    `1100×820 视口统一时间轴完整落在视口内（bottom=${timelineBox ? Math.round(timelineBox.y + timelineBox.height) : -1} <= 820）`,
+    Boolean(timelineBox && timelineBox.y >= 0 && timelineBox.y + timelineBox.height <= 820),
+    JSON.stringify(timelineBox),
+  );
 
   const lastJsonInputTestId = await page.locator('input[type="file"][accept*="json"]').last().getAttribute('data-testid');
   ok('末尾 json file input 保持为演出配置包入口（兼容 showbundle-smoke）', lastJsonInputTestId === null, `data-testid=${lastJsonInputTestId}`);

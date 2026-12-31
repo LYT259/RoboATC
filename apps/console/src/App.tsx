@@ -1710,29 +1710,6 @@ export function App() {
               stageZones={radarDispatch.stageZones}
             />
           </div>
-          <AudioTrackPanel
-            audio={audioSync}
-            tShowSeconds={preview.tS}
-            showDurationS={activeShow.durationShowUs / 1e6}
-            locked={show.phase !== 'idle'}
-            onSeekShowTime={(tS) => setPreview((p) => ({ ...p, tS }))}
-          />
-          <VideoTrackPanel
-            video={videoSync}
-            tShowSeconds={preview.tS}
-            locked={show.phase !== 'idle'}
-            strings={videoPanelStrings}
-          />
-          <ExternalImportPanel
-            show={activeShow}
-            availableTeams={activeRobots}
-            footprintsByRobot={footprintsByRobot}
-            stage={fieldMap.map.sizeM}
-            stageZones={radarDispatch.stageZones}
-            locked={show.phase !== 'idle'}
-            strings={externalImportStrings}
-            onApplyImport={handleApplyExternalImport}
-          />
           <ShowTimeline
             editor={editor}
             playheadTShowUs={editMode ? preview.tS * 1e6 : undefined}
@@ -1885,6 +1862,31 @@ export function App() {
               <button onClick={() => editor.loadDemo()}>{S.edResetDemo}</button>
             </details>
             <section className="inspector-group"><h3>{S.wsMedia}</h3><p className="section-note">{S.wsMediaHint}</p><button onClick={() => navigate('project')}>{S.wsProject} ›</button></section>
+            <div className="inspector-aux-panels">
+              <AudioTrackPanel
+                audio={audioSync}
+                tShowSeconds={preview.tS}
+                showDurationS={activeShow.durationShowUs / 1e6}
+                locked={show.phase !== 'idle'}
+                onSeekShowTime={(tS) => setPreview((p) => ({ ...p, tS }))}
+              />
+              <VideoTrackPanel
+                video={videoSync}
+                tShowSeconds={preview.tS}
+                locked={show.phase !== 'idle'}
+                strings={videoPanelStrings}
+              />
+              <ExternalImportPanel
+                show={activeShow}
+                availableTeams={activeRobots}
+                footprintsByRobot={footprintsByRobot}
+                stage={fieldMap.map.sizeM}
+                stageZones={radarDispatch.stageZones}
+                locked={show.phase !== 'idle'}
+                strings={externalImportStrings}
+                onApplyImport={handleApplyExternalImport}
+              />
+            </div>
             {fourIssues.length > 0 && <p className="section-note warn-text" title={fourIssues.join('; ')}>{S.pfFourMissing(fourIssues.length)}</p>}
             {editorMsg && <p className="editor-msg" role="status">{editorMsg}</p>}
             <button className="inspector-next" onClick={() => navigate('checks')}>{S.wsToChecks} ›</button>
