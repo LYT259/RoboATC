@@ -1,7 +1,7 @@
 /**
  * useBackends —— sidecar 后端进程面板（仅 Tauri 壳内可用;Web 模式隐藏）。
  * sim / multi-DS 的启动/停止/状态,经 Tauri command 与 Rust 进程管理器交互。
- * 日志在 /tmp/ghpaths/{which}.log（GUI 进程无终端）。
+ * 日志在 /tmp/roboatc/{which}.log（GUI 进程无终端）。
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 

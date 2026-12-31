@@ -6,4 +6,4 @@ pluginManagement {
     }
 }
 
-rootProject.name = "ghpaths-robot"
+rootProject.name = "roboatc-robot"

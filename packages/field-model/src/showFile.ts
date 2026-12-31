@@ -33,7 +33,7 @@ export interface VideoTrack {
   fps: number;
 }
 
-/** 四要素齐备的演出工程文件（bundle 载体在 App 层:type 'ghpaths-show-bundle' v2） */
+/** 四要素齐备的演出工程文件（bundle 载体在 App 层:type 'roboatc-show-bundle' v2） */
 export interface ShowFileElements {
   show: Show;
   audio: AudioTrack;

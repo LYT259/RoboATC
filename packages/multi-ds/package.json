@@ -1,5 +1,5 @@
 {
-  "name": "@ghpaths/multi-ds",
+  "name": "@roboatc/multi-ds",
   "private": true,
   "version": "0.0.1",
   "type": "module",
@@ -10,11 +10,11 @@
     "probe:ds": "node src/ds-probe.ts"
   },
   "dependencies": {
-    "@ghpaths/show-protocol": "*",
+    "@roboatc/show-protocol": "*",
     "ws": "^8.21.3"
   },
   "devDependencies": {
-    "@ghpaths/nt-link": "*",
+    "@roboatc/nt-link": "*",
     "@types/node": "^20.14.0",
     "@types/ws": "^8.18.1",
     "typescript": "^5.5.4"

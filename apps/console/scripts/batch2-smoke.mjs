@@ -15,8 +15,8 @@ const ok = (name, cond, detail = '') => {
 const demoShowJson = readFileSync(new URL('./fixtures/demo-show.json', import.meta.url), 'utf8');
 const browser = await launchChromium();
 const ctx = await browser.newContext({ acceptDownloads: true, viewport: { width: 1320, height: 900 } });
-await ctx.addInitScript(() => { localStorage.setItem('ghpaths.lang', 'zh-CN'); localStorage.setItem('ghpaths.firstrun.v1', 'done'); localStorage.setItem('ghpaths.robots.active', '[9001,9002,9003,9004,9005,9006]'); });
-await ctx.addInitScript((d) => localStorage.setItem('ghpaths.show.autosave', d), demoShowJson);
+await ctx.addInitScript(() => { localStorage.setItem('roboatc.lang', 'zh-CN'); localStorage.setItem('roboatc.firstrun.v1', 'done'); localStorage.setItem('roboatc.robots.active', '[9001,9002,9003,9004,9005,9006]'); });
+await ctx.addInitScript((d) => localStorage.setItem('roboatc.show.autosave', d), demoShowJson);
 const page = await ctx.newPage();
 await page.goto('http://localhost:5173/');
 await page.locator('.rail').waitFor();
@@ -40,10 +40,10 @@ await page.waitForTimeout(200);
 
 // 导出验证 event 字段
 // 存配置包按钮已迁入原生菜单(headless 不可点)——直接读 autosave 验证内容
-const bundleData = await page.evaluate(() => localStorage.getItem('ghpaths.show.autosave'));
+const bundleData = await page.evaluate(() => localStorage.getItem('roboatc.show.autosave'));
 await page.waitForTimeout(300);
 // 用编辑器导出 JSON 按钮不方便(无下载名)——直接读 localStorage autosave
-const autosave = await page.evaluate(() => localStorage.getItem('ghpaths.show.autosave'));
+const autosave = await page.evaluate(() => localStorage.getItem('roboatc.show.autosave'));
 const show = JSON.parse(autosave);
 const withEvents = show.paths.flatMap((p) => p.waypoints).filter((w) => w.event);
 ok(`event 入库（${withEvents.length} 个航点有事件）`, withEvents.length >= 1);

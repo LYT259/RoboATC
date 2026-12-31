@@ -1,5 +1,5 @@
 {
-  "name": "@ghpaths/console",
+  "name": "@roboatc/console",
   "private": true,
   "version": "0.2.0",
   "type": "module",
@@ -12,9 +12,9 @@
     "fields:pack": "esbuild scripts/pack-season-fields.mjs --bundle --format=esm --platform=node --outfile=scripts/.pack-fields.bundle.mjs --log-level=error && node scripts/.pack-fields.bundle.mjs"
   },
   "dependencies": {
-    "@ghpaths/field-model": "*",
-    "@ghpaths/nt-link": "*",
-    "@ghpaths/show-protocol": "*",
+    "@roboatc/field-model": "*",
+    "@roboatc/nt-link": "*",
+    "@roboatc/show-protocol": "*",
     "@react-three/fiber": "^8.18.0",
     "@tauri-apps/plugin-dialog": "^2.7.2",
     "@tauri-apps/plugin-fs": "^2.5.1",

@@ -7,8 +7,8 @@ import { useSyncExternalStore } from 'react';
 
 export type UnitPref = 'm' | 'ft' | 'in';
 
-const KEY = 'ghpaths.unit';
-const EVT = 'ghpaths:unit-change';
+const KEY = 'roboatc.unit';
+const EVT = 'roboatc:unit-change';
 /** 英尺网格步长:1ft = 0.3048m（模型坐标仍是米） */
 export const FT_M = 0.3048;
 /** 英寸:1in = 0.0254m */

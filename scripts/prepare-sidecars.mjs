@@ -28,8 +28,8 @@ const otherTriple = `${otherArch}-apple-darwin`;
 const uniTriple = 'universal-apple-darwin';
 const cjsEntries = [
   // .cjs 后缀：CJS 语义不受目录内 package.json 的 type:module 影响（repo 内与分发后一致）
-  { src: 'sim/fake-robot/src/main.ts', name: 'ghpaths-sim.cjs' },
-  { src: 'packages/multi-ds/src/main.ts', name: 'ghpaths-multids.cjs' },
+  { src: 'sim/fake-robot/src/main.ts', name: 'roboatc-sim.cjs' },
+  { src: 'packages/multi-ds/src/main.ts', name: 'roboatc-multids.cjs' },
 ];
 const cjsNames = cjsEntries.map((e) => e.name);
 

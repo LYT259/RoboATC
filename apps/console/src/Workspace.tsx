@@ -18,7 +18,7 @@ export function WorkspaceSidebar({ page, locked, replaying, liveCount, total, on
     { id: 'review', text: S.wsReview, icon: <ReplayIcon /> },
   ] as const;
   return <aside className="workspace-sidebar">
-    <div className="workspace-brand"><span className="brand-mark"><PerformIcon /></span><div><strong>GHPaths</strong><small>{S.wsWorkflow}</small></div></div>
+    <div className="workspace-brand"><span className="brand-mark"><PerformIcon /></span><div><strong>RoboATC</strong><small>{S.wsWorkflow}</small></div></div>
     <nav className="rail workspace-nav" aria-label={S.wsWorkflow}>
       {items.map(item => <button key={item.id} className={`rail-btn ${page === item.id ? 'on' : ''} ${item.id === 'edit' ? 'edit-mode-btn' : ''} ${item.id === 'checks' ? 'preflight-btn' : ''}`}
         aria-current={page === item.id ? 'page' : undefined}

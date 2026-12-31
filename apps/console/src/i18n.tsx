@@ -30,7 +30,7 @@ import { persistedSet } from './appStorage';
 export type { Lang, LangPref };
 export { LANGUAGES, detectLang, isLang, langInfo } from './langs';
 
-const STORAGE_KEY = 'ghpaths.lang';
+const STORAGE_KEY = 'roboatc.lang';
 
 const PACKS: Record<Lang, Strings> = {
   'zh-CN': S,

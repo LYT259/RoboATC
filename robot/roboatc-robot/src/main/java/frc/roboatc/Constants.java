@@ -1,4 +1,4 @@
-package frc.ghpaths;
+package frc.roboatc;
 
 import edu.wpi.first.wpilibj.RobotController;
 
@@ -13,20 +13,20 @@ public final class Constants {
 
     // ---- NT4 topics（与 show-protocol ntTopics 一致;前导斜杠为 NT4 惯例）----
     public static String poseTopic() {
-        return "/ghpaths/" + teamNumber() + "/pose";
+        return "/roboatc/" + teamNumber() + "/pose";
     }
     public static String healthTopic() {
-        return "/ghpaths/" + teamNumber() + "/health";
+        return "/roboatc/" + teamNumber() + "/health";
     }
     public static String commandTopic() {
-        return "/ghpaths/" + teamNumber() + "/cmd";
+        return "/roboatc/" + teamNumber() + "/cmd";
     }
     public static String clockTopic() {
-        return "/ghpaths/clock";
+        return "/roboatc/clock";
     }
     /** 硬件画像（§10.15:rioModel/rioImage 自动上报;radioModel 档案录入） */
     public static String hardwareTopic() {
-        return "/ghpaths/" + teamNumber() + "/hardware";
+        return "/roboatc/" + teamNumber() + "/hardware";
     }
 
     // ---- 舞台/围栏（field-model DEFAULT_STAGE,外接圆内缩;Phase 0 用实测尺寸替换）----

@@ -5,7 +5,7 @@
  */
 import { launchChromium, openEditToolsGroup, openFieldSection, closePrefs } from './smoke-browser.mjs';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { DEFAULT_FIELD_MAP } from '@ghpaths/field-model'; // 包内 field 走 FieldMap 对象（App 导出即 fieldMap.map）
+import { DEFAULT_FIELD_MAP } from '@roboatc/field-model'; // 包内 field 走 FieldMap 对象（App 导出即 fieldMap.map）
 
 let pass = 0, fail = 0;
 const ok = (name, cond, detail = '') => {
@@ -17,8 +17,8 @@ const ok = (name, cond, detail = '') => {
 const demoShowJson = readFileSync(new URL('./fixtures/demo-show.json', import.meta.url), 'utf8');
 const browser = await launchChromium();
 const ctx = await browser.newContext({ acceptDownloads: true, viewport: { width: 1280, height: 900 } });
-await ctx.addInitScript(() => { localStorage.setItem('ghpaths.lang', 'zh-CN'); localStorage.setItem('ghpaths.firstrun.v1', 'done'); localStorage.setItem('ghpaths.robots.active', '[9001,9002,9003,9004,9005,9006]'); });
-await ctx.addInitScript((d) => localStorage.setItem('ghpaths.show.autosave', d), demoShowJson);
+await ctx.addInitScript(() => { localStorage.setItem('roboatc.lang', 'zh-CN'); localStorage.setItem('roboatc.firstrun.v1', 'done'); localStorage.setItem('roboatc.robots.active', '[9001,9002,9003,9004,9005,9006]'); });
+await ctx.addInitScript((d) => localStorage.setItem('roboatc.show.autosave', d), demoShowJson);
 const page = await ctx.newPage();
 await page.goto('http://localhost:5173/');
 await page.locator('.rail').waitFor();
@@ -49,14 +49,14 @@ await page.waitForTimeout(300);
 await page.locator('.formation-select').selectOption('line');
 await page.waitForTimeout(300);
 // 存配置包按钮已迁入原生菜单(headless 不可点)——直接读 autosave 验证内容并落盘
-const bundleData = await page.evaluate(() => localStorage.getItem('ghpaths.show.autosave'));
+const bundleData = await page.evaluate(() => localStorage.getItem('roboatc.show.autosave'));
 // （2026-09-18 修:此处原有第二处 `const { writeFileSync } = await import('node:fs')`
 //  与文件头的静态导入同名 → 整个模块 SyntaxError,本烟测此前无条件红在加载阶段）
 // autosave 存的是 Show 原始 JSON——验证路径在位,并构造 bundle 格式文件供导入测试
 const showData = JSON.parse(bundleData ?? '{}');
 ok('autosave 含 6 条路径', Array.isArray(showData.paths) && showData.paths.length === 6);
 // 包内必须真放场地:field=null 时导入分支不动场地,「场地随包恢复」这一腿就测不到
-const bundleForImport = { type: 'ghpaths-show-bundle', v: 2, show: showData, field: DEFAULT_FIELD_MAP };
+const bundleForImport = { type: 'roboatc-show-bundle', v: 2, show: showData, field: DEFAULT_FIELD_MAP };
 writeFileSync('/tmp/show-bundle-test.json', JSON.stringify(bundleForImport));
 
 // ---- 3. 导入:先换成别的场地+队形,载入包 → 两者都恢复 ----

@@ -13,7 +13,7 @@ const ok = (name, cond, detail = '') => {
 
 const browser = await launchChromium();
 const ctx = await browser.newContext({ acceptDownloads: true, viewport: { width: 1280, height: 900 } });
-await ctx.addInitScript(() => { localStorage.setItem('ghpaths.lang', 'zh-CN'); localStorage.setItem('ghpaths.firstrun.v1', 'done'); });
+await ctx.addInitScript(() => { localStorage.setItem('roboatc.lang', 'zh-CN'); localStorage.setItem('roboatc.firstrun.v1', 'done'); });
 const page = await ctx.newPage();
 await page.goto('http://localhost:5173/');
 await page.locator('.rail').waitFor();
@@ -53,8 +53,8 @@ await page.getByRole('button', { name: '导出日志' }).waitFor({ timeout: 3000
 const dl = page.waitForEvent('download', { timeout: 5000 });
 await page.getByRole('button', { name: '导出日志' }).click();
 const d = await dl;
-await d.saveAs('/tmp/ghpaths-mech-test.jsonl');
-const text = readFileSync('/tmp/ghpaths-mech-test.jsonl', 'utf8');
+await d.saveAs('/tmp/roboatc-mech-test.jsonl');
+const text = readFileSync('/tmp/roboatc-mech-test.jsonl', 'utf8');
 const mechLines = text.split('\n').filter((l) => l.includes('"type":"mech"')).length;
 const chans = new Set(text.split('\n').filter((l) => l.includes('"type":"mech"')).map((l) => { try { return JSON.parse(l).channel; } catch { return '?'; } }));
 ok(`日志含 mech 行（${mechLines} 条）`, mechLines > 100);

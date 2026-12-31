@@ -5,8 +5,8 @@
  * 图表消费这些缓冲;录制（useRecorder）是独立的落盘通道。
  */
 import { useMemo, useRef } from 'react';
-import type { PoseSample, RobotId } from '@ghpaths/show-protocol';
-import { minSeparationFromPositions } from '@ghpaths/field-model';
+import type { PoseSample, RobotId } from '@roboatc/show-protocol';
+import { minSeparationFromPositions } from '@roboatc/field-model';
 
 export interface TelemetryPoint {
   tMs: number;

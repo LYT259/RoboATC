@@ -9,7 +9,7 @@ java {
     targetCompatibility = JavaVersion.VERSION_17
 }
 
-def ROBOT_MAIN_CLASS = "frc.ghpaths.Main"
+def ROBOT_MAIN_CLASS = "frc.roboatc.Main"
 
 // 部署目标。GradleRIO 2026 的 DeployExtension 只有 targets/cache 两个多态容器
 //（无全局 artifacts 块）;FRC artifact 类型注册在各 target 自己的 artifacts 容器上——

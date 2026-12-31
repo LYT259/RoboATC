@@ -25,8 +25,8 @@ import {
   type FormationKind,
   type Show,
   type Waypoint,
-} from '@ghpaths/field-model';
-import { simTopology, type RobotId } from '@ghpaths/show-protocol';
+} from '@roboatc/field-model';
+import { simTopology, type RobotId } from '@roboatc/show-protocol';
 
 export interface EditorState {
   show: Show;
@@ -53,7 +53,7 @@ export interface PathEditor extends EditorState {
   /** 停姿朝向编辑（首末航点的 headingRad——就位/结束停姿,机器人侧消费） */
   updateWaypointHeading: (robot: RobotId, index: number, headingRad: number) => void;
   /** 航点事件设置（§9.2 到达触发:炮塔/停顿;null = 清除） */
-  setWaypointEvent: (robot: RobotId, index: number, event: import('@ghpaths/field-model').WaypointEvent | null) => void;
+  setWaypointEvent: (robot: RobotId, index: number, event: import('@roboatc/field-model').WaypointEvent | null) => void;
   /** 拖动结束（画布/时间轴 pointerup 调用——用于快照合并;连续拖动只记一次历史） */
   endDrag: () => void;
   /** 撤销/重做（Show 快照历史,容量 50;拖动类操作合并为一次） */
@@ -76,7 +76,7 @@ export interface PathEditor extends EditorState {
 
 const HISTORY_CAP = 50;
 
-const AUTOSAVE_KEY = 'ghpaths.show.autosave';
+const AUTOSAVE_KEY = 'roboatc.show.autosave';
 
 /** 空白初始 Show：每机静止在待命位（standbyFormation 单一来源,sim 出生位同源），
  *  起点=终点、无预绘路径;编排从插入航点、拖拽或队形库开始。 */
@@ -237,7 +237,7 @@ export function usePathEditor(activeTeams: RobotId[]): PathEditor {
   );
 
   const setWaypointEvent = useCallback(
-    (robot: RobotId, index: number, event: import('@ghpaths/field-model').WaypointEvent | null): void => {
+    (robot: RobotId, index: number, event: import('@roboatc/field-model').WaypointEvent | null): void => {
       pushSnapshot(show);
       updatePath(robot, (wps) =>
         wps.map((wp, i) => (i === index ? { ...wp, event: event ?? undefined } : wp)),

@@ -1,12 +1,12 @@
 /**
  * FieldMap 单元检查：WPILib AprilTagFieldLayout 解析/导出往返、validateFieldMap
  * 边界、pixelToWorld 满铺映射、yawFromQuat。
- * esbuild 从 workspace 解析 @ghpaths/field-model。
+ * esbuild 从 workspace 解析 @roboatc/field-model。
  */
 import {
   parseAprilTagLayout, exportAprilTagLayout, validateFieldMap,
   pixelToWorld, yawFromQuat, DEFAULT_FIELD_MAP,
-} from '@ghpaths/field-model';
+} from '@roboatc/field-model';
 
 let pass = 0, fail = 0;
 const ok = (name, cond, detail = '') => {

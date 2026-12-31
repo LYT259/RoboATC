@@ -1,13 +1,13 @@
 **简体中文** | [English](./README.md)
 
-# @ghpaths/multi-ds
+# @roboatc/multi-ds
 
 自研 multi-DS：一个进程内跑 N 个逻辑 Driver Station，分别向 N 台 roboRIO 发送使能心跳（FRC DS 协议）。默认按 sim 拓扑起 9001~9009 号段（`-- --count N --base-team 9001` 可调）；演控需求是 4~6 台机队。
 
 ## 进程契约（ADR-0002）
 
 - 独立 Node 进程：`npm run ds`（入口 `src/main.ts`；真机编址加 `-- --config <file>`，见下）；
-- 对 UI 暴露 localhost WebSocket 控制 API（端口 **5899**），消息类型见 `@ghpaths/show-protocol` 的 `MultiDsControl` / `MultiDsStatusMsg`（UI→DS：enable/disable/estop/clearEstop/…/uiPing；DS→UI：10Hz 状态广播含电池电压）；
+- 对 UI 暴露 localhost WebSocket 控制 API（端口 **5899**），消息类型见 `@roboatc/show-protocol` 的 `MultiDsControl` / `MultiDsStatusMsg`（UI→DS：enable/disable/estop/clearEstop/…/uiPing；DS→UI：10Hz 状态广播含电池电压）；
 - 不依赖 UI 存活：UI 崩溃/断连超过宽限期（默认 2s，`--grace-ms` 调整）后自动 disable 全部机器人；
 - 协议实现只引用 `docs/protocol/ds-protocol-2026.md` 的事实与 FRCture / ds-rs（MIT/Apache-2.0）；
   **禁止复制 OpenDS 代码**——许可证红线，见 CLAUDE.md。

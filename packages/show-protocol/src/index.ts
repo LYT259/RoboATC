@@ -85,21 +85,21 @@ export interface ShowClockSample {
  * NT4 topic 约定（两种拓扑下命名一致，见报告 §4.2）：
  *  A. 演控作为中心 NT4 服务器，机器人作为客户端连上来（星型，推荐）；
  *  B. 过渡期：演控作为 6 个客户端分别连各机器人的 NT4 服务器。
- * topic 名遵循 NT4 惯例以 `/` 开头（WPILib getTable("ghpaths") 即映射到 /ghpaths/...）。
+ * topic 名遵循 NT4 惯例以 `/` 开头（WPILib getTable("roboatc") 即映射到 /roboatc/...）。
  */
 export const ntTopics = {
-  pose: (robot: RobotId) => `/ghpaths/${robot}/pose`,
-  health: (robot: RobotId) => `/ghpaths/${robot}/health`,
-  command: (robot: RobotId) => `/ghpaths/${robot}/cmd`,
-  clock: '/ghpaths/clock',
+  pose: (robot: RobotId) => `/roboatc/${robot}/pose`,
+  health: (robot: RobotId) => `/roboatc/${robot}/health`,
+  command: (robot: RobotId) => `/roboatc/${robot}/cmd`,
+  clock: '/roboatc/clock',
   /** 首使能安全阶梯限幅系数（§10.21:double 0.05/0.25/1.0,机器人端未收到默认 0.05） */
-  ladder: '/ghpaths/safety/ladder',
+  ladder: '/roboatc/safety/ladder',
   /** 机构组件姿态数组（报告 §8.2;AS Custom Assets 的 Pose3d 约定——与 .glb 模型组件一一对应） */
-  componentPoses: (robot: RobotId) => `/ghpaths/${robot}/componentPoses`,
+  componentPoses: (robot: RobotId) => `/roboatc/${robot}/componentPoses`,
   /** 机构遥测通道（炮塔电压/速度等;真机按机构扩展通道名） */
-  mech: (robot: RobotId, channel: string) => `/ghpaths/${robot}/telemetry/${channel}`,
+  mech: (robot: RobotId, channel: string) => `/roboatc/${robot}/telemetry/${channel}`,
   /** 硬件画像（§10.15:rioModel/rioImage 机器人端自动上报） */
-  hardware: (robot: RobotId) => `/ghpaths/${robot}/hardware`,
+  hardware: (robot: RobotId) => `/roboatc/${robot}/hardware`,
 } as const;
 
 /** 机构组件姿态（.glb 模型组件 ↔ 数组一一对应;渲染在 3D,与 AS 通用约定） */

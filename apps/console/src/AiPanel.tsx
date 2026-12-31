@@ -1,7 +1,7 @@
 /**
  * AiPanel —— 智能体侧栏（2026-08-30 彻底重做,参照 Codex / CC Switch / DeepSeek Harness）。
  *  - 首页 = 对话列表（标题/相对时间/条数,hover 删除）;点入才进聊天,← 返回列表
- *  - 多线程持久化 ghpaths.ai.threads;旧 ghpaths.ai.thread 单线程自动迁移为首条
+ *  - 多线程持久化 roboatc.ai.threads;旧 roboatc.ai.thread 单线程自动迁移为首条
  *  - composer:＋ 上下文菜单（附带演出状态/添加文件） + 自绘下拉
  *    （模型按供应商分组 / 权限四档:只读·自动·YOLO·完全访问[橙] / 思考:快·标准·深度）
  *  - 设置层:整层即面板（无外框,发丝线分区）——供应商下拉 + 密钥（可显隐） + 历史配置
@@ -30,10 +30,10 @@ interface Thread {
   msgs: Msg[];
 }
 
-const THREADS_KEY = 'ghpaths.ai.threads';
-const OLD_THREAD_KEY = 'ghpaths.ai.thread';
+const THREADS_KEY = 'roboatc.ai.threads';
+const OLD_THREAD_KEY = 'roboatc.ai.thread';
 const THREADS_MAX = 30;
-const HIST_KEY = 'ghpaths.ai.configHistory';
+const HIST_KEY = 'roboatc.ai.configHistory';
 const HIST_MAX = 20;
 const ATTACH_MAX = 4000;
 
@@ -182,12 +182,12 @@ export function AiPanel({ ctx, onClose }: {
 }): JSX.Element {
   const { S } = useI18n();
   // 配置（仅存本机）
-  const [aiProvider, setAiProvider] = useState(() => localStorage.getItem('ghpaths.ai.provider') ?? 'glm');
-  const [aiModel, setAiModel] = useState(() => localStorage.getItem('ghpaths.ai.model') ?? '');
-  const [aiKey, setAiKey] = useState(() => localStorage.getItem('ghpaths.ai.key') ?? '');
-  const [approval, setApproval] = useState<AiApprovalLevel>(() => migrateApproval(localStorage.getItem('ghpaths.ai.approval')));
+  const [aiProvider, setAiProvider] = useState(() => localStorage.getItem('roboatc.ai.provider') ?? 'glm');
+  const [aiModel, setAiModel] = useState(() => localStorage.getItem('roboatc.ai.model') ?? '');
+  const [aiKey, setAiKey] = useState(() => localStorage.getItem('roboatc.ai.key') ?? '');
+  const [approval, setApproval] = useState<AiApprovalLevel>(() => migrateApproval(localStorage.getItem('roboatc.ai.approval')));
   const [effort, setEffort] = useState<AiEffort>(() => {
-    const v = localStorage.getItem('ghpaths.ai.effort');
+    const v = localStorage.getItem('roboatc.ai.effort');
     return v === 'low' || v === 'high' ? v : 'med';
   });
   const [plusOpen, setPlusOpen] = useState(false);
@@ -201,7 +201,7 @@ export function AiPanel({ ctx, onClose }: {
     if (k === 'key') setAiKey(v);
     if (k === 'approval') setApproval(v as AiApprovalLevel);
     if (k === 'effort') setEffort(v as AiEffort);
-    try { localStorage.setItem(`ghpaths.ai.${k}`, v); } catch { /* 配额满静默 */ }
+    try { localStorage.setItem(`roboatc.ai.${k}`, v); } catch { /* 配额满静默 */ }
     const next: ConfigHistEntry = {
       at: new Date().toLocaleString(),
       provider: k === 'provider' ? v : aiProvider,
@@ -282,7 +282,7 @@ export function AiPanel({ ctx, onClose }: {
         patchActive((m) => [...m, { role: 'assistant', content: S.aiNeedKey }]);
         return;
       }
-      const sysPrompt = `你是 GHPaths 演控台的智能体。当前演出工程状态:\n${buildWorkspaceContext(ctx.workspaceSummary)}\n安全规则:你不能触发急停/使能/开演/停止——这些操作永远不在你的权限内。你可以:查询状态、导出路径、修改路径(需用户确认)。`;
+      const sysPrompt = `你是 RoboATC 演控台的智能体。当前演出工程状态:\n${buildWorkspaceContext(ctx.workspaceSummary)}\n安全规则:你不能触发急停/使能/开演/停止——这些操作永远不在你的权限内。你可以:查询状态、导出路径、修改路径(需用户确认)。`;
       // DSH Streaming:先放空 assistant 消息,SSE 逐字追加(打字机效果)
       patchActive((m) => [...m, { role: 'assistant', content: '' }]);
       const full = await aiChatStream(config, [

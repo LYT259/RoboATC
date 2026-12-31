@@ -1,7 +1,7 @@
 /**
  * AiProviderSettings —— AI 供应商/密钥配置（§10.18;2026-09-05 用户指令:AI 设置统一收进 Preferences）。
  * 从 AiPanel 设置层抽出共用:供应商下拉（baseUrl 描述行）+ 密钥（显隐）+ 历史配置清单。
- * 读写同一组 ghpaths.ai.* 键——面板聊天与 Preferences 两处看到的状态恒一致。
+ * 读写同一组 roboatc.ai.* 键——面板聊天与 Preferences 两处看到的状态恒一致。
  */
 import { useState } from 'react';
 import { useI18n } from './i18n';
@@ -10,22 +10,22 @@ import { AiDropdown } from './AiPanel';
 
 export function AiProviderSettings(): JSX.Element {
   const { S } = useI18n();
-  const [aiProvider, setAiProvider] = useState(() => localStorage.getItem('ghpaths.ai.provider') ?? 'glm');
-  const [aiKey, setAiKey] = useState(() => localStorage.getItem('ghpaths.ai.key') ?? '');
+  const [aiProvider, setAiProvider] = useState(() => localStorage.getItem('roboatc.ai.provider') ?? 'glm');
+  const [aiKey, setAiKey] = useState(() => localStorage.getItem('roboatc.ai.key') ?? '');
   const [showKey, setShowKey] = useState(false);
   const prov = AI_PROVIDERS.find((pr) => pr.id === aiProvider) ?? AI_PROVIDERS[0]!;
 
   const setKey = (v: string): void => {
     setAiKey(v);
-    try { localStorage.setItem('ghpaths.ai.key', v); } catch { /* 配额满静默 */ }
+    try { localStorage.setItem('roboatc.ai.key', v); } catch { /* 配额满静默 */ }
   };
   const setProvider = (id: string): void => {
     setAiProvider(id);
-    try { localStorage.setItem('ghpaths.ai.provider', id); } catch { /* */ }
+    try { localStorage.setItem('roboatc.ai.provider', id); } catch { /* */ }
     const p = AI_PROVIDERS.find((x) => x.id === id);
     if (p) {
-      try { localStorage.setItem('ghpaths.ai.model', p.model); } catch { /* */ }
-      window.dispatchEvent(new CustomEvent('ghpaths:ai-config-change', { detail: id }));
+      try { localStorage.setItem('roboatc.ai.model', p.model); } catch { /* */ }
+      window.dispatchEvent(new CustomEvent('roboatc:ai-config-change', { detail: id }));
     }
   };
 

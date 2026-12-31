@@ -56,7 +56,7 @@ export const ES: Strings = {
   wsReadyHint: 'Cuando todo esté preparado, verifica igualmente la lista de comprobación en el lugar.',
 
   // 标题与徽章
-  appName: 'GHPaths Control del espectáculo',
+  appName: 'RoboATC Control del espectáculo',
   showNotStarted: 'Función no iniciada',
   showEnded: 'Función terminada',
   showPaused: 'En pausa',
@@ -392,9 +392,9 @@ export const ES: Strings = {
   updInstalling: (p: number | null) => p == null ? 'Descargando…' : `Descargando ${p}%`,
   updFailed: 'Actualización fallida (sin conexión o servicio no listo) — no afecta al uso',
   updBrowserHint: 'Las actualizaciones solo funcionan en la app instalada; en modo desarrollo del navegador se omiten',
-  frTitle: 'Bienvenido a GHPaths Control del espectáculo',
+  frTitle: 'Bienvenido a RoboATC Control del espectáculo',
   frLang: 'Idioma: por defecto sigue al sistema; puedes cambiarlo cuando quieras en «Preferencias» (⌘,). La lista está ordenada de la A a la Z por nombre en inglés y cada idioma se muestra en su propia escritura',
-  frNetwork: 'La primera vez que GHPaths intente conectar con un robot, macOS pedirá permiso de «Red local»: pulsa «Permitir». Si lo rechazaste por error, actívalo en Ajustes del sistema → Privacidad y seguridad → Red local',
+  frNetwork: 'La primera vez que RoboATC intente conectar con un robot, macOS pedirá permiso de «Red local»: pulsa «Permitir». Si lo rechazaste por error, actívalo en Ajustes del sistema → Privacidad y seguridad → Red local',
   frBackends: 'Añade y gestiona la flota en la página «Robots»; en «Edición de rutas» puedes previsualizar sin mover los robots.',
   frPreflight: 'Prepara el espectáculo con las secciones de la izquierda y, antes de cada función, revisa el estado en «Revisiones previas».',
   frStart: 'Empezar',

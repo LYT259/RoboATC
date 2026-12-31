@@ -1,8 +1,8 @@
 {
-  "name": "ghpaths",
+  "name": "roboatc",
   "private": true,
   "version": "0.2.2",
-  "description": "GHPaths \u2014 \u9762\u5411\u673a\u5668\u4eba\u8868\u6f14\u7684 FRC \u591a\u673a\u5668\u4eba\u8def\u5f84\u89c4\u5212\u4e0e\u76d1\u63a7\u7cfb\u7edf",
+  "description": "RoboATC \u2014 \u9762\u5411\u673a\u5668\u4eba\u8868\u6f14\u7684 FRC \u591a\u673a\u5668\u4eba\u8def\u5f84\u89c4\u5212\u4e0e\u76d1\u63a7\u7cfb\u7edf",
   "engines": {
     "node": ">=23.6"
   },
@@ -12,18 +12,18 @@
     "sim/*"
   ],
   "scripts": {
-    "dev": "npm run dev -w @ghpaths/console",
-    "build": "npm run build -w @ghpaths/console",
+    "dev": "npm run dev -w @roboatc/console",
+    "build": "npm run build -w @roboatc/console",
     "typecheck": "npm run typecheck --workspaces --if-present",
-    "sim": "npm run start -w @ghpaths/fake-robot",
-    "ds": "npm run start -w @ghpaths/multi-ds",
-    "probe": "npm run probe -w @ghpaths/fake-robot",
-    "probe:ds": "npm run probe:ds -w @ghpaths/multi-ds",
-    "tauri": "npm run tauri -w @ghpaths/console",
-    "tauri:build": "npm run tauri -w @ghpaths/console -- build",
-    "tauri:dev": "npm run tauri -w @ghpaths/console -- dev",
+    "sim": "npm run start -w @roboatc/fake-robot",
+    "ds": "npm run start -w @roboatc/multi-ds",
+    "probe": "npm run probe -w @roboatc/fake-robot",
+    "probe:ds": "npm run probe:ds -w @roboatc/multi-ds",
+    "tauri": "npm run tauri -w @roboatc/console",
+    "tauri:build": "npm run tauri -w @roboatc/console -- build",
+    "tauri:dev": "npm run tauri -w @roboatc/console -- dev",
     "regression": "node scripts/regression.mjs",
-    "aggregate": "npm run start -w @ghpaths/aggregator",
+    "aggregate": "npm run start -w @roboatc/aggregator",
     "release": "node scripts/make-release.mjs"
   },
   "devDependencies": {

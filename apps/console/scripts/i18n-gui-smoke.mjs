@@ -16,7 +16,7 @@ const ok = (name, cond, detail = '') => {
 
 const browser = await launchChromium();
 const ctx = await browser.newContext({ locale: 'en-US' }); // 模拟英文系统 → 默认应 en-US
-await ctx.addInitScript(() => localStorage.setItem('ghpaths.firstrun.v1', 'done')); // 首启向导不干扰
+await ctx.addInitScript(() => localStorage.setItem('roboatc.firstrun.v1', 'done')); // 首启向导不干扰
 const page = await ctx.newPage();
 await page.goto(BASE);
 await page.waitForLoadState('domcontentloaded');
@@ -54,7 +54,7 @@ ok('切繁体:提示文案已转换', /機|連|場|啟/.test(hint ?? ''), `hint=
 await page.reload();
 await page.waitForLoadState('domcontentloaded');
 lang = await agentText();
-const stored = await page.evaluate(() => localStorage.getItem('ghpaths.lang'));
+const stored = await page.evaluate(() => localStorage.getItem('roboatc.lang'));
 ok('持久化:localStorage=zh-TW', stored === 'zh-TW', `stored="${stored}"`);
 ok('持久化:reload 后仍繁体', lang === '機器', `lang="${lang}"`);
 

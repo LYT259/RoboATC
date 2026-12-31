@@ -19,7 +19,7 @@ import {
   type RobotId,
   type ShowClockSample,
   type ShowCommand,
-} from '@ghpaths/show-protocol';
+} from '@roboatc/show-protocol';
 
 export interface RobotConnection {
   readonly robot: RobotId;
@@ -42,7 +42,7 @@ export interface RobotConnection {
   onHardware(cb: (hw: RobotHardware) => void): () => void;
   onStatus(cb: (status: Nt4Status) => void): () => void;
   sendCommand(cmd: ShowCommand): void;
-  /** 广播演出时钟样本（发布到该机器人的 /ghpaths/clock） */
+  /** 广播演出时钟样本（发布到该机器人的 /roboatc/clock） */
   publishClock(sample: ShowClockSample): void;
   /** 首使能安全阶梯限幅系数广播（§10.21;机器人端未收到默认 5%） */
   publishLadder(scale: number): void;
@@ -56,7 +56,7 @@ export interface NtLink {
   closeAll(): void;
 }
 
-const mechPrefix = (robot: RobotId): string => `/ghpaths/${robot}/telemetry/`;
+const mechPrefix = (robot: RobotId): string => `/roboatc/${robot}/telemetry/`;
 
 class RobotConnectionImpl implements RobotConnection {
   private readonly client: Nt4Client;
@@ -84,13 +84,13 @@ class RobotConnectionImpl implements RobotConnection {
     this.address = address;
     this.client = new Nt4Client({
       serverUrl: `ws://${address}`,
-      clientName: `ghpaths-console-${robot}`,
+      clientName: `roboatc-console-${robot}`,
       onValue: (topic, tsUs, value) => this.dispatch(topic.name, tsUs, value),
       onStatus: (s) => {
         for (const cb of this.statuses) cb(s);
       },
     });
-    this.client.subscribe(['/ghpaths/']);
+    this.client.subscribe(['/roboatc/']);
   }
 
   connect(): Promise<void> {

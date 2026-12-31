@@ -1,12 +1,12 @@
 /**
  * pathExport —— 路径导出 writers（§10.17 / ADR-0018）。
- * 把 GHPaths 演出路径导出为 Choreo .traj / PathPlanner .path / .ghostauto 格式。
+ * 把 RoboATC 演出路径导出为 Choreo .traj / PathPlanner .path / .ghostauto 格式。
  *
- * 语义降级（诚实边界,导出对话框明示）:GHPaths 特有的演出时钟倍率/hold 停顿/
+ * 语义降级（诚实边界,导出对话框明示）:RoboATC 特有的演出时钟倍率/hold 停顿/
  * 事件卡点/多机段落在目标格式中不存在——导出的是"几何 + 时间"近似。
  */
-import type { RobotShowPath } from '@ghpaths/field-model';
-import { poseOnPathAt } from '@ghpaths/field-model';
+import type { RobotShowPath } from '@roboatc/field-model';
+import { poseOnPathAt } from '@roboatc/field-model';
 
 /** Choreo .traj:时间采样轨迹 JSON */
 export function toChoreoTraj(path: RobotShowPath, sampleHz = 20): string {
@@ -27,7 +27,7 @@ export function toChoreoTraj(path: RobotShowPath, sampleHz = 20): string {
     }
   }
   return JSON.stringify({
-    name: `ghpaths-${path.robot}`,
+    name: `roboatc-${path.robot}`,
     version: 'v1',
     samples,
   }, null, 2);

@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    ghpaths_console_lib::run()
+    roboatc_console_lib::run()
 }

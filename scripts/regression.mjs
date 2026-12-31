@@ -64,7 +64,9 @@ for (const c of unitChecks) {
 if (!skipRobot) {
   run('robot gradle test+compile', () => {
     const env = { ...process.env };
-    if (!env.JAVA_HOME && existsSync(`${env.HOME}/jdks/zulu17.68.203-ca-jdk17.0.20.1-macosx_aarch64/Contents/Home`)) {
+    if (!env.JAVA_HOME && existsSync(`${env.HOME}/wpilib/2026/jdk`)) {
+      env.JAVA_HOME = `${env.HOME}/wpilib/2026/jdk`;
+    } else if (!env.JAVA_HOME && existsSync(`${env.HOME}/jdks/zulu17.68.203-ca-jdk17.0.20.1-macosx_aarch64/Contents/Home`)) {
       env.JAVA_HOME = `${env.HOME}/jdks/zulu17.68.203-ca-jdk17.0.20.1-macosx_aarch64/Contents/Home`;
     }
     if (!env.JAVA_HOME) {
@@ -72,7 +74,7 @@ if (!skipRobot) {
       return true; // 环境缺 JDK 视为跳过而非失败
     }
     const r = spawnSync('./gradlew test compileJava --no-daemon --console=plain', {
-      shell: true, cwd: join(ROOT, '..', 'robot', 'ghpaths-robot'), encoding: 'utf8', env,
+      shell: true, cwd: join(ROOT, '..', 'robot', 'roboatc-robot'), encoding: 'utf8', env,
     });
     console.log((r.stdout + r.stderr).trimEnd().split('\n').slice(-3).join('\n'));
     return r.status === 0;

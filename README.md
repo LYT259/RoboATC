@@ -1,6 +1,6 @@
 [简体中文](./README.zh-CN.md) | **English**
 
-# GHPaths
+# RoboATC
 
 **A show-control console for FRC multi-robot performances** — one Mac monitors, choreographs, and drives up to 9 roboRIO robots: a single shared show clock drives fully autonomous routines, with live poses and planned paths overlaid on the field.
 
@@ -20,13 +20,13 @@
 
 ## Install (macOS · Apple Silicon)
 
-1. Download the `.dmg` from [Releases](https://github.com/GH-FRC/ghpaths/releases/latest) and drag GHPaths into **Applications**
+1. Download the `.dmg` from [Releases](https://github.com/LYT259/RoboATC/releases/latest) and drag RoboATC into **Applications**
 2. First launch: right-click → Open → Open again (unsigned-app path, needed once)
 3. On first connect to the simulator/robots, macOS will ask for **Local Network** permission — allow it
 
 Requirements: macOS 13+ (Apple Silicon and Intel; releases are universal builds). Windows/Linux are on the roadmap.
 
-**Uninstall**: drag GHPaths from Applications to the Trash — no system extensions, no daemons. Preferences (language/theme/fleet…) live in `~/Library/Application Support/org.gh-frc.ghpaths/` and can be deleted too.
+**Uninstall**: drag RoboATC from Applications to the Trash — no system extensions, no daemons. Preferences (language/theme/fleet…) live in `~/Library/Application Support/org.roboatc.console/` and can be deleted too.
 
 ## Quick start (built-in simulator, zero hardware)
 
@@ -56,7 +56,7 @@ Or use the packaged app: open the **Robots** page from the top nav to connect th
 | `packages/nt-link` | NT4 client (the only NT channel) |
 | `packages/multi-ds` | Standalone multi-DS process and its 5899 control API |
 | `sim/fake-robot` | Simulated robots |
-| `robot/ghpaths-robot` | Robot-side code (show-clock trajectory following) |
+| `robot/roboatc-robot` | Robot-side code (show-clock trajectory following) |
 | `docs/` | Architecture, ADRs, DS protocol (2026 verified edition) |
 
 Development: `npm run typecheck` (workspace-wide) · `npm run regression` (21 GUI smokes + unit + robot gradle) · `npm run release -- <version>` (release packaging).

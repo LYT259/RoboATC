@@ -4,7 +4,7 @@
  */
 import { useI18n } from './i18n';
 
-const FLAG = 'ghpaths.firstrun.v1';
+const FLAG = 'roboatc.firstrun.v1';
 
 export function shouldShowFirstRun(): boolean {
   try {

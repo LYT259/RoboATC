@@ -105,7 +105,7 @@ const txt = (pack, key) => String(pack[key]);
 const SHARED_WORDS = ['預設', '匯出', '檔案', '線上', '搜尋'];   // 台港一致的书面定稿
 const MAINLAND_TRAD = ['默認', '導出', '在線'];                 // 只走字形转换会得到的大陆式繁体
 for (const [code, pack] of [['zh-TW', TW], ['zh-HK', HK]]) {
-  if (!txt(pack, 'appName').includes('GHPaths')) fail(`${code} 派生异常：品牌名丢失`);
+  if (!txt(pack, 'appName').includes('RoboATC')) fail(`${code} 派生异常：品牌名丢失`);
   for (const w of SHARED_WORDS) {
     const hit = Object.keys(S).some((k) => txt(pack, k).includes(w));
     if (!hit) fail(`${code} 共享词表未生效：整包找不到「${w}」`);

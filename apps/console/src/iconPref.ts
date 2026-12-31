@@ -1,6 +1,6 @@
 /**
  * iconPref —— 应用图标三态偏好（2026-11-17，独立于 themePref 的界面主题，键分开互不干扰）。
- *  - 偏好三态:auto(默认,跟随系统)/light/dark,持久化 localStorage `ghpaths.appIcon`
+ *  - 偏好三态:auto(默认,跟随系统)/light/dark,持久化 localStorage `roboatc.appIcon`
  *  - 仅 Tauri 壳内生效:set_dock_icon 命令把对应图稿显式推给运行中 App 的 Dock
  *    磁贴(setApplicationIconImage);auto 跟随系统深浅实时重推,固定 light/dark
  *    钉住对应图稿,不受系统外观与界面主题影响
@@ -14,8 +14,8 @@ import { isTauriShell } from './useBackends';
 export type IconPref = 'auto' | 'light' | 'dark';
 export type ResolvedIcon = 'light' | 'dark';
 
-const KEY = 'ghpaths.appIcon';
-const EVT = 'ghpaths:appIcon-change';
+const KEY = 'roboatc.appIcon';
+const EVT = 'roboatc:appIcon-change';
 
 export function getIconPref(): IconPref {
   try {

@@ -56,7 +56,7 @@ export const FR: Strings = {
   wsReadyHint: 'Tous les points prêts, vérifiez quand même la liste de contrôle sur place.',
 
   // 标题与徽章
-  appName: 'GHPaths Console de contrôle du spectacle',
+  appName: 'RoboATC Console de contrôle du spectacle',
   showNotStarted: 'Spectacle non démarré',
   showEnded: 'Spectacle terminé',
   showPaused: 'En pause',
@@ -392,9 +392,9 @@ export const FR: Strings = {
   updInstalling: (p: number | null) => p == null ? 'Téléchargement…' : `Téléchargement ${p}%`,
   updFailed: 'Échec de la mise à jour (hors ligne ou service non prêt) — sans impact sur l\'utilisation',
   updBrowserHint: 'Les mises à jour ne sont disponibles que dans l\'application empaquetée ; ignorées en mode développement navigateur',
-  frTitle: 'Bienvenue dans GHPaths Console de contrôle du spectacle',
+  frTitle: 'Bienvenue dans RoboATC Console de contrôle du spectacle',
   frLang: 'Langue: par défaut elle suit le système, changez-la à tout moment dans les Réglages (⌘,). La liste est triée A→Z par nom anglais et chaque langue s\'affiche dans sa propre écriture',
-  frNetwork: 'À la première connexion aux robots, macOS demandera l\'autorisation « Réseau local » — cliquez sur « Autoriser » ; si vous avez refusé par erreur, activez-la pour GHPaths dans Réglages système → Confidentialité et sécurité → Réseau local',
+  frNetwork: 'À la première connexion aux robots, macOS demandera l\'autorisation « Réseau local » — cliquez sur « Autoriser » ; si vous avez refusé par erreur, activez-la pour RoboATC dans Réglages système → Confidentialité et sécurité → Réseau local',
   frBackends: 'Ajoutez la flotte et gérez les connexions dans la page « Robots » ; la page « Édition des trajectoires » permet une prévisualisation locale qui ne pilote pas les machines.',
   frPreflight: 'Préparez le spectacle avec les espaces de travail de gauche, puis vérifiez l\'état de préparation dans « Vérification avant spectacle » avant chaque représentation.',
   frStart: 'Commencer',

@@ -1,6 +1,6 @@
 **简体中文** | [English](./README.md)
 
-# GHPaths
+# RoboATC
 
 **面向机器人表演的 FRC 多机器人演控系统**——一台 Mac 统一监控、编排、启停最多 9 台 roboRIO 机器人：统一演出时钟驱动全队自动驾驶，画布叠加实时位姿与规划路径。
 
@@ -20,13 +20,13 @@
 
 ## 安装（macOS · Apple Silicon）
 
-1. 到 [Releases](https://github.com/GH-FRC/ghpaths/releases/latest) 下载 `.dmg`，把 GHPaths 拖进"应用程序"
+1. 到 [Releases](https://github.com/LYT259/RoboATC/releases/latest) 下载 `.dmg`，把 RoboATC 拖进"应用程序"
 2. 首次打开：右键 → 打开 → 再点"打开"（未购 Apple 开发者账号的免签路径，仅需一次）
 3. 首次连接模拟器/机器人时，macOS 会弹"本地网络"授权——点允许
 
 系统要求：macOS 13+（Apple Silicon 与 Intel 均可,发版为 universal 双架构包）。Windows/Linux 在计划中。
 
-**卸载**：把"应用程序"里的 GHPaths 拖入废纸篓即可——无系统扩展、无后台守护。个人偏好（语言/主题/机队等）存于 `~/Library/Application Support/org.gh-frc.ghpaths/`,可一并删除。
+**卸载**：把"应用程序"里的 RoboATC 拖入废纸篓即可——无系统扩展、无后台守护。个人偏好（语言/主题/机队等）存于 `~/Library/Application Support/org.roboatc.console/`,可一并删除。
 
 ## 快速上手（内置模拟器，零硬件）
 
@@ -56,7 +56,7 @@ npm run dev          # 演控台 UI（浏览器）
 | `packages/nt-link` | NT4 客户端（唯一 NT 通道） |
 | `packages/multi-ds` | 独立 multi-DS 进程与 5899 控制 API |
 | `sim/fake-robot` | 模拟机器人 |
-| `robot/ghpaths-robot` | 机器人端代码（演出时钟轨迹跟随） |
+| `robot/roboatc-robot` | 机器人端代码（演出时钟轨迹跟随） |
 | `docs/` | 架构、ADR、DS 协议（2026 核查版） |
 
 开发：`npm run typecheck`（全仓类型检查）· `npm run regression`（20 项 GUI 冒烟 + 单元 + 机器人 gradle）· `npm run release -- <版本>`（发版打包）。

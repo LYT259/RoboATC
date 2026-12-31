@@ -1,5 +1,5 @@
 {
-  "name": "@ghpaths/aggregator",
+  "name": "@roboatc/aggregator",
   "private": true,
   "version": "0.0.1",
   "type": "module",
@@ -7,9 +7,9 @@
     "start": "node src/main.ts"
   },
   "dependencies": {
-    "@ghpaths/nt-link": "*",
-    "@ghpaths/show-protocol": "*",
-    "@ghpaths/fake-robot": "*"
+    "@roboatc/nt-link": "*",
+    "@roboatc/show-protocol": "*",
+    "@roboatc/fake-robot": "*"
   },
   "license": "Apache-2.0"
 }

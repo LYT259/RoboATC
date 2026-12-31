@@ -23,12 +23,14 @@ apps/console/src-tauri/binaries/
 
 # Tauri updater 签名私钥（公钥 .pub 入库,配置引用）
 .tauri/*
-!.tauri/ghpaths-updater.key.pub
+!.tauri/roboatc-updater.key.pub
 
 # 私有文档——公开仓库永久不入库（本地保留,版本史在 .private-history/ bundle;2026-08-30 分家）
 engineering-log/
-# 私有红皮书 / 项目蓝图（2026-09-18 修 + 2026-12-31 更名《红皮书》补齐：
-# 现行名与三种历史名一律显式挡住，严禁 git add -f）
+# 私有红皮书 / 项目蓝图（2026-09-18 修 + 2026-12-31 更名《RoboATC 红皮书》补齐：
+# 现行名与全部历史名一律显式挡住，严禁 git add -f）
+RoboATC_红皮书.md
+RoboATC_红皮书*.md
 GHPaths_红皮书.md
 GHPaths_红皮书*.md
 *红皮书*.md

@@ -1,8 +1,8 @@
-package frc.ghpaths.show;
+package frc.roboatc.show;
 
-import frc.ghpaths.Constants;
-import frc.ghpaths.show.ShowCommandReceiver.PathWaypoint;
-import frc.ghpaths.show.ShowCommandReceiver.RobotPath;
+import frc.roboatc.Constants;
+import frc.roboatc.show.ShowCommandReceiver.PathWaypoint;
+import frc.roboatc.show.ShowCommandReceiver.RobotPath;
 import java.util.ArrayList;
 import java.util.List;
 

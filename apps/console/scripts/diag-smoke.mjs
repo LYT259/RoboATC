@@ -17,14 +17,14 @@ const ok = (name, cond, detail = '') => {
 };
 
 const demoShowJson = readFileSync(new URL('./fixtures/demo-show.json', import.meta.url), 'utf8');
-const OUT = '/tmp/ghpaths-diag-test';
+const OUT = '/tmp/roboatc-diag-test';
 rmSync(OUT, { recursive: true, force: true });
 mkdirSync(OUT, { recursive: true });
 
 const browser = await launchChromium();
 const ctx = await browser.newContext({ viewport: { width: 1320, height: 900 }, colorScheme: 'dark' });
-await ctx.addInitScript(() => { localStorage.setItem('ghpaths.lang', 'zh-CN'); localStorage.setItem('ghpaths.firstrun.v1', 'done'); localStorage.setItem('ghpaths.robots.active', '[9001,9002,9003,9004,9005,9006]'); localStorage.setItem('ghpaths.ai.key', 'sk-test-secret-key-1234567890abcdef'); });
-await ctx.addInitScript((d) => localStorage.setItem('ghpaths.show.autosave', d), demoShowJson);
+await ctx.addInitScript(() => { localStorage.setItem('roboatc.lang', 'zh-CN'); localStorage.setItem('roboatc.firstrun.v1', 'done'); localStorage.setItem('roboatc.robots.active', '[9001,9002,9003,9004,9005,9006]'); localStorage.setItem('roboatc.ai.key', 'sk-test-secret-key-1234567890abcdef'); });
+await ctx.addInitScript((d) => localStorage.setItem('roboatc.show.autosave', d), demoShowJson);
 const page = await ctx.newPage();
 await page.goto('http://localhost:5173/');
 await page.locator('.rail').waitFor();
@@ -69,7 +69,7 @@ try {
   // 红线:密钥绝不入包(全包内容扫描)
   const all = execSync(`cd ${OUT}/unpacked && cat * || true`).toString();
   ok('脱敏红线:sk- 密钥不入包', !all.includes('sk-test-secret'), '');
-  ok('脱敏红线:不引用 ghpaths.ai.key', !all.includes('ghpaths.ai.key'));
+  ok('脱敏红线:不引用 roboatc.ai.key', !all.includes('roboatc.ai.key'));
 } catch (e) {
   ok('zip 解包', false, String(e).slice(0, 120));
 }

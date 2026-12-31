@@ -1,8 +1,8 @@
-package frc.ghpaths.show;
+package frc.roboatc.show;
 
 import edu.wpi.first.networktables.NetworkTableInstance;
 import edu.wpi.first.networktables.StringPublisher;
-import frc.ghpaths.Constants;
+import frc.roboatc.Constants;
 import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -27,7 +27,7 @@ public final class HardwareReporter {
         String json = String.format(
             "{\"rioModel\":\"%s\",\"rioImage\":\"%s\"}", rioModel, rioImage);
         pub.set(json);
-        System.out.println("[ghpaths] hardware: " + json);
+        System.out.println("[roboatc] hardware: " + json);
     }
 
     /**

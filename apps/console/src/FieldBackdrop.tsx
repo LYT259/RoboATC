@@ -3,7 +3,7 @@
  * App 画布与 EditorCanvas 共用;世界坐标 y 向上,SVG y 向下 → 渲染时翻转。
  * 只负责"场地长什么样",不承担路径/机器人层。
  */
-import type { FieldMap } from '@ghpaths/field-model';
+import type { FieldMap } from '@roboatc/field-model';
 import { imageWorldRect } from './useFieldMap';
 import { gridStep, type UnitPref } from './unitPref';
 

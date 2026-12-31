@@ -4,7 +4,7 @@
  * 来源：WPILib allwpilib v2026.2.2 官方资产（BSD-3;AprilTagFieldLayout + fieldImages）。
  * 重新生成：npm run fields:pack。自用无版权障碍;公开发布前复查当赛季素材条款（ADR-0008）。
  */
-import type { FieldMap } from '@ghpaths/field-model';
+import type { FieldMap } from '@roboatc/field-model';
 
 export interface BuiltinField {
   /** 展示分组（赛季） */

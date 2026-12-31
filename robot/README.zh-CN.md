@@ -7,11 +7,11 @@
 ## 工程结构
 
 ```
-ghpaths-robot/
+roboatc-robot/
 ├── build.gradle                  GradleRIO 2026.1.1（deploy DSL 按 2026 实际 API,见工程日志 2026.8.21 续三）
 ├── gradle.properties             teamNumber（部署机器的队号）
 ├── vendordeps/PathplannerLib.json（2026.1.2,官方坐标;域名/artifactId 修正见续三）
-├── src/main/java/frc/ghpaths/
+├── src/main/java/frc/roboatc/
 │   ├── Main.java / Robot.java    入口 + 20ms 主循环
 │   ├── Constants.java            topics/舞台/围栏/安全上限（与 show-protocol、field-model 对齐）
 │   └── show/
@@ -21,13 +21,13 @@ ghpaths-robot/
 │       ├── ShowTrajectory.java     轨迹层:锚点精确 + 速度/加速度硬限的梯形规划（Phase 2）
 │       ├── KinematicDrive.java     DriveInterface 无硬件实现（限幅伺服+位姿积分;真机换 DriveSubsystem）
 │       └── TelemetryPublisher.java pose [tShowUs,x,y,heading] + health JSON 发布
-└── src/test/java/frc/ghpaths/show/  JUnit 10 例（轨迹契约 + 驱动行为;`gradle test`）
+└── src/test/java/frc/roboatc/show/  JUnit 10 例（轨迹契约 + 驱动行为;`gradle test`）
 ```
 
 ## 与演控的接口（只走 show-protocol 定义的 NT4 topics）
 
-- 订阅：`/ghpaths/clock`（演出时钟）、`/ghpaths/<team>/cmd`（演出命令）
-- 发布：`/ghpaths/<team>/pose`（double[]，20ms）、`/ghpaths/<team>/health`（JSON）
+- 订阅：`/roboatc/clock`（演出时钟）、`/roboatc/<team>/cmd`（演出命令）
+- 发布：`/roboatc/<team>/pose`（double[]，20ms）、`/roboatc/<team>/health`（JSON）
 - 语义与 sim/fake-robot **完全一致**（同一套探针验证过的行为：断时钟 750ms 停、跳变闩锁、就位检查 0.15m、围栏即停）
 
 ## 表演安全项（报告 §六.4，已写入 Constants 并由 ShowTrajectory/KinematicDrive 强制）

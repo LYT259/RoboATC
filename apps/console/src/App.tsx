@@ -4,8 +4,8 @@ import { toChoreoTraj, toPathPlannerPath, toGhostAuto } from './pathExport';
 import { AiPanel } from './AiPanel';
 import { aiUiEnabled } from './aiFeature';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { DEFAULT_FOOTPRINT, upgradeToFourElements, validateFourElements, emptyAudioTrack, emptyVideoTrack, defaultPerimeterPaths } from '@ghpaths/field-model';
-import { simTopology, type MultiDsRobotStatus } from '@ghpaths/show-protocol';
+import { DEFAULT_FOOTPRINT, upgradeToFourElements, validateFourElements, emptyAudioTrack, emptyVideoTrack, defaultPerimeterPaths } from '@roboatc/field-model';
+import { simTopology, type MultiDsRobotStatus } from '@roboatc/show-protocol';
 import { useRobots, type RobotState } from './useRobots';
 import { useMultiDs } from './useMultiDs';
 import { useShow } from './useShow';
@@ -20,7 +20,7 @@ import { ShowTimeline } from './ShowTimeline';
 import { Stage3D, type CameraPreset, type Robot3DData } from './Stage3D';
 import { useMech } from './useMech';
 import { useDiskFree } from './useDiskFree';
-import { poseOnPathAt, minSeparationFromPositions } from '@ghpaths/field-model';
+import { poseOnPathAt, minSeparationFromPositions } from '@roboatc/field-model';
 import { useI18n } from './i18n';
 import type { Strings } from './ui-strings';
 import { Preferences } from './Preferences';
@@ -199,7 +199,7 @@ function downloadShowReport(jsonl: string, lineCount: number): void {
     '|---|---|---|',
     battLines,
     '',
-    '> 由 GHPaths 自动生成（§10.6-6）;回放文件与 WPILOG 见同目录导出。',
+    '> 由 RoboATC 自动生成（§10.6-6）;回放文件与 WPILOG 见同目录导出。',
   ].join('\n');
   downloadBlob(new Blob([md], { type: 'text/markdown' }), `show-report-${timestampForFilename()}.md`);
 }
@@ -296,7 +296,7 @@ export function App() {
   const [aiOpen, setAiOpen] = useState(false);
   /** agent 面板高度（拖拽顶边把手调整;null = 满高） */
   const [aiPanelH, setAiPanelH] = useState<number | null>(() => {
-    const v = Number(localStorage.getItem('ghpaths.ai.panelH'));
+    const v = Number(localStorage.getItem('roboatc.ai.panelH'));
     return Number.isFinite(v) && v >= 280 ? v : null;
   });
   const [firstRun, setFirstRun] = useState(shouldShowFirstRun);
@@ -522,9 +522,9 @@ export function App() {
   useEffect(() => {
     const onBeforeUnload = (): void => {
       if (recorder.recording) {
-        try { localStorage.setItem('ghpaths.crash-mark', JSON.stringify({ tShowS: show.tShowSeconds, at: Date.now() })); } catch { /* */ }
+        try { localStorage.setItem('roboatc.crash-mark', JSON.stringify({ tShowS: show.tShowSeconds, at: Date.now() })); } catch { /* */ }
       } else {
-        try { localStorage.removeItem('ghpaths.crash-mark'); } catch { /* */ }
+        try { localStorage.removeItem('roboatc.crash-mark'); } catch { /* */ }
       }
     };
     if (recorder.lineCount === 0 || recorder.exported) return;
@@ -547,9 +547,9 @@ export function App() {
   const [updReady, setUpdReady] = useState(false);
   const [crashMark, setCrashMark] = useState<{ tShowS: number } | null>(() => {
     try {
-      const raw = localStorage.getItem('ghpaths.crash-mark');
+      const raw = localStorage.getItem('roboatc.crash-mark');
       if (!raw) return null;
-      localStorage.removeItem('ghpaths.crash-mark');
+      localStorage.removeItem('roboatc.crash-mark');
       return JSON.parse(raw) as { tShowS: number };
     } catch { return null; }
   });
@@ -600,7 +600,7 @@ export function App() {
         break;
       case 'file-save-bundle': {
         const bundle = {
-          type: 'ghpaths-show-bundle',
+          type: 'roboatc-show-bundle',
           v: 2,
           show: JSON.parse(editor.exportJson()),
           field: fieldMap.map,
@@ -954,7 +954,7 @@ export function App() {
                 // 演出配置整包:提取 show 给编辑器,field 走场地导入链路
                 try {
                   const v = JSON.parse(text) as { type?: string; show?: unknown; field?: unknown };
-                  if (v.type === 'ghpaths-show-bundle' && v.show) {
+                  if ((v.type === 'roboatc-show-bundle' || v.type === 'ghpaths-show-bundle') && v.show) {
                     const err = editor.loadJson(JSON.stringify(v.show));
                     if (v.field && fieldMap.importJson(JSON.stringify(v.field)) === null) {
                       setEditorMsg(err ?? S.edBundleLoaded);
@@ -1880,7 +1880,7 @@ export function App() {
               setAiPanelH(h);
             }}
             onPointerUp={() => {
-              try { localStorage.setItem('ghpaths.ai.panelH', String(aiPanelH ?? window.innerHeight)); } catch { /* */ }
+              try { localStorage.setItem('roboatc.ai.panelH', String(aiPanelH ?? window.innerHeight)); } catch { /* */ }
             }}
           >
             <span className="ai-resize-grip" />

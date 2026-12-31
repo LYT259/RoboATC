@@ -56,7 +56,7 @@ export const PT: Strings = {
   wsReadyHint: 'Mesmo com todas as etapas concluídas, confira a lista de verificação no local.',
 
   // 标题与徽章
-  appName: 'GHPaths Controle do Espetáculo',
+  appName: 'RoboATC Controle do Espetáculo',
   showNotStarted: 'Espetáculo não iniciado',
   showEnded: 'Espetáculo encerrado',
   showPaused: 'Pausado',
@@ -392,9 +392,9 @@ export const PT: Strings = {
   updInstalling: (p: number | null) => p == null ? 'Baixando…' : `Baixando ${p}%`,
   updFailed: 'Falha na atualização (offline ou serviço indisponível) — isso não impede o uso',
   updBrowserHint: 'As atualizações só funcionam no aplicativo empacotado; no modo de desenvolvimento do navegador são ignoradas',
-  frTitle: 'Bem-vindo ao GHPaths Controle do Espetáculo',
+  frTitle: 'Bem-vindo ao RoboATC Controle do Espetáculo',
   frLang: 'Idioma: por padrão segue o sistema e pode ser trocado a qualquer momento nas "Preferências" (⌘,) — a lista vem ordenada de A→Z pelo nome em inglês e cada idioma aparece na sua própria escrita',
-  frNetwork: 'Na primeira conexão com os robôs, o macOS pergunta pela permissão "Rede local" — clique em "Permitir"; se recusar sem querer, ative para o GHPaths em Ajustes do Sistema → Privacidade e Segurança → Rede local',
+  frNetwork: 'Na primeira conexão com os robôs, o macOS pergunta pela permissão "Rede local" — clique em "Permitir"; se recusar sem querer, ative para o RoboATC em Ajustes do Sistema → Privacidade e Segurança → Rede local',
   frBackends: 'Adicione a frota e gerencie as conexões na página "Robôs"; na página "Edição de trajetórias" faça pré-visualizações locais que não acionam os robôs.',
   frPreflight: 'Prepare o espetáculo pelas áreas de trabalho à esquerda e, antes de cada início, entre em "Verificação prévia" para conferir a prontidão.',
   frStart: 'Começar agora',

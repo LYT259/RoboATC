@@ -4,6 +4,10 @@
 
 User-facing version history. Format: one `## <version> (date)` section per release; the release script takes the newest section as the in-app update note.
 
+## Unreleased
+
+- **Renamed project from GHPaths to RoboATC** (ADR-0031): updated app name, packages (`@roboatc/*`), Tauri bundle (`RoboATC.app`), robot Java package (`frc.roboatc`), NT4 topic prefix (`/roboatc/`), storage keys (`roboatc.*` with automatic migration from `ghpaths.*`), and Homebrew cask (`roboatc`). Existing `ghpaths-show-bundle` files remain importable.
+
 ## 0.2.3-pre.1 (2026-09-27 — beta channel)
 
 - Maintenance build of 0.2.2 for the beta channel (update-pipeline fixes included); no additional changes

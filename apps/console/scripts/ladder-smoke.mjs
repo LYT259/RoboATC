@@ -17,8 +17,8 @@ const ok = (name, cond, detail = '') => {
 const demoShowJson = readFileSync(new URL('./fixtures/demo-show.json', import.meta.url), 'utf8');
 const browser = await launchChromium();
 const ctx = await browser.newContext({ viewport: { width: 1320, height: 900 }, colorScheme: 'dark' });
-await ctx.addInitScript(() => { localStorage.setItem('ghpaths.lang', 'zh-CN'); localStorage.setItem('ghpaths.firstrun.v1', 'done'); localStorage.setItem('ghpaths.drytest', 'on'); localStorage.setItem('ghpaths.robots.active', '[9001,9002,9003,9004,9005,9006]'); });
-await ctx.addInitScript((d) => localStorage.setItem('ghpaths.show.autosave', d), demoShowJson);
+await ctx.addInitScript(() => { localStorage.setItem('roboatc.lang', 'zh-CN'); localStorage.setItem('roboatc.firstrun.v1', 'done'); localStorage.setItem('roboatc.drytest', 'on'); localStorage.setItem('roboatc.robots.active', '[9001,9002,9003,9004,9005,9006]'); });
+await ctx.addInitScript((d) => localStorage.setItem('roboatc.show.autosave', d), demoShowJson);
 const page = await ctx.newPage();
 await page.goto('http://localhost:5173/');
 await page.locator('.rail').waitFor();
@@ -42,8 +42,8 @@ ok('第一次确认后变二次确认', btnText.includes('再次确认'), btnTex
 await btn1.click(); // 第二次确认 → 解除 + P1
 await page.waitForTimeout(400);
 ok('仪式关闭且锁已解除', (await page.locator('header .badge.dry-badge').count()) === 0);
-ok('解除即入 P1', (await page.evaluate(() => localStorage.getItem('ghpaths.ladder'))) === 'P1');
-ok('仪式事件入审计环', (await page.evaluate(() => JSON.parse(localStorage.getItem('ghpaths.ladder.log') ?? '[]')[0]?.event)) === 'ceremony');
+ok('解除即入 P1', (await page.evaluate(() => localStorage.getItem('roboatc.ladder'))) === 'P1');
+ok('仪式事件入审计环', (await page.evaluate(() => JSON.parse(localStorage.getItem('roboatc.ladder.log') ?? '[]')[0]?.event)) === 'ceremony');
 
 // ---- 2. Preflight 档位 + 升档 ----
 await page.locator('.workspace-nav .rail-btn', { hasText: '开演检查' }).click(); // Workspace 六页导航
@@ -58,7 +58,7 @@ await page.getByRole('button', { name: '确认升档' }).click();
 await page.waitForTimeout(300);
 const badge2 = (await page.locator('.ladder-badge').textContent())?.trim() ?? '';
 ok('升档后 P2·25%', badge2.includes('P2') && badge2.includes('25%'), badge2);
-ok('localStorage P2', (await page.evaluate(() => localStorage.getItem('ghpaths.ladder'))) === 'P2');
+ok('localStorage P2', (await page.evaluate(() => localStorage.getItem('roboatc.ladder'))) === 'P2');
 
 // ---- 3. running 态禁升降 ----
 await page.locator('.workspace-nav .rail-btn', { hasText: '机器' }).click(); // Workspace 六页导航

@@ -13,7 +13,7 @@ const ok = (name, cond, detail = '') => {
 
 const browser = await launchChromium();
 const ctx = await browser.newContext({ viewport: { width: 1100, height: 840 } });
-await ctx.addInitScript(() => localStorage.setItem('ghpaths.lang', 'zh-CN'));
+await ctx.addInitScript(() => localStorage.setItem('roboatc.lang', 'zh-CN'));
 const page = await ctx.newPage();
 await page.goto('http://localhost:5173/');
 await page.locator('.firstrun-card').waitFor({ timeout: 5000 });
@@ -29,7 +29,7 @@ ok('reload 后不再出现（标记持久化）', (await page.locator('.firstrun
 
 // 有标记的上下文:直接不出现
 const ctx2 = await browser.newContext();
-await ctx2.addInitScript(() => { localStorage.setItem('ghpaths.lang', 'zh-CN'); localStorage.setItem('ghpaths.firstrun.v1', 'done'); });
+await ctx2.addInitScript(() => { localStorage.setItem('roboatc.lang', 'zh-CN'); localStorage.setItem('roboatc.firstrun.v1', 'done'); });
 const p2 = await ctx2.newPage();
 await p2.goto('http://localhost:5173/');
 await p2.locator('.rail').waitFor();

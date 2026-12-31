@@ -4,7 +4,7 @@
  * 上限保护：超限丢最旧（保存最近 ~30 分钟位姿量级）。
  */
 import { useCallback, useRef, useState } from 'react';
-import type { RobotHealth, RobotId, PoseSample, ShowLogRecord } from '@ghpaths/show-protocol';
+import type { RobotHealth, RobotId, PoseSample, ShowLogRecord } from '@roboatc/show-protocol';
 
 const MAX_LINES = 300_000;
 

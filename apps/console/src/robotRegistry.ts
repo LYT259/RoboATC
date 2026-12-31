@@ -4,12 +4,12 @@
  *  - 连接目标：每台独立选 模拟器(127.0.0.1) 或 真机(自填 IP,NT4 端口默认 5810)
  *  - 持久化 localStorage;「已连接」与否是会话态(useRobots enabled),初始一律离线
  */
-import { simTopology, type RobotId } from '@ghpaths/show-protocol';
+import { simTopology, type RobotId } from '@roboatc/show-protocol';
 
 export type RobotTarget = { kind: 'sim' } | { kind: 'real'; host: string; port: number };
 
-const ACTIVE_KEY = 'ghpaths.robots.active';
-const TARGET_KEY = 'ghpaths.robots.targets';
+const ACTIVE_KEY = 'roboatc.robots.active';
+const TARGET_KEY = 'roboatc.robots.targets';
 
 export const MAX_ROBOTS = simTopology.count;
 

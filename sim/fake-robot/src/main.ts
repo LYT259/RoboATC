@@ -6,7 +6,7 @@
 //
 // 运行：npm run sim [-- --count 6 --base-team 9001 --free-run]
 import { FakeRobot } from './robot.ts';
-import { simTopology } from '@ghpaths/show-protocol';
+import { simTopology } from '@roboatc/show-protocol';
 
 interface Options {
   count: number;

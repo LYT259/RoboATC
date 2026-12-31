@@ -7,13 +7,13 @@
  *
  * 恢复显示：把下面的 AI_UI_ENABLED 改成 true —— 一处生效，
  * 侧栏「智能体」按钮、AI 抽屉、偏好设置里的「AI 助手」分组同时回来。
- * 临时预览（不改代码）：浏览器控制台 `localStorage.setItem('ghpaths.ai.ui','on')`
+ * 临时预览（不改代码）：浏览器控制台 `localStorage.setItem('roboatc.ai.ui','on')`
  * 后刷新——v16/v17 冒烟正是靠这个把隐藏链路继续跑在门禁里，防止代码烂掉。
  */
 export const AI_UI_ENABLED = false;
 
 /** 本地覆盖键（仅供开发/冒烟验证，界面不提供开关）。 */
-const OVERRIDE_KEY = 'ghpaths.ai.ui';
+const OVERRIDE_KEY = 'roboatc.ai.ui';
 
 /** AI 入口是否出现在界面上。每次渲染读取,不做运行时热切（改值需刷新页面生效）。 */
 export function aiUiEnabled(): boolean {

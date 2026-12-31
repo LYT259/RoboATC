@@ -7,8 +7,8 @@
  * UI 断连/卸载时停止广播 → 机器人 750ms 内断时钟自动停（安全链一环）。
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { RobotId, ShowClockSample } from '@ghpaths/show-protocol';
-import type { RobotShowPath } from '@ghpaths/field-model';
+import type { RobotId, ShowClockSample } from '@roboatc/show-protocol';
+import type { RobotShowPath } from '@roboatc/field-model';
 import { subscribeTicks } from './tick-source';
 
 export type ShowPhase = 'idle' | 'running' | 'held';

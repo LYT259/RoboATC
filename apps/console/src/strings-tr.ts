@@ -56,7 +56,7 @@ export const TR: Strings = {
   wsReadyHint: 'Tüm hazırlıklar bitse bile gösteri öncesi listeyi sahada mutlaka denetleyin.',
 
   // 标题与徽章
-  appName: 'GHPaths Gösteri Kontrol Konsolu',
+  appName: 'RoboATC Gösteri Kontrol Konsolu',
   showNotStarted: 'Gösteri başlatılmadı',
   showEnded: 'Gösteri bitti',
   showPaused: 'Duraklatıldı',
@@ -392,9 +392,9 @@ export const TR: Strings = {
   updInstalling: (p: number | null) => p == null ? 'İndiriliyor…' : `İndiriliyor ${p}%`,
   updFailed: 'Güncelleme başarısız (çevrimdışı ya da hizmet hazır değil) — kullanım etkilenmez',
   updBrowserHint: 'Güncelleme yalnızca paketlenmiş uygulamada çalışır; tarayıcı geliştirme modunda atlanır',
-  frTitle: 'GHPaths Gösteri Kontrol Konsolu’na hoş geldiniz',
+  frTitle: 'RoboATC Gösteri Kontrol Konsolu’na hoş geldiniz',
   frLang: 'Dil: varsayılan olarak sistemle eşleşir, istediğiniz an “Tercihler”de (⌘,) değiştirebilirsiniz — liste İngilizce ada göre A→Z sıralanır ve her dil kendi adını kendi yazımıyla gösterir',
-  frNetwork: 'macOS, robotlara ilk bağlanışta “Yerel Ağ” izni sorar — “İzin Ver”e dokunun; yanlışlıkla reddederseniz Sistem Ayarları → Gizlilik ve Güvenlik → Yerel Ağ altında GHPaths için açın',
+  frNetwork: 'macOS, robotlara ilk bağlanışta “Yerel Ağ” izni sorar — “İzin Ver”e dokunun; yanlışlıkla reddederseniz Sistem Ayarları → Gizlilik ve Güvenlik → Yerel Ağ altında RoboATC için açın',
   frBackends: '“Robotlar” sayfasında filoyu ekleyin ve bağlantıları yönetin; “Yol düzenleme” sayfasında robotları hareket ettirmeyen yerel önizleme yapın.',
   frPreflight: 'Soldaki çalışma alanlarını izleyerek gösteriyi hazırlayın; her başlatmadan önce “Gösteri öncesi kontrol”e girip hazırlığı denetleyin.',
   frStart: 'Başlayın',

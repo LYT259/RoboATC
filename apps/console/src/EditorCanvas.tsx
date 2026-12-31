@@ -11,8 +11,8 @@
  * 世界→屏幕:y 翻转与 App 画布同约定;米单位,viewBox 与舞台同尺寸。
  */
 import { useEffect, useRef, useState } from 'react';
-import { DEFAULT_FOOTPRINT, DEFAULT_FIELD_MAP, stageGeofence, type FieldMap, type Show, type StageObstacle, type Waypoint } from '@ghpaths/field-model';
-import type { RobotId } from '@ghpaths/show-protocol';
+import { DEFAULT_FOOTPRINT, DEFAULT_FIELD_MAP, stageGeofence, type FieldMap, type Show, type StageObstacle, type Waypoint } from '@roboatc/field-model';
+import type { RobotId } from '@roboatc/show-protocol';
 import type { PathEditor } from './usePathEditor';
 import { useI18n } from './i18n';
 import { FieldBackdrop, FieldGrid } from './FieldBackdrop';

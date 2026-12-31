@@ -21,7 +21,7 @@
 
 - [ ] System Settings → Privacy & Security → Local Network: grant (or macOS 15.5+ subnet allowlist)
 - [ ] `sudo ./scripts/setup-aliases.sh add` (add 1 team number first to verify, then all 6)
-- [ ] If the firewall is on: allow inbound for GHPaths-related processes
+- [ ] If the firewall is on: allow inbound for RoboATC-related processes
 
 ## 4. NT4 verification
 

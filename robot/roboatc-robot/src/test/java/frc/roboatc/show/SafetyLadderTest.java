@@ -1,11 +1,11 @@
-package frc.ghpaths.show;
+package frc.roboatc.show;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
-import frc.ghpaths.Constants;
-import frc.ghpaths.show.ShowCommandReceiver.PathWaypoint;
-import frc.ghpaths.show.ShowCommandReceiver.RobotPath;
+import frc.roboatc.Constants;
+import frc.roboatc.show.ShowCommandReceiver.PathWaypoint;
+import frc.roboatc.show.ShowCommandReceiver.RobotPath;
 import java.util.List;
 import org.junit.Test;
 

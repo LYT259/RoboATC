@@ -9,7 +9,7 @@ import { launchChromium } from './smoke-browser.mjs';
 import { mkdirSync, readFileSync, statSync } from 'node:fs';
 
 const BASE = 'http://localhost:5173/';
-const OUT = '/tmp/ghpaths-export-test';
+const OUT = '/tmp/roboatc-export-test';
 mkdirSync(OUT, { recursive: true });
 
 let pass = 0, fail = 0;
@@ -23,8 +23,8 @@ const demoShowJson = readFileSync(new URL('./fixtures/demo-show.json', import.me
 const browser = await launchChromium();
 const ctx = await browser.newContext({ acceptDownloads: true });
 // 界面固定中文（顺带验证 zh-CN 持久化生效于流程文案）
-await ctx.addInitScript(() => { localStorage.setItem('ghpaths.lang', 'zh-CN'); localStorage.setItem('ghpaths.firstrun.v1', 'done'); localStorage.setItem('ghpaths.robots.active', '[9001,9002,9003,9004,9005,9006]'); });
-await ctx.addInitScript((d) => localStorage.setItem('ghpaths.show.autosave', d), demoShowJson);
+await ctx.addInitScript(() => { localStorage.setItem('roboatc.lang', 'zh-CN'); localStorage.setItem('roboatc.firstrun.v1', 'done'); localStorage.setItem('roboatc.robots.active', '[9001,9002,9003,9004,9005,9006]'); });
+await ctx.addInitScript((d) => localStorage.setItem('roboatc.show.autosave', d), demoShowJson);
 const page = await ctx.newPage();
 await page.goto(BASE);
 await page.locator('.rail').waitFor();

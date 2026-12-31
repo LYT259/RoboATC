@@ -1,10 +1,10 @@
-package frc.ghpaths.show;
+package frc.roboatc.show;
 
 import edu.wpi.first.networktables.NetworkTableInstance;
 import edu.wpi.first.networktables.PubSubOption;
 import edu.wpi.first.networktables.StringSubscriber;
-import frc.ghpaths.Constants;
-import frc.ghpaths.Robot;
+import frc.roboatc.Constants;
+import frc.roboatc.Robot;
 
 /**
  * 演出时钟消费端（show-protocol ShowClockSample 的机器人侧实现）。
@@ -57,7 +57,7 @@ public final class ShowClock {
             if (deltaS < -0.05 || deltaS > allowS) {
                 faulted = true;
                 fault = String.format("时钟跳变 %.2fs（拒绝跟踪,就地保持）", deltaS);
-                System.out.println("[ghpaths] " + fault);
+                System.out.println("[roboatc] " + fault);
                 // 锚点继续跟随（含归零样本）,arm→resetFault 时按新锚点重启
                 lastSampleTShowS = sample;
                 lastSampleLocalTime = localArrivalS;

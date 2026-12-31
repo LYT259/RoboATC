@@ -1,6 +1,6 @@
 [简体中文](./RUNBOOK.zh-CN.md) | **English**
 
-# GHPaths Show-Day Runbook (§10.8-1)
+# RoboATC Show-Day Runbook (§10.8-1)
 
 > Written for the operator on show day. Goal: follow it in order for a safe start; when something breaks, walk the decision tree.
 > First edition 2026-08-26; iterated with every rehearsal/show — tool gaps found while writing go into the gap list at the end.
@@ -12,7 +12,7 @@
 | # | Item | Action | Verify |
 |---|---|---|---|
 | 1 | Show Mac | Fully charged + power adapter | Battery ≥80% |
-| 2 | GHPaths app | Double-click to open (first install: docs/RELEASE.md, three channels) | First-run wizard appears → "Get started" |
+| 2 | RoboATC app | Double-click to open (first install: docs/RELEASE.md, three channels) | First-run wizard appears → "Get started" |
 | 3 | Network permission | macOS prompt on first robot connection → **Allow** | Preflight panel shows multi-DS ✓ |
 | 4 | Multiple IPs (real-robot mode) | `sudo ./scripts/setup-aliases.sh add` | Output shows 6 aliases OK |
 | 5 | Backup | Export the latest show bundle (editor → save bundle) to a USB stick | File on the stick |
@@ -20,7 +20,7 @@
 
 ## 2. Show-day preflight (30 minutes before)
 
-1. **Open GHPaths** → wait for backends to auto-start (green dots for "simulated robots" and "multi-DS" in the top panel)
+1. **Open RoboATC** → wait for backends to auto-start (green dots for "simulated robots" and "multi-DS" in the top panel)
 2. **Click "Preflight"** → check each item:
    - [ ] multi-DS connected ✓
    - [ ] Robots online 6/6 ✓
@@ -75,7 +75,7 @@ Top bar shows "multi-DS not connected"
 ```
 UI white screen or unresponsive
 ├── Robots have stopped themselves (clock loss >750 ms → full stop — safety chain guarantees it)
-├── Reopen GHPaths → edits auto-recover (localStorage autosave)
+├── Reopen RoboATC → edits auto-recover (localStorage autosave)
 ├── Preflight → re-arm → resume from the current segment (time does not rewind)
 └── Data was recorded in memory in real time; if unexported after restart → intercept prompt → export
 ```
