@@ -17,6 +17,75 @@ if (configuredTeamNumber <= 0) {
     throw new GradleException("teamNumber 必须为正整数，当前值: ${configuredTeamNumber}")
 }
 
+// 可选单一部署目标覆盖：-PdeployHost=<IP|hostname>（如 -PdeployHost=10.88.10.2 或 -PdeployHost=172.22.11.2）。
+// 不传时 100% 保持 GradleRIO 默认探测行为；传入时严格校验并把 roboRIO 部署地址锁定为唯一目标。
+def validateDeployHost = { Object rawValue ->
+    if (rawValue == null) {
+        throw new GradleException("deployHost 不能为空；示例：-PdeployHost=10.88.10.2 或 -PdeployHost=172.22.11.2")
+    }
+    String host = rawValue.toString()
+    if (host.isEmpty() || host.trim().isEmpty()) {
+        throw new GradleException("deployHost 不能为空字符串或纯空白；示例：-PdeployHost=10.88.10.2 或 -PdeployHost=172.22.11.2")
+    }
+    if (host.length() > 253) {
+        throw new GradleException("deployHost 长度超限（最大 253 字符），当前长度: ${host.length()}")
+    }
+    // 仅允许 ASCII 字母、数字、点与短横线；严禁空白、控制字符、端口冒号、@、/、引号、shell 元字符等
+    if (!(host ==~ '^[A-Za-z0-9.-]+$')) {
+        throw new GradleException("deployHost 含空白或非法字符: '${host}'（仅接受 IPv4 或 RFC 1123 主机名，如 10.88.10.2 / 172.22.11.2）")
+    }
+    if (host.startsWith(".") || host.endsWith(".") || host.contains("..")) {
+        throw new GradleException("deployHost 格式非法（含首尾点或连续点）: '${host}'")
+    }
+
+    String[] labels = host.split("\\.", -1)
+    boolean allNumericLabels = labels.every { it ==~ '^[0-9]+$' }
+    if (allNumericLabels) {
+        if (labels.length != 4) {
+            throw new GradleException("deployHost 不是合法的 4 段 IPv4 地址: '${host}'")
+        }
+        int[] octets = new int[4]
+        for (int i = 0; i < 4; i++) {
+            String part = labels[i]
+            if (!(part ==~ '^(0|[1-9][0-9]{0,2})$')) {
+                throw new GradleException("deployHost IPv4 段含非法前导零或格式错误: '${host}'")
+            }
+            int val = Integer.parseInt(part)
+            if (val < 0 || val > 255) {
+                throw new GradleException("deployHost IPv4 段超出 0..255 范围: '${host}'")
+            }
+            octets[i] = val
+        }
+        if ((octets[0] == 0 && octets[1] == 0 && octets[2] == 0 && octets[3] == 0)
+                || (octets[0] == 255 && octets[1] == 255 && octets[2] == 255 && octets[3] == 255)) {
+            throw new GradleException("deployHost 不允许使用全零或广播地址: '${host}'")
+        }
+        return host
+    }
+
+    // 非全数字时按 RFC 1123 主机名校验
+    for (String label : labels) {
+        if (!(label ==~ '^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$')) {
+            throw new GradleException("deployHost 主机名标签非法: '${host}'")
+        }
+    }
+    if (labels.length == 1) {
+        if (!(labels[0] ==~ '.*[A-Za-z].*')) {
+            throw new GradleException("deployHost 单标签主机名必须包含字母: '${host}'")
+        }
+    } else {
+        String tld = labels[labels.length - 1]
+        if (!(tld ==~ '^[A-Za-z]{2,63}$')) {
+            throw new GradleException("deployHost 末级标签非法（若为 IPv4 请检查数字拼写）: '${host}'")
+        }
+    }
+    return host
+}
+
+def configuredDeployHost = project.hasProperty("deployHost")
+        ? validateDeployHost(project.property("deployHost"))
+        : null
+
 // 构建期注入 BuildConfig.TEAM_NUMBER，消除 gradle.properties 与 Constants.java 双写漂移
 def generatedConfigDir = layout.buildDirectory.dir("generated/sources/roboatc/java/main")
 def generateTeamConfig = tasks.register("generateTeamConfig") {
@@ -49,17 +118,167 @@ sourceSets {
 //（无全局 artifacts 块）;FRC artifact 类型注册在各 target 自己的 artifacts 容器上——
 // 因此用 target.artifacts.create(name, Class)（2026 线无 roboRIO()/frcJava() 糖方法,
 // 2026.1.1 + Gradle 8.11 下实验验证,EXP 见工程日志 2026.8.21）
-def deployArtifact = deploy.targets.create("roborio", edu.wpi.first.gradlerio.deploy.roborio.RoboRIO) {
+def roborioTarget = deploy.targets.create("roborio", edu.wpi.first.gradlerio.deploy.roborio.RoboRIO) {
     team = configuredTeamNumber
-}.artifacts.create("robotJava", edu.wpi.first.gradlerio.deploy.roborio.FRCJavaArtifact)
+    if (configuredDeployHost != null) {
+        // GradleRIO 2026.1.1 RoboRIO.setTeam 会注册 6 个 SshDeployLocation + 1 个 DSDeployLocation("ds")；
+        // RoboRIO.setAddresses 亦会追加 "ds"。显式传入 -PdeployHost 时清空全部 locations 并只注册单一
+        // SshDeployLocation，彻底排除未连接地址（如仅插 LAN 时的 172.22.11.2）在 VPN TUN 下假通干扰 SSH 部署。
+        locations.clear()
+        addAddress(configuredDeployHost)
+    }
+}
+def deployArtifact = roborioTarget.artifacts.create("robotJava", edu.wpi.first.gradlerio.deploy.roborio.FRCJavaArtifact)
+
+// 纯只读描述 DeployLocation（先判 DSDeployLocation，绝不调用其会连接 localhost:1742 的 getAddress()）
+def describeDeployLocation = { edu.wpi.first.deployutils.deploy.target.location.DeployLocation loc ->
+    if (loc instanceof edu.wpi.first.gradlerio.deploy.roborio.DSDeployLocation) {
+        return [
+            name: loc.name,
+            type: "DSDeployLocation",
+            user: loc.user,
+            address: "<dynamic-ds-1742>",
+            ipv6: loc.ipv6,
+        ]
+    }
+    if (loc instanceof edu.wpi.first.deployutils.deploy.target.location.SshDeployLocation) {
+        return [
+            name: loc.name,
+            type: "SshDeployLocation",
+            user: loc.user,
+            address: loc.address,
+            ipv6: loc.ipv6,
+        ]
+    }
+    return [
+        name: loc.name,
+        type: loc.class.simpleName,
+        user: "",
+        address: loc.friendlyString(),
+        ipv6: false,
+    ]
+}
+
+// 配置期 fail-closed 断言：传入 -PdeployHost 时确保部署目标已被锁定为唯一指定 SshDeployLocation
+def resolvedDeployLocations = roborioTarget.locations.collect { describeDeployLocation(it) }
+if (configuredDeployHost != null) {
+    if (resolvedDeployLocations.size() != 1
+            || resolvedDeployLocations[0].type != "SshDeployLocation"
+            || resolvedDeployLocations[0].name != configuredDeployHost
+            || resolvedDeployLocations[0].address != configuredDeployHost) {
+        throw new GradleException(
+            "deployHost 锁定断言失败：期望唯一 SshDeployLocation(${configuredDeployHost})，实际: ${resolvedDeployLocations}"
+        )
+    }
+}
 
 // 部署静态文件（src/main/deploy → roboRIO）——Phase 2 放路径文件
 deploy.targets.roborio.artifacts.create("deployFiles", edu.wpi.first.deployutils.deploy.artifact.FileTreeArtifact) {
     files = project.fileTree("src/main/deploy")
 }
 
+// 纯只读核验任务：离线打印最终解析后的 roboRIO deploy locations（零网络 I/O，不触碰真机）
+tasks.register("printDeployLocations") {
+    group = "verification"
+    description = "只读打印 roboRIO 最终解析的部署目标地址列表（完全离线，不连接真机）"
+    doLast {
+        def liveLocations = roborioTarget.locations.collect { describeDeployLocation(it) }
+        println "teamNumber=${configuredTeamNumber}"
+        println "deployHostOverride=${configuredDeployHost ?: '<default>'}"
+        println "roborio.team=${roborioTarget.team}"
+        println "roborio.locations.count=${liveLocations.size()}"
+        liveLocations.eachWithIndex { loc, idx ->
+            println "  [${idx}] name=${loc.name} type=${loc.type} user=${loc.user} address=${loc.address} ipv6=${loc.ipv6}"
+        }
+    }
+}
+
+// 离线自检 -PdeployHost 校验函数（正反例全覆盖，不依赖外部包）
+def verifyDeployHostValidation = tasks.register("verifyDeployHostValidation") {
+    group = "verification"
+    description = "离线自检 -PdeployHost 参数校验规则（正/反例）"
+    doLast {
+        def validCases = [
+            "10.88.10.2",
+            "172.22.11.2",
+            "192.168.1.2",
+            "127.0.0.1",
+            "roborio-8810-FRC.local",
+            "roborio-8810-FRC.lan",
+            "roborio-8810-FRC.frc-field.local",
+            "roborio-8810-FRC",
+        ]
+        validCases.each { host ->
+            def validated = validateDeployHost(host)
+            if (validated != host) {
+                throw new GradleException("校验正例异常：期望 '${host}'，实际 '${validated}'")
+            }
+        }
+
+        def invalidCases = [
+            null,
+            "",
+            " ",
+            "   ",
+            "\t",
+            " 10.88.10.2",
+            "10.88.10.2 ",
+            "10.88.10.2 172.22.11.2",
+            "10.88.10.2\n",
+            "10.88.10.256",
+            "999.999.999.999",
+            "10.88.10",
+            "10.88.10.2.1",
+            "10.088.10.2",
+            "0.0.0.0",
+            "255.255.255.255",
+            "12345",
+            "10.88.10.2a",
+            "10.88.10.2:22",
+            "admin@10.88.10.2",
+            "http://10.88.10.2",
+            "10.88.10.2/24",
+            "10.88.10.2;id",
+            "::1",
+            "-bad.local",
+            "bad-.local",
+            "bad..local",
+            ".10.88.10.2",
+            "10.88.10.2.",
+            ("a" * 64) + ".local",
+            (("a" * 50) + ".") * 5 + "local",
+        ]
+        invalidCases.each { bad ->
+            boolean rejected = false
+            try {
+                validateDeployHost(bad)
+            } catch (GradleException expected) {
+                rejected = true
+            }
+            if (!rejected) {
+                throw new GradleException("校验反例未拦截：'${bad}'")
+            }
+        }
+    }
+}
+
 wpi.java.configureExecutableTasks(jar)
 wpi.java.configureTestTasks(test)
+
+tasks.named("test") {
+    dependsOn(verifyDeployHostValidation)
+    def serializedLocations = resolvedDeployLocations.collect {
+        "${it.type}|${it.name}|${it.address}|${it.user}|${it.ipv6}"
+    }.join(",")
+    inputs.property("roboatc.test.teamNumber", configuredTeamNumber.toString())
+    inputs.property("roboatc.test.deployHost", configuredDeployHost ?: "")
+    inputs.property("roboatc.test.roborioTeam", roborioTarget.team.toString())
+    inputs.property("roboatc.test.deployLocations", serializedLocations)
+    systemProperty("roboatc.test.teamNumber", configuredTeamNumber.toString())
+    systemProperty("roboatc.test.deployHost", configuredDeployHost ?: "")
+    systemProperty("roboatc.test.roborioTeam", roborioTarget.team.toString())
+    systemProperty("roboatc.test.deployLocations", serializedLocations)
+}
 
 // 依赖（vendordeps 由 GradleRIO 按 vendordeps/ 目录自动加载）
 dependencies {
