@@ -34,10 +34,10 @@ function shellQuote(val: string): string {
 }
 
 /**
- * 为已刷 FRC OpenWrt 固件的 OM5P 生成确定性 UCI 配置命令序列。
- *  - 设置 LAN 网桥 IP 为 10.TE.AM.1 / 255.255.255.0
- *  - 配置无线模式（2.4GHz AP / 5GHz AP / Bridge）、SSID（默认队号）、WPA2-PSK
- *  - 可选开启 FRC 标准 4 Mbps 出口限速规则
+ * 为已刷 FRC OpenWrt 固件的 OM5P（OM5P-AN / OM5P-AC v1 / OM5P-AC v2）生成确定性 UCI 配置命令序列。
+ *  - OM5P-AN 为单射频芯片（仅 radio0，通过 hwmode 切换 11g/11a）
+ *  - OM5P-AC / OM5P-AC v2 为双射频芯片（radio0=2.4GHz、radio1=5GHz）
+ *  - 设置 LAN 网桥 IP 为 10.TE.AM.1 / 255.255.255.0，SSID、WPA2-PSK 与可选 FRC 4 Mbps 限速
  */
 export function generateOm5pUciScript(req: Om5pFlashRequest): {
   ssid: string;
@@ -45,13 +45,16 @@ export function generateOm5pUciScript(req: Om5pFlashRequest): {
   commands: string[];
 } {
   const subnet = teamToSubnet(req.teamNumber);
+  const subModel = req.subModel ?? 'OM5P-AN';
   const mode = req.om5pMode ?? 'ap24';
   const ssid =
     mode === 'bridge' && req.bridgeSsid?.trim()
       ? req.bridgeSsid.trim()
       : String(req.teamNumber);
   const wpaKey = (req.wpaKey ?? '').trim();
-  const radioDevice = mode === 'ap5' ? 'radio1' : 'radio0';
+  // OM5P-AN 只有单射频 radio0；OM5P-AC / AC v2 为双射频（5 GHz 在 radio1）
+  const radioDevice = subModel === 'OM5P-AN' ? 'radio0' : mode === 'ap5' ? 'radio1' : 'radio0';
+  const hwMode = mode === 'ap5' ? '11a' : '11g';
   const wifiMode = mode === 'bridge' ? 'sta' : 'ap';
   const limitEnabled = req.bandwidthLimit4Mbps ?? true;
 
@@ -59,6 +62,7 @@ export function generateOm5pUciScript(req: Om5pFlashRequest): {
     `uci set network.lan.ipaddr=${shellQuote(subnet.radioIp)}`,
     `uci set network.lan.netmask=${shellQuote(subnet.netmask)}`,
     `uci set wireless.${radioDevice}.disabled='0'`,
+    ...(subModel === 'OM5P-AN' ? [`uci set wireless.radio0.hwmode=${shellQuote(hwMode)}`] : []),
     `uci set wireless.@wifi-iface[0].device=${shellQuote(radioDevice)}`,
     `uci set wireless.@wifi-iface[0].mode=${shellQuote(wifiMode)}`,
     `uci set wireless.@wifi-iface[0].ssid=${shellQuote(ssid)}`,
@@ -102,23 +106,31 @@ export async function probeOm5pHost(
           let fw: string | undefined;
           let team: number | undefined;
           let mode: string | undefined;
-          let sub = 'OM5P-AN/AC';
+          let sub: 'OM5P-AN' | 'OM5P-AC' | 'OM5P-AC-v2' | undefined;
+          let subLabel = 'OM5P-AN/AC';
           try {
             const obj = JSON.parse(res.body) as Record<string, unknown>;
             raw = obj;
             if (typeof obj.firmwareVersion === 'string') fw = obj.firmwareVersion;
             if (typeof obj.teamNumber === 'number') team = obj.teamNumber;
             if (typeof obj.mode === 'string') mode = obj.mode;
-            if (typeof obj.subModel === 'string') sub = obj.subModel;
+            if (typeof obj.subModel === 'string') {
+              subLabel = obj.subModel;
+              if (obj.subModel === 'OM5P-AN' || obj.subModel === 'OM5P-AC' || obj.subModel === 'OM5P-AC-v2') {
+                sub = obj.subModel;
+              }
+            }
           } catch {
-            if (/om5p-ac/i.test(res.body)) sub = 'OM5P-AC';
-            else if (/om5p-an/i.test(res.body)) sub = 'OM5P-AN';
+            if (/om5p[-_ ]?ac[-_ ]?v2/i.test(res.body)) { sub = 'OM5P-AC-v2'; subLabel = 'OM5P-AC v2'; }
+            else if (/om5p[-_ ]?ac/i.test(res.body)) { sub = 'OM5P-AC'; subLabel = 'OM5P-AC'; }
+            else if (/om5p[-_ ]?an/i.test(res.body)) { sub = 'OM5P-AN'; subLabel = 'OM5P-AN'; }
           }
           return {
             model: 'om5p',
+            om5pSubModel: sub,
             host: base,
             confidence: 'verified',
-            hardwareLabel: `OpenMesh ${sub}`,
+            hardwareLabel: `OpenMesh ${subLabel}`,
             firmwareVersion: fw,
             currentTeam: team,
             currentMode: mode,
@@ -332,6 +344,12 @@ export async function runOm5pFlashJob(
       throw new Error('未检测到在线 OM5P；若设备为出厂原厂固件或变砖状态，请勾选“裸机 Bootloader 刷写”');
     }
     ctx.setDetected(detected);
+    if (detected.om5pSubModel && detected.om5pSubModel !== subModel) {
+      ctx.stepError('probe', `在线设备为 ${detected.om5pSubModel}，与当前所选 ${subModel} 冲突！`);
+      throw new Error(
+        `硬性防呆拦截：检测到连接的实际设备为 OpenMesh ${detected.om5pSubModel}，与当前选择的 ${subModel} 不符，已中止固件刷写以防 Bootloader / 射频不兼容变砖！`,
+      );
+    }
     ctx.stepDone('probe', `${detected.hardwareLabel} @ ${detected.host}`);
 
     ctx.stepStart('apply', '上传固件镜像并触发 OpenWrt sysupgrade（严禁断电！）…');

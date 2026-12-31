@@ -1,23 +1,25 @@
 /**
- * mockRadios — 四款 Radio 进程内真实 HTTP 协议模拟器（ADR-0005 硬件无关开发闭环）。
+ * mockRadios — 五类 Radio 进程内真实 HTTP 协议模拟器（ADR-0005 硬件无关开发闭环）。
  *
  * 用于无真机单元测试、开发调试与 Playwright GUI 冒烟：
  *  - vh109:       模拟 Vivid-Hosting VH-109 V1.5（/status、/configuration、/firmware + SHA-256 校验）
- *  - wcp-v2:      模拟 WCP Robot Radio V2 WCP-2212（/status 带 WCP-2212 硬件标识、/configuration、/firmware）
+ *  - wcp-v2:      模拟 WCP Robot Radio V2 全球版 WCP-2212（2.4/5/6 GHz）
+ *  - wcp-v2-cn:   模拟 WCP Robot Radio V2 中国区版 WCP-2806（5 GHz + 2.4 GHz，默认禁用 6 GHz）
  *  - cudy-tr1200: 模拟 Cudy TR1200 LuCI（登录 sysauth + token、quicksetup、LAN IP、ARP 表含 00:80:2F:17:AC:C7、
  *                 IP/MAC Binding，并支持模拟“首次绑定未生效 → 自动重开 DHCP 恢复”场景！）
- *  - om5p:        模拟 OpenMesh OM5P-AN / OM5P-AC OpenWrt HTTP 配置与 sysupgrade 接口
+ *  - om5p:        模拟 OpenMesh OM5P-AN / OM5P-AC / OM5P-AC-v2 OpenWrt HTTP 配置与 sysupgrade 接口
  */
 import { createHash } from 'node:crypto';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import type { RadioModelId } from './types.ts';
+import type { Om5pSubModel, RadioModelId, VividPrimaryBand } from './types.ts';
 
 export interface MockRadioState {
   activeModel: RadioModelId;
-  // Vivid (VH-109 / WCP V2)
+  // Vivid (VH-109 / WCP V2 Global / WCP V2 CN)
   vividTeam: number;
   vividMode: string;
+  vividBand: VividPrimaryBand;
   vividFirmware: string;
   vividWpa6: string;
   vividWpa24: string;
@@ -38,7 +40,7 @@ export interface MockRadioState {
   cudyToken: string;
   cudyFirmwareVersion: string;
   // OM5P
-  om5pSubModel: 'OM5P-AN' | 'OM5P-AC';
+  om5pSubModel: Om5pSubModel;
   om5pTeam: number;
   om5pMode: string;
   om5pSsid: string;
@@ -104,10 +106,11 @@ export async function startMockRadioServer(
     activeModel: initialModel,
     vividTeam: 8810,
     vividMode: 'TEAM_ROBOT_RADIO',
+    vividBand: initialModel === 'wcp-v2-cn' ? '5GHz' : '6GHz',
     vividFirmware: '2.0.1',
     vividWpa6: '',
     vividWpa24: '',
-    vividChannel: 5,
+    vividChannel: initialModel === 'wcp-v2-cn' ? 149 : 5,
     cudyAdminPassword: 'admin',
     cudySsid5g: 'Cudy-5G-Default',
     cudyWifiPassword: '',
@@ -140,11 +143,20 @@ export async function startMockRadioServer(
     };
 
     try {
-      // ---- 1) VH-109 & WCP V2 ----
-      if (state.activeModel === 'vh109' || state.activeModel === 'wcp-v2') {
+      // ---- 1) VH-109 & WCP V2 Global (WCP-2212) & WCP V2 China (WCP-2806) ----
+      if (state.activeModel === 'vh109' || state.activeModel === 'wcp-v2' || state.activeModel === 'wcp-v2-cn') {
         if (method === 'GET' && urlPath === '/status') {
+          const isCn = state.activeModel === 'wcp-v2-cn';
+          const isV2 = state.activeModel === 'wcp-v2' || isCn;
           sendJson(200, {
-            hardware: state.activeModel === 'wcp-v2' ? 'WCP-2212 Radio V2' : 'VH-109 v1.5',
+            hardware: isCn
+              ? 'WCP-2806 Radio V2 (CN)'
+              : isV2
+                ? 'WCP-2212 Radio V2'
+                : 'VH-109 v1.5',
+            region: isCn ? 'CN' : 'GLOBAL',
+            sixGhzEnabled: !isCn,
+            band: state.vividBand,
             version: state.vividFirmware,
             status: state.vividMode,
             teamNumber: state.vividTeam,
@@ -159,10 +171,16 @@ export async function startMockRadioServer(
           const body = JSON.parse(buf.toString('utf8')) as Record<string, unknown>;
           if (typeof body.teamNumber === 'number') state.vividTeam = body.teamNumber;
           if (typeof body.mode === 'string') state.vividMode = body.mode;
+          if (body.band === '5GHz' || body.band === '6GHz') state.vividBand = body.band;
           if (typeof body.wpaKey6 === 'string') state.vividWpa6 = body.wpaKey6;
           if (typeof body.wpaKey24 === 'string') state.vividWpa24 = body.wpaKey24;
           if (typeof body.channel === 'number') state.vividChannel = body.channel;
-          sendJson(200, { ok: true, applied: state.vividMode, teamNumber: state.vividTeam });
+          sendJson(200, {
+            ok: true,
+            applied: state.vividMode,
+            band: state.vividBand,
+            teamNumber: state.vividTeam,
+          });
           return;
         }
         if (method === 'POST' && urlPath === '/firmware') {
@@ -310,7 +328,11 @@ export async function startMockRadioServer(
         if (method === 'POST' && urlPath === '/om5p/configure') {
           const buf = await readBodyBuffer(req);
           const body = JSON.parse(buf.toString('utf8')) as Record<string, unknown>;
-          if (body.subModel === 'OM5P-AN' || body.subModel === 'OM5P-AC') {
+          if (
+            body.subModel === 'OM5P-AN' ||
+            body.subModel === 'OM5P-AC' ||
+            body.subModel === 'OM5P-AC-v2'
+          ) {
             state.om5pSubModel = body.subModel;
           }
           if (typeof body.teamNumber === 'number') state.om5pTeam = body.teamNumber;
@@ -354,6 +376,13 @@ export async function startMockRadioServer(
     state,
     setActiveModel(model: RadioModelId) {
       state.activeModel = model;
+      if (model === 'wcp-v2-cn') {
+        state.vividBand = '5GHz';
+        state.vividChannel = 149;
+      } else if (model === 'vh109' || model === 'wcp-v2') {
+        state.vividBand = '6GHz';
+        state.vividChannel = 5;
+      }
     },
     close: () =>
       new Promise<void>((resolve, reject) => {

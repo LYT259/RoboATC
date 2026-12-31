@@ -5,7 +5,7 @@
  * - 纯数学队号网段/Cudy 默认参数预览与 @roboatc/radio-flasher 保持逐字节口径一致
  */
 
-export type RadioModelId = 'om5p' | 'vh109' | 'wcp-v2' | 'cudy-tr1200';
+export type RadioModelId = 'om5p' | 'vh109' | 'wcp-v2' | 'wcp-v2-cn' | 'cudy-tr1200';
 
 export interface SavedRadioRecord {
   model: RadioModelId;
@@ -31,7 +31,7 @@ export function loadRadioProfiles(): Record<number, SavedRadioRecord> {
       const rec = v as Partial<SavedRadioRecord>;
       if (
         rec.model &&
-        ['om5p', 'vh109', 'wcp-v2', 'cudy-tr1200'].includes(rec.model) &&
+        ['om5p', 'vh109', 'wcp-v2', 'wcp-v2-cn', 'cudy-tr1200'].includes(rec.model) &&
         typeof rec.label === 'string'
       ) {
         out[team] = {
@@ -114,6 +114,7 @@ export function previewCudyDefaults(team: number, groupPrefix: string): {
 export const RADIO_MODEL_SHORT: Record<RadioModelId, string> = {
   om5p: 'OM5P',
   vh109: 'VH-109',
-  'wcp-v2': 'WCP V2',
+  'wcp-v2': 'WCP V2 (2212)',
+  'wcp-v2-cn': 'WCP V2 CN (2806)',
   'cudy-tr1200': 'Cudy TR1200',
 };

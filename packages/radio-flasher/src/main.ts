@@ -2,7 +2,7 @@
  * main — `@roboatc/radio-flasher` 独立进程 / Tauri sidecar 入口。
  *
  * 用法：
- *   node src/main.ts [--port 5898] [--mock] [--mock-model vh109|wcp-v2|om5p|cudy-tr1200]
+ *   node src/main.ts [--port 5898] [--mock] [--mock-model vh109|wcp-v2|wcp-v2-cn|om5p|cudy-tr1200]
  * 环境变量：
  *   ROBOATC_RADIO_PORT=5898
  *   ROBOATC_RADIO_MOCK=1
@@ -29,7 +29,7 @@ function parseArgs(argv: string[]): {
       mockMode = true;
     } else if (a === '--mock-model' && argv[i + 1]) {
       const m = argv[++i] as RadioModelId;
-      if (['om5p', 'vh109', 'wcp-v2', 'cudy-tr1200'].includes(m)) {
+      if (['om5p', 'vh109', 'wcp-v2', 'wcp-v2-cn', 'cudy-tr1200'].includes(m)) {
         initialMockModel = m;
       }
     }

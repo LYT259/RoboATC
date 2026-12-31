@@ -108,8 +108,8 @@ try {
   );
   ok('工作台连接本地 radio-flasher 服务在线', true);
 
-  // 2) 四款机型卡片齐全
-  for (const id of ['om5p', 'vh109', 'wcp-v2', 'cudy-tr1200']) {
+  // 2) 五类机型卡片齐全（含 WCP V2 全球版 WCP-2212 与中国区版 WCP-2806）
+  for (const id of ['om5p', 'vh109', 'wcp-v2', 'wcp-v2-cn', 'cudy-tr1200']) {
     const visible = await page.isVisible(`[data-testid="rf-model-${id}"]`);
     ok(`显示机型卡片 ${id}`, visible);
   }
@@ -157,7 +157,50 @@ try {
   );
   await page.click('[data-testid="rf-fw-start-btn"]');
   await page.waitForSelector('[data-testid="rf-job-state"][data-job-model="wcp-v2"].ok', { timeout: 10000 });
-  ok('WCP V2 固件 SHA-256 核验与一键升级成功', true);
+  ok('WCP V2 全球版固件 SHA-256 核验与一键升级成功', true);
+
+  // 4b) 切 Mock 到 WCP V2 中国区版 (WCP-2806)：自动识别 CN、默认锁 5 GHz、拦截 WCP-2212 全球固件、通过 WCP-2806 配置与升级
+  await page.click('[data-testid="rf-tab-configure"]');
+  await page.selectOption('[data-testid="rf-mock-select"]', 'wcp-v2-cn');
+  await page.click('[data-testid="rf-detect-btn"]');
+  await page.waitForFunction(
+    () => document.querySelector('[data-testid="rf-detected-info"]')?.textContent?.includes('WCP-2806'),
+    { timeout: 8000 },
+  );
+  const cnNoticeVisible = await page.isVisible('[data-testid="rf-cn-notice"]');
+  const cnBandVal = await page.inputValue('[data-testid="rf-vivid-band"]');
+  const cnBandDisabled = await page.isDisabled('[data-testid="rf-vivid-band"]');
+  ok(
+    '自动识别 WCP-2806 中国区版并默认锁定 5 GHz 合规频段',
+    Boolean(cnNoticeVisible && cnBandVal === '5GHz' && cnBandDisabled),
+    `notice=${cnNoticeVisible} band=${cnBandVal} disabled=${cnBandDisabled}`,
+  );
+
+  await page.fill('[data-testid="rf-team-input"]', '8810');
+  await page.fill('[data-testid="rf-wpa6-input"]', 'Cn5GKey2026');
+  await page.click('[data-testid="rf-start-btn"]');
+  await page.waitForSelector('[data-testid="rf-job-state"][data-job-model="wcp-v2-cn"][data-job-op="configure"].ok', { timeout: 10000 });
+  ok('WCP-2806 中国区版 5 GHz 一键配网成功', true);
+
+  await page.click('[data-testid="rf-tab-firmware"]');
+  await page.setInputFiles('[data-testid="rf-fw-file-input"]', goodV2File);
+  await page.waitForSelector('[data-testid="rf-fw-inspect"]', { timeout: 8000 });
+  const cnGlobalBlocked = (await page.getAttribute('[data-testid="rf-fw-inspect"]', 'class'))?.includes('bad');
+  ok('WCP-2806 中国区版硬拦 WCP-2212 全球版专属固件', Boolean(cnGlobalBlocked));
+
+  const goodCnFile = join(tmpDir, 'WCP-2806_CN_2.3.1.img.enc');
+  const cnBuf = Buffer.from('wcp-2806-cn-valid-image-bytes');
+  writeFileSync(goodCnFile, cnBuf);
+  const cnSha = createHash('sha256').update(cnBuf).digest('hex');
+  await page.fill('[data-testid="rf-sha-input"]', cnSha);
+  await page.setInputFiles('[data-testid="rf-fw-file-input"]', goodCnFile);
+  await page.waitForFunction(
+    () => document.querySelector('[data-testid="rf-fw-inspect"]')?.classList.contains('ok'),
+    { timeout: 8000 },
+  );
+  await page.click('[data-testid="rf-fw-start-btn"]');
+  await page.waitForSelector('[data-testid="rf-job-state"][data-job-model="wcp-v2-cn"][data-job-op="firmware"].ok', { timeout: 10000 });
+  ok('WCP-2806 中国区版固件 SHA-256 核验与一键升级成功', true);
 
   // 5) Cudy AC1200 (TR1200)：5 位队号 12288 → 10.122.88.1/2 实时预览 + 一键全自动配网 + 00:80:2F 绑定
   await page.click('[data-testid="rf-tab-configure"]');
@@ -182,15 +225,22 @@ try {
   const guideText = await page.textContent('[data-testid="rf-guide-view"]');
   ok('内置 Cudy TR1200 接线与 DHCP 重开排障手册可见', Boolean(guideText && guideText.includes('LAN')));
 
-  // 6) OpenMesh OM5P 一键配置 + 刷完回写机器人档案
+  // 6) OpenMesh OM5P（验证 OM5P-AN / OM5P-AC / OM5P-AC-v2 三选项 + 一键配置 + 刷完回写机器人档案）
   await page.click('[data-testid="rf-tab-configure"]');
   await page.selectOption('[data-testid="rf-mock-select"]', 'om5p');
   await page.click('[data-testid="rf-model-om5p"]');
+  const om5pOpts = await page.$$eval('[data-testid="rf-om5p-sub"] option', (els) => els.map((e) => e.getAttribute('value')));
+  ok(
+    'OpenMesh OM5P 下拉完整支持 OM5P-AN / OM5P-AC / OM5P-AC-v2 三款白色子型号',
+    om5pOpts.includes('OM5P-AN') && om5pOpts.includes('OM5P-AC') && om5pOpts.includes('OM5P-AC-v2'),
+    om5pOpts.join(','),
+  );
+  await page.selectOption('[data-testid="rf-om5p-sub"]', 'OM5P-AC-v2');
   await page.fill('[data-testid="rf-team-input"]', '9001');
   await page.fill('[data-testid="rf-om5p-wpa"]', 'Om5pTeam9001');
   await page.click('[data-testid="rf-start-btn"]');
   await page.waitForSelector('[data-testid="rf-job-state"][data-job-model="om5p"][data-job-team="9001"].ok', { timeout: 10000 });
-  ok('OpenMesh OM5P 一键 UCI 配置成功', true);
+  ok('OpenMesh OM5P-AC v2 一键 UCI 配置成功', true);
 
   const savedRadio = await page.evaluate(() => localStorage.getItem('roboatc.robots.radios'));
   ok('刷写结果已持久化回写至机器人 Radio 硬件档案', Boolean(savedRadio && savedRadio.includes('9001') && savedRadio.includes('om5p')));

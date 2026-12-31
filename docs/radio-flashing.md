@@ -10,9 +10,10 @@ RoboATC includes a built-in single-radio programming and firmware upgrade workbe
 
 | Radio | Model ID | Default Management IP | One-Click Configuration | Firmware Upgrade |
 |---|---|---|---|---|
-| **OpenMesh OM5P** (`OM5P-AN` / `OM5P-AC`, white) | `om5p` | `192.168.1.1` / `10.TE.AM.1` | OpenWrt UCI over HTTP / SSH / Telnet (`2.4G AP`, `5G AP`, `Bridge`, 4 Mbps limit) | Online `.bin` `sysupgrade` (`AN`/`AC` guard) or user-installed external `ap51-flash` CLI (no GPL code bundled) |
-| **Vivid-Hosting VH-109** (black Wi-Fi 6E V1 / V1.5) | `vh109` | `192.168.69.1` / `radio.local` | Official REST API (`TEAM_ROBOT_RADIO`, `TEAM_ACCESS_POINT`, `NO_BRIDGE`) | `.img.enc` upload + SHA-256 + strict V1/V2 mismatch guard |
-| **WCP Robot Radio V2** (`WCP-2212`) | `wcp-v2` | `192.168.69.1` / `radio.local` | Official Vivid-Hosting REST API + V2 hardware verification | `.img.enc` upload + SHA-256 + strict V1/V2 mismatch guard |
+| **OpenMesh OM5P** (white: `OM5P-AN` single-radio 802.11n, `OM5P-AC` v1 dual-radio 802.11ac, `OM5P-AC v2` signed U-Boot) | `om5p` | `192.168.1.1` / `10.TE.AM.1` | OpenWrt UCI over HTTP / SSH / Telnet (`2.4G AP`, `5G AP`, `Bridge`, 4 Mbps limit; accurate `radio0` vs `radio1` mapping) | Online `.bin` `sysupgrade` (3-way `AN` / `AC v1` / `AC v2` guard) or user-installed external `ap51-flash` CLI (no GPL code bundled) |
+| **Vivid-Hosting VH-109** (black Wi-Fi 6E V1 / V1.5) | `vh109` | `192.168.69.1` / `radio.local` | Official REST API (`TEAM_ROBOT_RADIO`, `TEAM_ACCESS_POINT`, `NO_BRIDGE`, 6 GHz + optional 2.4 GHz) | `.img.enc` upload + SHA-256 + strict V1/V2 mismatch guard |
+| **WCP Robot Radio V2 Global** (`WCP-2212`, outside China) | `wcp-v2` | `192.168.69.1` / `radio.local` | Official Vivid-Hosting REST API (`6 GHz` / `5 GHz` + optional `2.4 GHz`) + V2 Global verification | `.img.enc` upload + SHA-256 + strict V1 / V2-Global / V2-CN guard |
+| **WCP Robot Radio V2 China** (`WCP-2806`, China SKU) | `wcp-v2-cn` | `192.168.69.1` / `radio.local` | Official Vivid-Hosting REST API, defaults to **5 GHz** (non-DFS channels `36–48`, `149–165`) + `2.4 GHz` with 6 GHz locked by default; opt-in toggle for official overseas temporary 6 GHz unlock | `.img.enc` upload + SHA-256 + strict V1 / V2-Global / V2-CN guard (accepts WCP-2806 or unified V2 images) |
 | **Cudy AC1200** (`TR1200`, orange portable router) | `cudy-tr1200` | `192.168.10.1` → `10.TE.AM.1` | Automated LuCI pipeline: admin password, Wireless Router, auto-update OFF, WAN DHCP, 5 GHz SSID (`<group>-<team>`), LAN IP `10.TE.AM.1`, automatic roboRIO MAC discovery (`00:80:2F`), `IP/MAC Binding` → `10.TE.AM.2`, auto DHCP bounce recovery | Local `.bin` upload via LuCI + SHA-256 |
 
 ## Team Number → IP Rules (1–5 Digits)
@@ -42,6 +43,6 @@ When **Auto-manage temporary wired IP alias** is checked:
 ## Development & Offline Simulation
 
 ```bash
-npm run radio:mock   # Starts 127.0.0.1:5898 with built-in mock radios (all 4 models)
+npm run radio:mock   # Starts 127.0.0.1:5898 with built-in mock radios (all 5 variants)
 npm run radio        # Starts 127.0.0.1:5898 in live hardware mode
 ```

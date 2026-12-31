@@ -1,21 +1,23 @@
 /**
- * @roboatc/radio-flasher — 四款 FRC / 演出机器人 Radio 统一类型契约（ADR-0032）
+ * @roboatc/radio-flasher — 五类 FRC / 演出机器人 Radio 统一类型契约（ADR-0032）
  *
  * 支持机型：
- *  1. om5p        — OpenMesh OM5P-AN / OM5P-AC（白色老款 FRC Radio）
+ *  1. om5p        — OpenMesh OM5P（OM5P-AN / OM5P-AC v1 / OM5P-AC v2，白色老款 FRC Radio）
  *  2. vh109       — Vivid-Hosting VH-109（黑色新款 Wi-Fi 6E Radio, V1 / V1.5）
- *  3. wcp-v2      — WestCoast Products Robot Radio V2（WCP-2212 / Vivid Technologies V2）
- *  4. cudy-tr1200 — Cudy AC1200 便携式双频路由器（型号 TR1200，橙红色机身）
+ *  3. wcp-v2      — WCP Robot Radio V2 全球/国际版（WCP-2212，2.4 / 5 / 6 GHz）
+ *  4. wcp-v2-cn   — WCP Robot Radio V2 中国区版（WCP-2806，5 GHz + 2.4 GHz，默认禁用 6 GHz）
+ *  5. cudy-tr1200 — Cudy AC1200 便携式双频路由器（型号 TR1200，橙红色机身）
  *
  * 许可证边界：全包仅使用 Node 原生模块，零 GPL/AGPL 代码，Apache-2.0。
  */
 
-export type RadioModelId = 'om5p' | 'vh109' | 'wcp-v2' | 'cudy-tr1200';
+export type RadioModelId = 'om5p' | 'vh109' | 'wcp-v2' | 'wcp-v2-cn' | 'cudy-tr1200';
 
 export type RadioOperation = 'configure' | 'firmware';
 
 export type VividMode = 'TEAM_ROBOT_RADIO' | 'TEAM_ACCESS_POINT' | 'NO_BRIDGE';
-export type Om5pSubModel = 'OM5P-AN' | 'OM5P-AC';
+export type VividPrimaryBand = '6GHz' | '5GHz';
+export type Om5pSubModel = 'OM5P-AN' | 'OM5P-AC' | 'OM5P-AC-v2';
 export type Om5pMode = 'ap24' | 'ap5' | 'bridge';
 export type CudyMode = 'wireless_router';
 
@@ -49,6 +51,10 @@ export interface DetectedRadioInfo {
   host: string;
   confidence: 'verified' | 'heuristic';
   hardwareLabel: string;
+  /** 识别到的区域版本（如 WCP-2806 CN / WCP-2212 Global） */
+  region?: 'CN' | 'GLOBAL';
+  /** 识别到的 OM5P 子型号（OM5P-AN / OM5P-AC / OM5P-AC-v2） */
+  om5pSubModel?: Om5pSubModel;
   firmwareVersion?: string;
   currentTeam?: number;
   currentMode?: string;
@@ -94,14 +100,18 @@ export interface BaseFlashRequest {
 }
 
 export interface VividFlashRequest extends BaseFlashRequest {
-  model: 'vh109' | 'wcp-v2';
+  model: 'vh109' | 'wcp-v2' | 'wcp-v2-cn';
   vividMode?: VividMode;
-  /** 6 GHz WPA3-SAE 密钥（8–16 字符；TEAM_ROBOT_RADIO / TEAM_ACCESS_POINT 必填） */
+  /** 主无线频段：VH-109 固定 6GHz；WCP-2212 支持 6GHz/5GHz；WCP-2806 中国区默认 5GHz */
+  vividBand?: VividPrimaryBand;
+  /** 仅限 WCP-2806 赴海外 6 GHz 许可赛区（如 FIRST Championship）并完成官方临时解锁后显式开启 */
+  cnTempUnlock6Ghz?: boolean;
+  /** 主频段 WPA3-SAE 密钥（6 GHz 或 WCP-2806 5 GHz，8–16 字符；TEAM_ROBOT_RADIO / TEAM_ACCESS_POINT 必填） */
   wpaKey6?: string;
   /** 2.4 GHz 辅助热点 WPA 密钥（8–16 字符，可选） */
   wpaKey24?: string;
   enable24Ghz?: boolean;
-  /** 6 GHz 信道（仅 TEAM_ACCESS_POINT 使用，如 5 / 21 / 37 / 53 / 69） */
+  /** AP 模式信道：6 GHz PSC 信道（5..213）或 5 GHz 合法非 DFS 信道（36..48 / 149..165） */
   channel?: number;
 }
 
@@ -202,7 +212,7 @@ export interface RadioModelCatalogEntry {
   id: RadioModelId;
   name: string;
   shortName: string;
-  colorTag: 'white' | 'black' | 'black-orange' | 'orange';
+  colorTag: 'white' | 'black' | 'black-orange' | 'black-red' | 'orange';
   defaultIps: string[];
   tempHostAliasIp: string;
   firmwareExtensions: string[];
@@ -214,7 +224,7 @@ export interface RadioModelCatalogEntry {
 export const RADIO_CATALOG: readonly RadioModelCatalogEntry[] = [
   {
     id: 'om5p',
-    name: 'OpenMesh OM5P (OM5P-AN / OM5P-AC)',
+    name: 'OpenMesh OM5P (OM5P-AN / OM5P-AC / AC v2)',
     shortName: 'OM5P',
     colorTag: 'white',
     defaultIps: ['192.168.1.1'],
@@ -238,9 +248,21 @@ export const RADIO_CATALOG: readonly RadioModelCatalogEntry[] = [
   },
   {
     id: 'wcp-v2',
-    name: 'WCP Robot Radio V2 (WCP-2212)',
-    shortName: 'WCP V2',
+    name: 'WCP Robot Radio V2 Global (WCP-2212)',
+    shortName: 'WCP V2 (2212)',
     colorTag: 'black-orange',
+    defaultIps: ['192.168.69.1', 'radio.local', '10.0.1.1'],
+    tempHostAliasIp: '192.168.69.2',
+    firmwareExtensions: ['.img.enc'],
+    supportsAutoConfig: true,
+    supportsFirmwareUpgrade: true,
+    realHardwareStatus: 'protocol-verified',
+  },
+  {
+    id: 'wcp-v2-cn',
+    name: 'WCP Robot Radio V2 China (WCP-2806)',
+    shortName: 'WCP V2 CN (2806)',
+    colorTag: 'black-red',
     defaultIps: ['192.168.69.1', 'radio.local', '10.0.1.1'],
     tempHostAliasIp: '192.168.69.2',
     firmwareExtensions: ['.img.enc'],
@@ -264,4 +286,9 @@ export const RADIO_CATALOG: readonly RadioModelCatalogEntry[] = [
 
 export const VIVID_6GHZ_CHANNELS: readonly number[] = [
   5, 21, 37, 53, 69, 85, 101, 117, 133, 149, 165, 181, 197, 213,
+];
+
+/** 中国区（SRRC / WCP-2806）与全球通用 5 GHz 合法非 DFS 20 MHz 信道 */
+export const VIVID_5GHZ_CHANNELS: readonly number[] = [
+  36, 40, 44, 48, 149, 153, 157, 161, 165,
 ];

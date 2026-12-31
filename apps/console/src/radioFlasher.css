@@ -144,13 +144,18 @@
   color: var(--bad);
 }
 
-/* 四款 Radio 选择卡 */
+/* 五类 Radio 选择卡（OM5P / VH-109 / WCP V2 全球版 / WCP V2 中国区版 / Cudy TR1200） */
 .rf-model-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 10px;
 }
-@media (max-width: 960px) {
+@media (max-width: 1120px) {
+  .rf-model-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 760px) {
   .rf-model-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -204,7 +209,7 @@
   color: var(--text-dim);
 }
 
-/* 机身外观色标（纯视觉区分白 OM5P / 黑 VH-109 / 黑橙 WCP V2 / 橙红 Cudy） */
+/* 机身外观色标（白 OM5P / 黑 VH-109 / 黑蓝 WCP V2 全球 / 黑红 WCP V2 中国区 / 橙红 Cudy） */
 .rf-hw-swatch {
   width: 18px;
   height: 12px;
@@ -219,6 +224,9 @@
 }
 .rf-hw-swatch.v2 {
   background: linear-gradient(135deg, var(--bg-deep) 55%, var(--c2) 55%);
+}
+.rf-hw-swatch.v2-cn {
+  background: linear-gradient(135deg, var(--bg-deep) 55%, var(--bad) 55%);
 }
 .rf-hw-swatch.orange {
   background: var(--c1);

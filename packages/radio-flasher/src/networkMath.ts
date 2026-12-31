@@ -129,28 +129,46 @@ export function isSafeInterfaceName(name: string): boolean {
   return /^[a-zA-Z0-9_.-]{2,24}$/.test(name) && !name.startsWith('-');
 }
 
-/** 识别固件文件名所属 Radio 型号（用于 V1/V2、OM5P-AN/AC、Cudy 防误刷检查） */
+/** 识别固件文件名所属 Radio 型号（用于 VH-109/V2 全球与 CN 版、OM5P-AN/AC/AC-v2、Cudy 防误刷检查） */
 export function detectFirmwareTargetFromFilename(fileName: string): {
   model: RadioModelId | null;
   subModel: Om5pSubModel | null;
+  /** 若固件为通用 WCP V2 合并镜像（未限定 2212/Global 或 2806/CN），可兼容 wcp-v2 与 wcp-v2-cn */
+  unifiedWcpV2?: boolean;
 } {
   const lower = fileName.toLowerCase();
-  // 先判断 WCP V2 / VH-109 V2（避免被普通 vh109 正则吞掉）
+  // 1) 优先区分 WCP V2 中国区版 (WCP-2806 / CN / China)
   if (
-    /wcp[-_]?2212|radio[-_]?v2|vh[-_]?109[-_]?v2|vivid[-_]?v2|\bv2\b.*(radio|vh109|vivid)/.test(
+    /wcp[-_]?2806|(radio[-_]?v2|vh[-_]?109[-_]?v2|vivid[-_]?v2|wcp[-_]?v2).*(?:^|[^a-z0-9])(cn|china)(?:[^a-z0-9]|$)|(?:^|[^a-z0-9])(cn|china)(?:[^a-z0-9]|$).*(radio[-_]?v2|wcp[-_]?v2)/.test(
+      lower,
+    )
+  ) {
+    return { model: 'wcp-v2-cn', subModel: null };
+  }
+  // 2) WCP V2 明确全球/国际版 (WCP-2212 / Global / INTL / ROW / US)
+  if (
+    /wcp[-_]?2212|(radio[-_]?v2|wcp[-_]?v2).*(?:^|[^a-z0-9])(global|intl|row|us)(?:[^a-z0-9]|$)/.test(
       lower,
     )
   ) {
     return { model: 'wcp-v2', subModel: null };
   }
+  // 3) 通用 WCP V2 镜像（未区分 CN/Global，如 Radio_V2_2.3.0.img.enc）——兼容 wcp-v2 与 wcp-v2-cn，但硬拦 VH-109
+  if (/radio[-_]?v2|wcp[-_]?v2|vh[-_]?109[-_]?v2|vivid[-_]?v2|\bv2\b.*(radio|vh109|vivid)/.test(lower)) {
+    return { model: 'wcp-v2', subModel: null, unifiedWcpV2: true };
+  }
   if (/vh[-_]?109|vh109|vivid/.test(lower)) {
     return { model: 'vh109', subModel: null };
+  }
+  // 4) OM5P-AC v2（签名 U-Boot，须早于普通 om5p-ac 匹配）
+  if (/om5p[-_]?ac[-_]?v2|om5pacv2/.test(lower)) {
+    return { model: 'om5p', subModel: 'OM5P-AC-v2' };
   }
   if (/om5p[-_]?ac/.test(lower)) {
     return { model: 'om5p', subModel: 'OM5P-AC' };
   }
   if (/om5p[-_]?an|om5p/.test(lower)) {
-    return { model: 'om5p', subModel: lower.includes('an') ? 'OM5P-AN' : null };
+    return { model: 'om5p', subModel: /om5p[-_]?an/.test(lower) ? 'OM5P-AN' : null };
   }
   if (/tr1200|cudy[-_]?ac1200|cudy/.test(lower)) {
     return { model: 'cudy-tr1200', subModel: null };
@@ -229,7 +247,9 @@ export async function inspectFirmwareFile(params: {
   }
 
   const lower = fileName.toLowerCase();
-  if ((targetModel === 'vh109' || targetModel === 'wcp-v2') && !lower.endsWith('.img.enc')) {
+  const isVividTarget =
+    targetModel === 'vh109' || targetModel === 'wcp-v2' || targetModel === 'wcp-v2-cn';
+  if (isVividTarget && !lower.endsWith('.img.enc')) {
     errors.push(`Vivid-Hosting / WCP V2 固件应为 .img.enc 加密镜像（当前文件：${fileName}）`);
   }
   if ((targetModel === 'om5p' || targetModel === 'cudy-tr1200') && !lower.endsWith('.bin')) {
@@ -249,19 +269,23 @@ export async function inspectFirmwareFile(params: {
         errors.push(`SHA-256 校验不匹配！文件实算 ${sha256.slice(0, 16)}…，期望 ${normExpected.slice(0, 16)}…`);
       }
     }
-  } else if (targetModel === 'vh109' || targetModel === 'wcp-v2') {
+  } else if (isVividTarget) {
     warnings.push('未填写官方页面 SHA-256，已自动计算文件哈希并将随表单提交校验');
   }
 
   const detected = detectFirmwareTargetFromFilename(fileName);
   let modelCompatible = true;
-  if (detected.model && detected.model !== targetModel) {
+  const isUnifiedV2Match =
+    Boolean(detected.unifiedWcpV2) && (targetModel === 'wcp-v2' || targetModel === 'wcp-v2-cn');
+  if (detected.model && detected.model !== targetModel && !isUnifiedV2Match) {
     modelCompatible = false;
     errors.push(
-      `固件型号不匹配！文件名识别为 ${detected.model}，但当前选中设备为 ${targetModel}——严禁混刷（会变砖）`,
+      `固件型号不匹配！文件名识别为 ${detected.model}，但当前选中设备为 ${targetModel}——严禁混刷（会变砖或破坏区域法规锁）`,
     );
   } else if (!detected.model) {
     warnings.push(`无法从文件名「${fileName}」自动确认具体硬件型号，请人工复核后再刷写`);
+  } else if (isUnifiedV2Match && targetModel === 'wcp-v2-cn') {
+    warnings.push('检测到通用 V2 固件包：将沿用 WCP-2806 硬件内置的中国区法规限制（默认禁用 6 GHz）');
   }
 
   if (

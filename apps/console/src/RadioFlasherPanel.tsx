@@ -1,11 +1,12 @@
 /**
  * RadioFlasherPanel — 单台 Radio 一键刷写与固件升级工作台（ADR-0032）。
  *
- * 支持四款机器人 Radio：
- *  1. OpenMesh OM5P（OM5P-AN / OM5P-AC，白色老款）
+ * 支持五类机器人 Radio（含全部区域与硬件子型号）：
+ *  1. OpenMesh OM5P（OM5P-AN / OM5P-AC v1 / OM5P-AC v2，白色老款）
  *  2. Vivid-Hosting VH-109（黑色新款 Wi-Fi 6E V1 / V1.5）
- *  3. WCP Robot Radio V2（WestCoast Products WCP-2212，宽压/全千兆/PoE）
- *  4. Cudy AC1200（TR1200，橙红色便携路由——完整内置接线与配网流程及自动 00:80:2F 绑定）
+ *  3. WCP Robot Radio V2 全球版（WCP-2212，2.4/5/6 GHz，宽压/全千兆/PoE）
+ *  4. WCP Robot Radio V2 中国区版（WCP-2806，5 GHz + 2.4 GHz，默认禁用 6 GHz，支持海外赛事临时解锁）
+ *  5. Cudy AC1200（TR1200，橙红色便携路由——完整内置接线与配网流程及自动 00:80:2F 绑定）
  *
  * 安全联锁：演出运行中或任意机器人处于使能态时，所有刷写操作一律硬锁禁点。
  */
@@ -20,10 +21,13 @@ import {
 import {
   useRadioFlasher,
   type FirmwareInspectResult,
+  type Om5pSubModel,
+  type VividPrimaryBand,
 } from './useRadioFlasher';
 import './radioFlasher.css';
 
 const VIVID_CHANNELS = [5, 21, 37, 53, 69, 85, 101, 117, 133, 149, 165, 181, 197, 213] as const;
+const VIVID_5GHZ_CHANNELS = [36, 40, 44, 48, 149, 153, 157, 161, 165] as const;
 
 type PanelTab = 'configure' | 'firmware' | 'guide';
 
@@ -72,15 +76,17 @@ export function RadioFlasherPanel({
   const [autoAlias, setAutoAlias] = useState<boolean>(true);
   const [customTargetHost, setCustomTargetHost] = useState<string>('');
 
-  // VH-109 / WCP V2
+  // VH-109 / WCP V2 Global / WCP V2 CN
   const [vividMode, setVividMode] = useState<'TEAM_ROBOT_RADIO' | 'TEAM_ACCESS_POINT' | 'NO_BRIDGE'>('TEAM_ROBOT_RADIO');
+  const [vividBand, setVividBand] = useState<VividPrimaryBand>('6GHz');
+  const [cnTempUnlock6Ghz, setCnTempUnlock6Ghz] = useState<boolean>(false);
   const [wpaKey6, setWpaKey6] = useState<string>('');
   const [enable24Ghz, setEnable24Ghz] = useState<boolean>(false);
   const [wpaKey24, setWpaKey24] = useState<string>('');
   const [vividChannel, setVividChannel] = useState<number>(5);
 
-  // OM5P
-  const [om5pSubModel, setOm5pSubModel] = useState<'OM5P-AN' | 'OM5P-AC'>('OM5P-AN');
+  // OM5P (OM5P-AN / OM5P-AC v1 / OM5P-AC v2)
+  const [om5pSubModel, setOm5pSubModel] = useState<Om5pSubModel>('OM5P-AN');
   const [om5pMode, setOm5pMode] = useState<'ap24' | 'ap5' | 'bridge'>('ap24');
   const [om5pWpaKey, setOm5pWpaKey] = useState<string>('');
   const [om5pBridgeSsid, setOm5pBridgeSsid] = useState<string>('');
@@ -124,11 +130,42 @@ export function RadioFlasherPanel({
     }
   }, [rf.ap51FlashPath, ap51PathInput]);
 
-  // 切换 Radio 型号时重置旧固件预检，防串型号
+  // 切换 Radio 型号时重置旧固件预检并同步默认频段（WCP-2806 默认 5 GHz，其余 6 GHz）
   useEffect(() => {
     setFwInspect(null);
     setAllowUnknownFwName(false);
   }, [model, om5pSubModel]);
+
+  useEffect(() => {
+    if (model === 'wcp-v2-cn') {
+      setVividBand('5GHz');
+      setCnTempUnlock6Ghz(false);
+      setVividChannel(149);
+    } else if (model === 'wcp-v2' || model === 'vh109') {
+      setVividBand('6GHz');
+      setCnTempUnlock6Ghz(false);
+      setVividChannel(5);
+    }
+  }, [model]);
+
+  const effectiveVividBand: VividPrimaryBand =
+    model === 'vh109'
+      ? '6GHz'
+      : model === 'wcp-v2-cn'
+        ? cnTempUnlock6Ghz
+          ? vividBand
+          : '5GHz'
+        : vividBand;
+
+  useEffect(() => {
+    if (effectiveVividBand === '5GHz') {
+      if (!(VIVID_5GHZ_CHANNELS as readonly number[]).includes(vividChannel)) {
+        setVividChannel(149);
+      }
+    } else if (!(VIVID_CHANNELS as readonly number[]).includes(vividChannel)) {
+      setVividChannel(5);
+    }
+  }, [effectiveVividBand, vividChannel]);
 
   const teamNumber = Number(teamStr);
   const subnet = useMemo(() => previewTeamSubnet(teamNumber), [teamNumber]);
@@ -150,6 +187,9 @@ export function RadioFlasherPanel({
     });
     if (found) {
       setModel(found.model);
+      if (found.om5pSubModel) {
+        setOm5pSubModel(found.om5pSubModel);
+      }
       if (found.currentTeam && found.currentTeam >= 1 && found.currentTeam <= 25499) {
         setTeamStr(String(found.currentTeam));
       }
@@ -199,8 +239,12 @@ export function RadioFlasherPanel({
       base.allowUnknownFirmwareName = allowUnknownFwName;
     }
 
-    if (model === 'vh109' || model === 'wcp-v2') {
+    if (model === 'vh109' || model === 'wcp-v2' || model === 'wcp-v2-cn') {
       base.vividMode = vividMode;
+      base.vividBand = effectiveVividBand;
+      if (model === 'wcp-v2-cn') {
+        base.cnTempUnlock6Ghz = cnTempUnlock6Ghz;
+      }
       base.wpaKey6 = wpaKey6;
       base.enable24Ghz = enable24Ghz;
       base.wpaKey24 = wpaKey24;
@@ -248,9 +292,10 @@ export function RadioFlasherPanel({
     swatch: string;
     badge: string;
   }> = [
-    { id: 'om5p', title: S.rfModelOm5p, subtitle: S.rfModelOm5pSub, swatch: 'white', badge: 'OpenMesh' },
+    { id: 'om5p', title: S.rfModelOm5p, subtitle: S.rfModelOm5pSub, swatch: 'white', badge: 'AN / AC / v2' },
     { id: 'vh109', title: S.rfModelVh109, subtitle: S.rfModelVh109Sub, swatch: 'black', badge: 'Wi-Fi 6E' },
     { id: 'wcp-v2', title: S.rfModelWcpV2, subtitle: S.rfModelWcpV2Sub, swatch: 'v2', badge: 'WCP-2212' },
+    { id: 'wcp-v2-cn', title: S.rfModelWcpV2Cn, subtitle: S.rfModelWcpV2CnSub, swatch: 'v2-cn', badge: 'WCP-2806' },
     { id: 'cudy-tr1200', title: S.rfModelCudy, subtitle: S.rfModelCudySub, swatch: 'orange', badge: 'TR1200' },
   ];
 
@@ -274,7 +319,8 @@ export function RadioFlasherPanel({
               >
                 <option value="om5p">Mock: OM5P</option>
                 <option value="vh109">Mock: VH-109</option>
-                <option value="wcp-v2">Mock: WCP V2</option>
+                <option value="wcp-v2">Mock: WCP V2 Global (2212)</option>
+                <option value="wcp-v2-cn">Mock: WCP V2 CN (2806)</option>
                 <option value="cudy-tr1200">Mock: Cudy TR1200</option>
               </select>
             </label>
@@ -468,8 +514,13 @@ export function RadioFlasherPanel({
           {/* TAB 1: 一键配网表单 */}
           {tab === 'configure' && (
             <div className="rf-section">
-              {(model === 'vh109' || model === 'wcp-v2') && (
+              {(model === 'vh109' || model === 'wcp-v2' || model === 'wcp-v2-cn') && (
                 <>
+                  {model === 'wcp-v2-cn' && (
+                    <div className="rf-banner warn" data-testid="rf-cn-notice">
+                      {S.rfCnNotice}
+                    </div>
+                  )}
                   <div className="rf-field-row">
                     <label className="rf-field">
                       <span>{S.rfModeLabel}</span>
@@ -484,27 +535,63 @@ export function RadioFlasherPanel({
                         <option value="NO_BRIDGE">{S.rfVividModeReset}</option>
                       </select>
                     </label>
+                    {(model === 'wcp-v2' || model === 'wcp-v2-cn') && (
+                      <label className="rf-field">
+                        <span>{S.rfBandLabel}</span>
+                        <select
+                          data-testid="rf-vivid-band"
+                          value={effectiveVividBand}
+                          disabled={isRunning || (model === 'wcp-v2-cn' && !cnTempUnlock6Ghz)}
+                          onChange={(e) => setVividBand(e.target.value as VividPrimaryBand)}
+                        >
+                          <option value="5GHz">5 GHz (Wi-Fi 5/6)</option>
+                          <option
+                            value="6GHz"
+                            disabled={model === 'wcp-v2-cn' && !cnTempUnlock6Ghz}
+                          >
+                            6 GHz (Wi-Fi 6E)
+                          </option>
+                        </select>
+                      </label>
+                    )}
                     {vividMode === 'TEAM_ACCESS_POINT' && (
                       <label className="rf-field">
-                        <span>{S.rfChannel6Label}</span>
+                        <span>{effectiveVividBand === '5GHz' ? S.rfChannel5Label : S.rfChannel6Label}</span>
                         <select
+                          data-testid="rf-vivid-channel"
                           value={vividChannel}
                           disabled={isRunning}
                           onChange={(e) => setVividChannel(Number(e.target.value))}
                         >
-                          {VIVID_CHANNELS.map((c) => (
+                          {(effectiveVividBand === '5GHz' ? VIVID_5GHZ_CHANNELS : VIVID_CHANNELS).map((c) => (
                             <option key={c} value={c}>CH {c}</option>
                           ))}
                         </select>
                       </label>
                     )}
                   </div>
+                  {model === 'wcp-v2-cn' && (
+                    <label className="rf-checkbox">
+                      <input
+                        data-testid="rf-cn-unlock-6g"
+                        type="checkbox"
+                        checked={cnTempUnlock6Ghz}
+                        disabled={isRunning}
+                        onChange={(e) => {
+                          const next = e.target.checked;
+                          setCnTempUnlock6Ghz(next);
+                          if (!next) setVividBand('5GHz');
+                        }}
+                      />
+                      <span>{S.rfCnUnlock6Label}</span>
+                    </label>
+                  )}
                   {vividMode === 'TEAM_ACCESS_POINT' && (
                     <p className="rf-hint warn">{S.rfApIndoorWarning}</p>
                   )}
                   {vividMode !== 'NO_BRIDGE' && (
                     <label className="rf-field">
-                      <span>{S.rfWpa6Label}</span>
+                      <span>{effectiveVividBand === '5GHz' ? S.rfWpa5Label : S.rfWpa6Label}</span>
                       <input
                         data-testid="rf-wpa6-input"
                         type="password"
@@ -554,10 +641,11 @@ export function RadioFlasherPanel({
                         data-testid="rf-om5p-sub"
                         value={om5pSubModel}
                         disabled={isRunning}
-                        onChange={(e) => setOm5pSubModel(e.target.value as 'OM5P-AN' | 'OM5P-AC')}
+                        onChange={(e) => setOm5pSubModel(e.target.value as Om5pSubModel)}
                       >
-                        <option value="OM5P-AN">OM5P-AN</option>
-                        <option value="OM5P-AC">OM5P-AC</option>
+                        <option value="OM5P-AN">OM5P-AN (Single-Radio 802.11n)</option>
+                        <option value="OM5P-AC">OM5P-AC v1 (Dual-Radio 802.11ac)</option>
+                        <option value="OM5P-AC-v2">OM5P-AC v2 (Signed U-Boot · 802.11ac)</option>
                       </select>
                     </label>
                     <label className="rf-field">
@@ -747,12 +835,14 @@ export function RadioFlasherPanel({
                   <label className="rf-field">
                     <span>{S.rfOm5pSubLabel}</span>
                     <select
+                      data-testid="rf-om5p-fw-sub"
                       value={om5pSubModel}
                       disabled={isRunning}
-                      onChange={(e) => setOm5pSubModel(e.target.value as 'OM5P-AN' | 'OM5P-AC')}
+                      onChange={(e) => setOm5pSubModel(e.target.value as Om5pSubModel)}
                     >
-                      <option value="OM5P-AN">OM5P-AN</option>
-                      <option value="OM5P-AC">OM5P-AC</option>
+                      <option value="OM5P-AN">OM5P-AN (Single-Radio 802.11n)</option>
+                      <option value="OM5P-AC">OM5P-AC v1 (Dual-Radio 802.11ac)</option>
+                      <option value="OM5P-AC-v2">OM5P-AC v2 (Signed U-Boot · 802.11ac)</option>
                     </select>
                   </label>
                   <label className="rf-checkbox">
@@ -784,7 +874,7 @@ export function RadioFlasherPanel({
                   ref={fileInputRef}
                   data-testid="rf-fw-file-input"
                   type="file"
-                  accept={model === 'vh109' || model === 'wcp-v2' ? '.enc,.img.enc' : '.bin'}
+                  accept={model === 'vh109' || model === 'wcp-v2' || model === 'wcp-v2-cn' ? '.enc,.img.enc' : '.bin'}
                   disabled={isRunning || !rf.serviceOnline}
                   onChange={(e) => void handleFirmwareFileChange(e.target.files?.[0])}
                 />
@@ -882,11 +972,23 @@ export function RadioFlasherPanel({
                   </ol>
                 </>
               )}
-              {(model === 'vh109' || model === 'wcp-v2') && (
+              {(model === 'vh109' || model === 'wcp-v2' || model === 'wcp-v2-cn') && (
                 <>
-                  <h3>{model === 'wcp-v2' ? S.rfModelWcpV2 : S.rfModelVh109}</h3>
+                  <h3>
+                    {model === 'wcp-v2-cn'
+                      ? S.rfModelWcpV2Cn
+                      : model === 'wcp-v2'
+                        ? S.rfModelWcpV2
+                        : S.rfModelVh109}
+                  </h3>
                   <ol className="rf-guide-list">
-                    <li>{model === 'wcp-v2' ? S.rfGuideWcpPower : S.rfGuideVhPower}</li>
+                    <li>
+                      {model === 'wcp-v2-cn'
+                        ? S.rfGuideWcpCnPower
+                        : model === 'wcp-v2'
+                          ? S.rfGuideWcpPower
+                          : S.rfGuideVhPower}
+                    </li>
                     <li>{S.rfGuideVividPort}</li>
                     <li>{S.rfGuideVividFwGuard}</li>
                     <li>{S.rfGuideVividLed}</li>
@@ -897,6 +999,7 @@ export function RadioFlasherPanel({
                 <>
                   <h3>{S.rfModelOm5p}</h3>
                   <ol className="rf-guide-list">
+                    <li>{S.rfGuideOm5pVariants}</li>
                     <li>{S.rfGuideOm5pPower}</li>
                     <li>{S.rfGuideOm5pPort}</li>
                     <li>{S.rfGuideOm5pLicense}</li>
@@ -959,6 +1062,7 @@ export function RadioFlasherPanel({
                   data-testid="rf-job-state"
                   data-job-id={rf.job.id}
                   data-job-model={rf.job.model}
+                  data-job-op={rf.job.operation}
                   data-job-team={rf.job.teamNumber}
                 >
                   {rf.job.state === 'running'
