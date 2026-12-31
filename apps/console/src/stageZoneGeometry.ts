@@ -126,15 +126,26 @@ export function createDefaultStageZoneConfig(
   };
 }
 
-/** 射线法判定点是否在单环闭合多边形内部或边上 */
-export function pointInRing(pt: StagePoint2D, ring: readonly StagePoint2D[]): boolean {
+/** 多边形边上容差（米）：1e-6 m 视为压在边界线上 */
+const RING_EDGE_EPS_M = 1e-6;
+
+/**
+ * 射线法判定点是否在单环闭合多边形内。
+ * - `includeBoundary = true`（默认）：点压在边/顶点上（距离 ≤ 1e-6 m）判为在环内；
+ * - `includeBoundary = false`：严格内部判定，点压在边/顶点上（距离 ≤ 1e-6 m）判为不在环内。
+ */
+export function pointInRing(
+  pt: StagePoint2D,
+  ring: readonly StagePoint2D[],
+  includeBoundary = true,
+): boolean {
   if (ring.length < 3) return false;
   let inside = false;
   for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
     const a = ring[i]!;
     const b = ring[j]!;
     // 边上容差判定（1e-6 m）
-    if (pointToSegmentDistM(pt, a, b) <= 1e-6) return true;
+    if (pointToSegmentDistM(pt, a, b) <= RING_EDGE_EPS_M) return includeBoundary;
     const intersect =
       (a.yM > pt.yM) !== (b.yM > pt.yM) &&
       pt.xM < ((b.xM - a.xM) * (pt.yM - a.yM)) / (b.yM - a.yM) + a.xM;
@@ -143,12 +154,17 @@ export function pointInRing(pt: StagePoint2D, ring: readonly StagePoint2D[]): bo
   return inside;
 }
 
-/** 判定点是否在带可选内洞的多边形区域内 */
+/**
+ * 判定点是否在带可选内洞的多边形区域内：
+ * - 外边界采用闭集判定（压在外边界上属于该分区）；
+ * - `holes` 采用严格内部排除（`includeBoundary = false`）：坐标恰好压在内洞边界线上（或 1e-6 m 容差内）
+ *   不视为落入内洞，对环形安全区保持 fail-closed（压在内边界线上仍判为触碰安全区）。
+ */
 export function pointInZone(pt: StagePoint2D, zone: StageZonePolygon): boolean {
-  if (!pointInRing(pt, zone.polygon)) return false;
+  if (!pointInRing(pt, zone.polygon, true)) return false;
   if (zone.holes) {
     for (const hole of zone.holes) {
-      if (pointInRing(pt, hole)) return false;
+      if (pointInRing(pt, hole, false)) return false;
     }
   }
   return true;

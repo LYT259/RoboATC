@@ -156,8 +156,8 @@ export interface RadarDispatchApi {
   stopSingleRobot: (robot: RobotId) => KeypadCommandAck;
   clearSingleStop: (robot: RobotId) => KeypadCommandAck;
 
-  /** 全场急停（任意角色可一键触发；解除仅 master 经显式确认） */
-  triggerGlobalEstop: (reason?: string) => void;
+  /** 全场急停（任意角色可一键触发；解除仅 master 经显式两步确认） */
+  triggerGlobalEstop: (reason?: string, opts?: { notifyExternal?: boolean }) => void;
   clearGlobalEstopConfirmed: () => boolean;
 
   /** 本地模拟场景触发（仅 master + mock） */
@@ -431,6 +431,112 @@ function predictPairConflict(
   };
 }
 
+export interface AssignPriorityRobotStatus {
+  estopped: boolean;
+  singleStopped: boolean;
+  postEstopHold: boolean;
+}
+
+export interface AssignPriorityGuardInput {
+  globalEstopLatched: boolean;
+  conflictState: DispatchConflictState | undefined;
+  priorityRobot: RobotId;
+  priorityRobotStatus: AssignPriorityRobotStatus | undefined;
+}
+
+export type AssignPriorityGuardResult =
+  | { ok: true; yieldingRobot: RobotId }
+  | { ok: false; rejectReason: string };
+
+/**
+ * 纯函数状态机守卫：校验指定冲突先行车的前置安全不变量。
+ * 1. 全局急停锁存下严禁放行；
+ * 2. 冲突不存在、已被急停中止或已关闭时拒绝；
+ * 3. 已指定先行车的冲突禁止中途重复改派（防交叉口对撞）；
+ * 4. 必须属于当前冲突双方；
+ * 5. 目标先行车处于 estopped / singleStopped / postEstopHold 时严禁指定为先行车。
+ */
+export function checkAssignPriorityGuard(
+  input: AssignPriorityGuardInput,
+): AssignPriorityGuardResult {
+  const { globalEstopLatched, conflictState, priorityRobot, priorityRobotStatus } = input;
+  if (globalEstopLatched) {
+    return { ok: false, rejectReason: 'global_estop_latched' };
+  }
+  if (!conflictState) {
+    return { ok: false, rejectReason: 'conflict_not_found' };
+  }
+  if (conflictState.abortedByEstop || conflictState.phase === 'estop_aborted') {
+    return { ok: false, rejectReason: 'conflict_aborted_by_estop' };
+  }
+  if (conflictState.phase === 'resumed' || conflictState.phase === 'cancelled') {
+    return { ok: false, rejectReason: 'conflict_already_closed' };
+  }
+  if (conflictState.priorityRobot !== null || conflictState.phase === 'priority_assigned') {
+    return { ok: false, rejectReason: 'priority_already_assigned' };
+  }
+  if (conflictState.robots[0] !== priorityRobot && conflictState.robots[1] !== priorityRobot) {
+    return { ok: false, rejectReason: 'priority_robot_not_in_conflict' };
+  }
+  if (!priorityRobotStatus) {
+    return { ok: false, rejectReason: 'priority_robot_not_found' };
+  }
+  if (priorityRobotStatus.estopped) {
+    return { ok: false, rejectReason: 'priority_robot_estopped' };
+  }
+  if (priorityRobotStatus.singleStopped) {
+    return { ok: false, rejectReason: 'priority_robot_single_stopped' };
+  }
+  if (priorityRobotStatus.postEstopHold) {
+    return { ok: false, rejectReason: 'priority_robot_post_estop_hold' };
+  }
+  const yieldingRobot =
+    conflictState.robots[0] === priorityRobot ? conflictState.robots[1] : conflictState.robots[0];
+  return { ok: true, yieldingRobot };
+}
+
+/**
+ * 推导当前有效全场急停状态：
+ * - `live` 模式下，底层 multi-DS 任一机器人处于 `estopped` 即同步视为全局急停锁存（fail-closed）；
+ * - 始终维持 `autoResumeAllowed: false` 不变量。
+ */
+export function deriveEffectiveEstopState(
+  localEstop: LanGlobalEstopState,
+  dataSource: DispatchDataSource,
+  dsMap: ReadonlyMap<RobotId, MultiDsRobotStatus>,
+  externalLiveEstopAtMs: number | null,
+  nowMs: number,
+): LanGlobalEstopState {
+  const liveDsEstoppedTeams: RobotId[] =
+    dataSource === 'live'
+      ? Array.from(dsMap.values())
+          .filter((st) => st.state === 'estopped')
+          .map((st) => st.team)
+          .sort((a, b) => a - b)
+      : [];
+  const latched = localEstop.latched || liveDsEstoppedTeams.length > 0;
+  if (!latched) {
+    return {
+      ...localEstop,
+      latched: false,
+      latchedTeams: [],
+      latchedAtMs: null,
+      autoResumeAllowed: false,
+    };
+  }
+  const latchedTeams = Array.from(
+    new Set([...localEstop.latchedTeams, ...liveDsEstoppedTeams]),
+  ).sort((a, b) => a - b);
+  return {
+    latched: true,
+    latchedTeams,
+    latchedAtMs: localEstop.latchedAtMs ?? externalLiveEstopAtMs ?? nowMs,
+    lastTriggeredBy: localEstop.lastTriggeredBy,
+    triggerCount: Math.max(localEstop.triggerCount, liveDsEstoppedTeams.length > 0 ? 1 : 0),
+    autoResumeAllowed: false,
+  };
+}
+
 export function useRadarDispatch({
   fieldMap,
   activeTeams,
@@ -440,6 +546,7 @@ export function useRadarDispatch({
   ladderLevel,
   dryTestLocked,
   onExternalGlobalEstop,
+  onExternalClearGlobalEstop,
 }: {
   fieldMap: FieldMap;
   activeTeams: RobotId[];
@@ -449,6 +556,7 @@ export function useRadarDispatch({
   ladderLevel: LadderLevel;
   dryTestLocked: boolean;
   onExternalGlobalEstop: () => void;
+  onExternalClearGlobalEstop?: (teams: RobotId[]) => void;
 }): RadarDispatchApi {
   const [role, setRole] = useState<DispatchViewRole>('master');
   const [dataSource, setDataSource] = useState<DispatchDataSource>('mock');
@@ -457,6 +565,17 @@ export function useRadarDispatch({
   const [selectedRobot, setSelectedRobot] = useState<RobotId>(activeTeams[0] ?? 9001);
   const [lastAck, setLastAck] = useState<KeypadCommandAck | null>(null);
   const [protocolIssueCount, setProtocolIssueCount] = useState<number>(0);
+
+  // 最新外部引用存 ref，防止按键/急停回调捕获陈旧闭包
+  const dsMapRef = useRef(dsMap);
+  dsMapRef.current = dsMap;
+  const activeTeamsRef = useRef(activeTeams);
+  activeTeamsRef.current = activeTeams;
+  const liveRobotsRef = useRef(liveRobots);
+  liveRobotsRef.current = liveRobots;
+  const dataSourceRef = useRef(dataSource);
+  dataSourceRef.current = dataSource;
+  const prevLiveDsEstoppedRef = useRef<Set<RobotId>>(new Set());
 
   // 当切换场地地图且当前四区绑定旧地图 ID 时，生成适配新舞台尺寸的默认四区
   const prevFieldIdRef = useRef<string>(fieldMap.id);
@@ -490,6 +609,7 @@ export function useRadarDispatch({
     conflicts: ConflictPrediction[];
     dispatches: Map<string, DispatchConflictState>;
     estop: LanGlobalEstopState;
+    externalLiveEstopAtMs: number | null;
     alerts: LanMonitorAlert[];
     perimeterSummary: PerimeterVerificationSummary;
     perimeterActive: boolean;
@@ -510,6 +630,7 @@ export function useRadarDispatch({
       triggerCount: 0,
       autoResumeAllowed: false,
     },
+    externalLiveEstopAtMs: null,
     alerts: [],
     perimeterSummary: {
       showId: activeShow.id || 'stage-demo',
@@ -553,7 +674,14 @@ export function useRadarDispatch({
   const buildSnapshot = useCallback((): { snapshot: LanMonitorSnapshot; routes: RadarRouteOverlay[] } => {
     const s = simRef.current;
     const nowMs = Date.now();
-    const useLive = dataSource === 'live' && liveRobots.some((r) => r.live);
+    const effectiveEstop = deriveEffectiveEstopState(
+      s.estop,
+      dataSource,
+      dsMap,
+      s.externalLiveEstopAtMs,
+      nowMs,
+    );
+    const useLive = dataSource === 'live' && (liveRobots.some((r) => r.live) || dsMap.size > 0);
 
     const robotsSummary: LanRobotSummary[] = useLive
       ? liveRobots.map((r) => {
@@ -561,7 +689,7 @@ export function useRadarDispatch({
           const pose = r.pose;
           const zone = pose ? classifyPointZone({ xM: pose.xM, yM: pose.yM }, stageZones) : null;
           const mockTwin = s.fleet.find((m) => m.robot === r.robot);
-          const estopped = s.estop.latched || ds?.state === 'estopped';
+          const estopped = effectiveEstop.latched || ds?.state === 'estopped';
           const yieldState: RobotYieldState = estopped
             ? {
                 robot: r.robot,
@@ -597,22 +725,39 @@ export function useRadarDispatch({
           const zone = classifyPointZone({ xM: m.pose.xM, yM: m.pose.yM }, stageZones);
           const totalLen = Math.max(0.1, polylineLength(m.activeWaypoints));
           const progress = Math.min(1, (m.routeProgress % totalLen) / totalLen);
+          const botEstopped =
+            effectiveEstop.latched ||
+            m.estopped ||
+            (dataSource === 'live' && dsMap.get(m.robot)?.state === 'estopped');
+          const yieldState: RobotYieldState = botEstopped
+            ? {
+                robot: m.robot,
+                mode: 'estop_latched',
+                conflictId: null,
+                waitingForRobot: null,
+                autoResumeEligible: false,
+                blockedByEstop: true,
+                yieldSpeedFactor: 0,
+                activeTaskId: m.taskId,
+                updatedAtMs: nowMs,
+              }
+            : m.yieldState;
           return {
             robot: m.robot,
             name: m.name,
-            dsState: m.estopped ? 'estopped' : m.singleStopped || m.postEstopHold ? 'disabled' : 'enabled',
+            dsState: botEstopped ? 'estopped' : m.singleStopped || m.postEstopHold ? 'disabled' : 'enabled',
             dsLinked: true,
             ntConnected: true,
             batteryVolts: Number(m.batteryVolts.toFixed(2)),
             pose: m.pose,
             health: {
               dsLinked: true,
-              enabled: !m.estopped && !m.singleStopped && !m.postEstopHold,
-              estopped: m.estopped,
+              enabled: !botEstopped && !m.singleStopped && !m.postEstopHold,
+              estopped: botEstopped,
               clockLinked: true,
-              showState: m.estopped
+              showState: botEstopped
                 ? 'stopped'
-                : m.yieldState.mode === 'yielding_stopped' || m.singleStopped || m.postEstopHold
+                : yieldState.mode === 'yielding_stopped' || m.singleStopped || m.postEstopHold
                   ? 'held'
                   : mockRunning
                     ? 'running'
@@ -625,7 +770,7 @@ export function useRadarDispatch({
             currentTaskLabel: m.taskLabel,
             taskProgress: Number(progress.toFixed(2)),
             singleStopped: m.singleStopped,
-            yieldState: m.yieldState,
+            yieldState,
             activeFault: m.intakeFault,
           };
         });
@@ -660,13 +805,19 @@ export function useRadarDispatch({
       },
     ];
 
-    const phase: LanShowPhase = s.estop.latched
+    const phase: LanShowPhase = effectiveEstop.latched
       ? 'estopped'
       : s.perimeterActive
         ? 'perimeter_check'
-        : mockRunning
-          ? 'running'
-          : 'held';
+        : useLive
+          ? liveRobots.some((r) => r.health?.showState === 'running')
+            ? 'running'
+            : liveRobots.some((r) => r.health?.showState === 'armed')
+              ? 'armed'
+              : 'held'
+          : mockRunning
+            ? 'running'
+            : 'held';
 
     const durS = MOCK_DISPATCH_PARAMS.showDurationS;
     const progress: LanShowProgress = {
@@ -683,7 +834,7 @@ export function useRadarDispatch({
       tShowUs: Math.round(s.tShowS * 1e6),
       durationShowUs: durS * 1e6,
       progressRatio: Math.max(0, Math.min(1, s.tShowS / durS)),
-      speedScale: s.estop.latched ? 0 : mockRunning ? 1 : 0,
+      speedScale: effectiveEstop.latched ? 0 : phase === 'running' ? 1 : 0,
       ladderLevel,
       dryTestLocked,
       updatedAtMs: nowMs,
@@ -696,7 +847,7 @@ export function useRadarDispatch({
       masterTerminalId: 'station-master-01',
       sentAtMs: nowMs,
       progress,
-      estop: s.estop,
+      estop: effectiveEstop,
       robots: robotsSummary,
       terminals,
       alerts: s.alerts,
@@ -741,6 +892,100 @@ export function useRadarDispatch({
     simRef.current.seq += 1;
     setRenderBundle(buildSnapshot());
   }, [buildSnapshot]);
+
+  // live 模式下检测底层 multi-DS 外部急停上升沿：同步中止活跃冲突、记录审计与告警，绝不自动续行
+  useEffect(() => {
+    if (dataSource !== 'live') {
+      prevLiveDsEstoppedRef.current = new Set();
+      return;
+    }
+    const curEstopped = Array.from(dsMap.values())
+      .filter((st) => st.state === 'estopped')
+      .map((st) => st.team)
+      .sort((a, b) => a - b);
+    const prev = prevLiveDsEstoppedRef.current;
+    const newlyEstopped = curEstopped.filter((team) => !prev.has(team));
+    const s = simRef.current;
+
+    if (newlyEstopped.length > 0) {
+      const nowMs = Date.now();
+      s.perimeterActive = false;
+      for (const st of s.dispatches.values()) {
+        st.phase = 'estop_aborted';
+        st.abortedByEstop = true;
+        st.conflictCleared = false;
+        st.updatedAtMs = nowMs;
+      }
+      for (const m of s.fleet) {
+        m.postEstopHold = true;
+        m.intakeActive = false;
+        m.speedMps = 0;
+        if (curEstopped.includes(m.robot)) {
+          m.estopped = true;
+          m.yieldState = {
+            robot: m.robot,
+            mode: 'estop_latched',
+            conflictId: null,
+            waitingForRobot: null,
+            autoResumeEligible: false,
+            blockedByEstop: true,
+            yieldSpeedFactor: 0,
+            activeTaskId: m.taskId,
+            updatedAtMs: nowMs,
+          };
+        }
+      }
+      if (!s.estop.latched) {
+        const nextSeq = Math.max(1, s.estop.triggerCount + 1);
+        s.externalLiveEstopAtMs = s.externalLiveEstopAtMs ?? nowMs;
+        s.estop = {
+          ...s.estop,
+          triggerCount: nextSeq,
+          lastTriggeredBy: {
+            seq: nextSeq,
+            requestId: `live-ds-estop-${s.cmdCounter++}`,
+            triggeredAtMs: nowMs,
+            masterReceivedAtMs: nowMs,
+            sourceTerminalId: 'multi-ds-live',
+            sourceRole: 'master',
+            sourceDisplayName: 'Multi-DS Live',
+            reason: 'live_ds_estop_latched',
+          },
+          autoResumeAllowed: false,
+        };
+        pushAlert(
+          'global_estop_latched',
+          'critical',
+          `Live DS E-STOP latched (${curEstopped.map((t) => `#${t}`).join(', ')})`,
+        );
+      }
+      refreshView();
+    } else if (curEstopped.length === 0) {
+      s.externalLiveEstopAtMs = null;
+      if (!s.estop.latched && prev.size > 0) {
+        const nowMs = Date.now();
+        for (const m of s.fleet) {
+          m.estopped = false;
+          m.postEstopHold = true;
+          m.speedMps = 0;
+          m.yieldState = {
+            robot: m.robot,
+            mode: 'normal',
+            conflictId: null,
+            waitingForRobot: null,
+            autoResumeEligible: false,
+            blockedByEstop: false,
+            yieldSpeedFactor: 0,
+            activeTaskId: m.taskId,
+            updatedAtMs: nowMs,
+          };
+        }
+        refreshView();
+      }
+    }
+
+    prevLiveDsEstoppedRef.current = new Set(curEstopped);
+  }, [dataSource, dsMap, pushAlert, refreshView]);
 
   // 舞台四区或角色/数据源变化时立即刷新一次快照
   useEffect(() => {
@@ -1167,7 +1412,7 @@ export function useRadarDispatch({
     return ack;
   }, []);
 
-  /** 按键板：指定冲突先行车（严禁在只读终端或急停锁存下执行） */
+  /** 按键板：指定冲突先行车（状态机层严格拒绝只读、急停锁存、重复改派、非冲突参与车与异常态/单停机器人） */
   const assignPriority = useCallback(
     (conflictId: string, priorityRobot: RobotId): KeypadCommandAck => {
       const s = simRef.current;
@@ -1175,29 +1420,67 @@ export function useRadarDispatch({
       const commandId = `kp-pri-${s.cmdCounter++}`;
       if (isLanReadonlyRole(role)) return rejectReadonly(commandId);
 
+      const effectiveEstop = deriveEffectiveEstopState(
+        s.estop,
+        dataSourceRef.current,
+        dsMapRef.current,
+        s.externalLiveEstopAtMs,
+        nowMs,
+      );
       const st = s.dispatches.get(conflictId);
-      const yieldingRobot = st
-        ? st.robots[0] === priorityRobot
-          ? st.robots[1]
-          : st.robots[0]
-        : undefined;
+      const priBot = s.fleet.find((m) => m.robot === priorityRobot);
+      const liveDs = dataSourceRef.current === 'live' ? dsMapRef.current.get(priorityRobot) : undefined;
+      const knownInLive =
+        dataSourceRef.current === 'live' &&
+        (liveRobotsRef.current.some((r) => r.robot === priorityRobot) ||
+          activeTeamsRef.current.includes(priorityRobot));
+      const priStatus: AssignPriorityRobotStatus | undefined = priBot
+        ? {
+            estopped: priBot.estopped || liveDs?.state === 'estopped' || effectiveEstop.latched,
+            singleStopped: priBot.singleStopped,
+            postEstopHold: priBot.postEstopHold,
+          }
+        : knownInLive
+          ? {
+              estopped: liveDs?.state === 'estopped' || effectiveEstop.latched,
+              singleStopped: false,
+              postEstopHold: false,
+            }
+          : undefined;
+
+      const guard = checkAssignPriorityGuard({
+        globalEstopLatched: effectiveEstop.latched,
+        conflictState: st,
+        priorityRobot,
+        priorityRobotStatus: priStatus,
+      });
+      if (!guard.ok) {
+        const ack: KeypadCommandAck = {
+          commandId,
+          accepted: false,
+          rejectReason: guard.rejectReason,
+          processedAtMs: nowMs,
+        };
+        setLastAck(ack);
+        return ack;
+      }
 
       const cmd: KeypadDispatchCommand = {
         kind: 'assign_priority',
         commandId,
         conflictId,
         priorityRobot,
-        yieldingRobot,
+        yieldingRobot: guard.yieldingRobot,
         source: 'soft_keypad',
         issuedAtMs: nowMs,
         operatorTerminalId: 'station-master-01',
       };
       const errs = validateKeypadDispatchCommand(cmd);
-      if (errs.length > 0 || !st || s.estop.latched) {
+      if (errs.length > 0 || !st) {
         const ack: KeypadCommandAck = {
           commandId,
           accepted: false,
-          rejectReason: s.estop.latched ? 'global_estop_latched' : (errs[0] ?? 'conflict_not_found'),
+          rejectReason: errs[0] ?? 'conflict_not_found',
           processedAtMs: nowMs,
         };
         setLastAck(ack);
@@ -1205,14 +1488,13 @@ export function useRadarDispatch({
       }
 
       st.priorityRobot = priorityRobot;
-      st.yieldingRobot = st.robots[0] === priorityRobot ? st.robots[1] : st.robots[0];
+      st.yieldingRobot = guard.yieldingRobot;
       st.phase = 'priority_assigned';
       st.decidedByCommandId = commandId;
       st.updatedAtMs = nowMs;
 
-      const priBot = s.fleet.find((m) => m.robot === priorityRobot);
       const yldBot = s.fleet.find((m) => m.robot === st.yieldingRobot);
-      if (priBot && !priBot.estopped && !priBot.singleStopped) {
+      if (priBot) {
         priBot.yieldState = {
           robot: priBot.robot,
           mode: 'priority_pass',
@@ -1225,7 +1507,7 @@ export function useRadarDispatch({
           updatedAtMs: nowMs,
         };
       }
-      if (yldBot && !yldBot.estopped && !yldBot.singleStopped) {
+      if (yldBot && !yldBot.estopped && !yldBot.singleStopped && !yldBot.postEstopHold) {
         yldBot.yieldState = {
           robot: yldBot.robot,
           mode: 'yielding_stopped',
@@ -1270,12 +1552,21 @@ export function useRadarDispatch({
         issuedAtMs: nowMs,
         operatorTerminalId: 'station-master-01',
       };
+      const effectiveEstop = deriveEffectiveEstopState(
+        s.estop,
+        dataSourceRef.current,
+        dsMapRef.current,
+        s.externalLiveEstopAtMs,
+        nowMs,
+      );
+      const liveDsEstopped =
+        dataSourceRef.current === 'live' && dsMapRef.current.get(robot)?.state === 'estopped';
       const errs = validateKeypadDispatchCommand(cmd);
-      if (errs.length > 0 || !m || s.estop.latched || m.estopped || m.singleStopped) {
+      if (errs.length > 0 || !m || effectiveEstop.latched || m.estopped || liveDsEstopped || m.singleStopped) {
         const ack: KeypadCommandAck = {
           commandId,
           accepted: false,
-          rejectReason: s.estop.latched ? 'global_estop_latched' : (errs[0] ?? 'robot_unavailable'),
+          rejectReason: effectiveEstop.latched ? 'global_estop_latched' : (errs[0] ?? 'robot_unavailable'),
           processedAtMs: nowMs,
         };
         setLastAck(ack);
@@ -1410,13 +1701,20 @@ export function useRadarDispatch({
         issuedAtMs: nowMs,
         operatorTerminalId: 'station-master-01',
       };
+      const effectiveEstop = deriveEffectiveEstopState(
+        s.estop,
+        dataSourceRef.current,
+        dsMapRef.current,
+        s.externalLiveEstopAtMs,
+        nowMs,
+      );
       const errs = validateKeypadDispatchCommand(cmd);
       const m = s.fleet.find((item) => item.robot === robot);
-      if (errs.length > 0 || !m || s.estop.latched) {
+      if (errs.length > 0 || !m || effectiveEstop.latched) {
         const ack: KeypadCommandAck = {
           commandId,
           accepted: false,
-          rejectReason: s.estop.latched ? 'global_estop_latched' : (errs[0] ?? 'robot_not_found'),
+          rejectReason: effectiveEstop.latched ? 'global_estop_latched' : (errs[0] ?? 'robot_not_found'),
           processedAtMs: nowMs,
         };
         setLastAck(ack);
@@ -1441,7 +1739,7 @@ export function useRadarDispatch({
    *  - 同步联动外层 multiDs.estopAll()。
    */
   const triggerGlobalEstop = useCallback(
-    (reason = 'operator_global_estop') => {
+    (reason = 'operator_global_estop', opts?: { notifyExternal?: boolean }) => {
       const s = simRef.current;
       const nowMs = Date.now();
       const requestId = `estop-${s.cmdCounter++}`;
@@ -1489,9 +1787,17 @@ export function useRadarDispatch({
         reason,
       };
 
+      const allTeams = Array.from(
+        new Set([
+          ...s.fleet.map((m) => m.robot),
+          ...activeTeamsRef.current,
+          ...Array.from(dsMapRef.current.keys()),
+        ]),
+      ).sort((a, b) => a - b);
+
       s.estop = {
         latched: true,
-        latchedTeams: s.fleet.map((m) => m.robot),
+        latchedTeams: allTeams,
         latchedAtMs: s.estop.latchedAtMs ?? nowMs,
         lastTriggeredBy: audit,
         triggerCount: s.estop.triggerCount + 1,
@@ -1527,18 +1833,32 @@ export function useRadarDispatch({
       }
 
       pushAlert('global_estop_latched', 'critical', `GLOBAL E-STOP latched by ${displayName} (${role})`);
-      onExternalGlobalEstop();
+      if (opts?.notifyExternal !== false) {
+        onExternalGlobalEstop();
+      }
       refreshView();
     },
     [onExternalGlobalEstop, pushAlert, refreshView, role, selectedRobot],
   );
 
-  /** 仅主控经显式确认可解除全场急停；解除后机器人保持 postEstopHold 静止态，绝不自动续行 */
+  /**
+   * 仅主控经显式两步确认可解除全场急停：
+   *  - live 模式下同步调用 onExternalClearGlobalEstop 向 multi-DS 下发逐机 clearEstop（回落 disabled）；
+   *  - 解除后机器人保持 postEstopHold 静止态 / DS disabled 态，绝不自动使能、绝不自动续行。
+   */
   const clearGlobalEstopConfirmed = useCallback((): boolean => {
     if (isLanReadonlyRole(role)) return false;
     const s = simRef.current;
-    if (!s.estop.latched) return true;
     const nowMs = Date.now();
+    const liveDsEstoppedTeams =
+      dataSourceRef.current === 'live'
+        ? Array.from(dsMapRef.current.values())
+            .filter((st) => st.state === 'estopped')
+            .map((st) => st.team)
+            .sort((a, b) => a - b)
+        : [];
+    if (!s.estop.latched && liveDsEstoppedTeams.length === 0) return true;
+
     const clearMsg = {
       type: 'lan.estop.clear' as const,
       requestId: `estop-clr-${s.cmdCounter++}`,
@@ -1552,6 +1872,16 @@ export function useRadarDispatch({
       return false;
     }
 
+    const teamsToClear = Array.from(
+      new Set([
+        ...s.estop.latchedTeams,
+        ...liveDsEstoppedTeams,
+        ...(dataSourceRef.current === 'live'
+          ? [...activeTeamsRef.current, ...Array.from(dsMapRef.current.keys())]
+          : []),
+      ]),
+    ).sort((a, b) => a - b);
+
     s.estop = {
       latched: false,
       latchedTeams: [],
@@ -1560,6 +1890,7 @@ export function useRadarDispatch({
       triggerCount: s.estop.triggerCount,
       autoResumeAllowed: false,
     };
+    s.externalLiveEstopAtMs = null;
     s.dispatches.clear();
     s.conflicts = [];
     for (const m of s.fleet) {
@@ -1578,10 +1909,14 @@ export function useRadarDispatch({
         updatedAtMs: nowMs,
       };
     }
+
+    if (dataSourceRef.current === 'live' || liveDsEstoppedTeams.length > 0) {
+      onExternalClearGlobalEstop?.(teamsToClear);
+    }
     setMockRunning(false);
     refreshView();
     return true;
-  }, [refreshView, role]);
+  }, [onExternalClearGlobalEstop, refreshView, role]);
 
   /** 触发可复现的 YOLO 捡球改线冲突场景（R01 视觉改线与 R02 编排路径交汇） */
   const triggerYoloConflictScenario = useCallback(() => {

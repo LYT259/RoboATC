@@ -115,8 +115,25 @@ export function OperatorDeck({
           <div className="atc-conflict-list">
             {conflicts.map((c) => {
               const st = dispatchByConflict.get(c.conflictId);
+              const botA = robots.find((r) => r.robot === c.robots[0]);
+              const botB = robots.find((r) => r.robot === c.robots[1]);
               const nameA = robotName(c.robots[0]);
               const nameB = robotName(c.robots[1]);
+              const conflictClosedOrAssigned =
+                st?.abortedByEstop === true ||
+                st?.phase === 'estop_aborted' ||
+                st?.phase === 'priority_assigned' ||
+                (st?.priorityRobot !== null && st?.priorityRobot !== undefined);
+              const disableA =
+                estopLatched ||
+                conflictClosedOrAssigned ||
+                botA?.singleStopped === true ||
+                botA?.dsState === 'estopped';
+              const disableB =
+                estopLatched ||
+                conflictClosedOrAssigned ||
+                botB?.singleStopped === true ||
+                botB?.dsState === 'estopped';
               const phaseText =
                 st?.phase === 'estop_aborted'
                   ? S.atcPhaseEstopAborted
@@ -137,7 +154,7 @@ export function OperatorDeck({
                     <button
                       type="button"
                       className={`atc-deck-key atc-key-priority ${st?.priorityRobot === c.robots[0] ? 'granted' : ''}`}
-                      disabled={estopLatched || st?.priorityRobot !== null}
+                      disabled={disableA}
                       onClick={() => onAssignPriority(c.conflictId, c.robots[0])}
                     >
                       {S.atcDeckPriorityBtn(nameA)}
@@ -145,7 +162,7 @@ export function OperatorDeck({
                     <button
                       type="button"
                       className={`atc-deck-key atc-key-priority ${st?.priorityRobot === c.robots[1] ? 'granted' : ''}`}
-                      disabled={estopLatched || st?.priorityRobot !== null}
+                      disabled={disableB}
                       onClick={() => onAssignPriority(c.conflictId, c.robots[1])}
                     >
                       {S.atcDeckPriorityBtn(nameB)}

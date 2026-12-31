@@ -7,7 +7,7 @@
  *  3. 冲突 ETA 预警高亮（交汇区光环、冲突连线、停让点与实时倒计时）；
  *  4. 导演组与后台只读监看视图、主控屏幕按键板，以及所有角色均独立可见的全场急停坞。
  */
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   type DispatchConflictState,
   type LanRobotSummary,
@@ -76,6 +76,11 @@ export function RadarDispatchView({
   const [clearConfirmPending, setClearConfirmPending] = useState<boolean>(false);
 
   const { snapshot, routes, stageZones, zoneErrors, perimeterLoop } = dispatch;
+
+  // 急停再次触发（含 Space / 顶栏全局急停 / 外部 live 急停）或锁存解除时，自动撤销待确认步，防误放行
+  useEffect(() => {
+    setClearConfirmPending(false);
+  }, [snapshot.estop.triggerCount, snapshot.estop.latched]);
   const { widthM: w, depthM: d } = map.sizeM;
   const canEditZones = !dispatch.readonlyMode && zoneEditOpen;
 
