@@ -92,8 +92,8 @@ export const FRC_FIELD_PRESETS = {
   frc2025: { lengthM: 17.548, widthM: 8.052 },
   /** 2024 FRC 官方场地（Crescendo，651.22 in × 323.25 in） */
   frc2024: { lengthM: 16.54, widthM: 8.21 },
-  /** RoboATC 默认舞台尺寸（12 × 8 m） */
-  defaultStage: { lengthM: DEFAULT_STAGE.widthM, widthM: DEFAULT_STAGE.depthM },
+  /** RoboATC 默认舞台尺寸（12 × 8 m，与 DEFAULT_STAGE 一致） */
+  defaultStage: { lengthM: 12, widthM: 8 },
 } as const;
 
 export type FrcFieldPresetKey = keyof typeof FRC_FIELD_PRESETS;
@@ -374,7 +374,7 @@ function isPlausibleFootprint(lengthM: number, widthM: number): boolean {
 }
 
 /** 将角度规整到 (-π, π] */
-export function normalizeAngleRad(angleRad: number): number {
+function normalizeAngleRad(angleRad: number): number {
   if (!Number.isFinite(angleRad)) return 0;
   let a = angleRad % (2 * Math.PI);
   if (a > Math.PI) a -= 2 * Math.PI;

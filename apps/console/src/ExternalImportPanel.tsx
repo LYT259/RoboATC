@@ -12,15 +12,9 @@
  */
 import { useMemo, useRef, useState, type CSSProperties, type DragEvent } from 'react';
 import {
+  DEFAULT_BUMPER_MARGIN_M,
   DEFAULT_FOOTPRINT,
   DEFAULT_STAGE,
-  type RobotFootprint,
-  type Show,
-  type StageConfig,
-  type StageZoneConfig,
-} from '@roboatc/field-model';
-import {
-  DEFAULT_BUMPER_MARGIN_M,
   FRC_FIELD_PRESETS,
   buildInterferenceInputsFromShow,
   checkMultiRobotInterference,
@@ -32,7 +26,12 @@ import {
   type FrcFieldPresetKey,
   type ImportedExternalPath,
   type MultiRobotInterferenceReport,
-} from '@roboatc/field-model/src/externalImport.ts';
+  type RobotFootprint,
+  type Show,
+  type StageConfig,
+  type StageZoneConfig,
+} from '@roboatc/field-model';
+import type { Strings } from './ui-strings';
 
 export type CoordinateAlignMode = 'field-center' | 'identity' | 'custom';
 
@@ -91,7 +90,8 @@ export interface ExternalImportStrings {
   physicsDriveLabel: string;
   driveHolonomic: string;
   driveDifferential: string;
-  reportMetaSummary: (marginM: number, frames: number, minGapM: number | null) => string;
+  reportSummary: (marginM: number, frames: number) => string;
+  reportMinGap: (minGapM: number) => string;
   zoneGapLabel: (gapM: number) => string;
 }
 
@@ -150,10 +150,72 @@ export const DEFAULT_EXTERNAL_IMPORT_STRINGS: ExternalImportStrings = {
   physicsDriveLabel: '底盘',
   driveHolonomic: '全向',
   driveDifferential: '差速',
-  reportMetaSummary: (m, frames, minGap) =>
-    `裕度=${m.toFixed(2)}m · 采样=${frames}${minGap !== null ? ` · 最小净距=${minGap.toFixed(3)}m` : ''}`,
+  reportSummary: (m, frames) => `裕度=${m.toFixed(2)}m · 采样=${frames}`,
+  reportMinGap: (g) => `最小净距=${g.toFixed(3)}m`,
   zoneGapLabel: (g) => `净距 ${g.toFixed(2)}m`,
 };
+
+export function externalImportStringsFromI18n(S: Strings): ExternalImportStrings {
+  return {
+    title: S.exTitle,
+    subtitle: S.exSubtitle,
+    dropHint: S.exDropHint,
+    pickPathBtn: S.exPickPathBtn,
+    pickSettingsBtn: S.exPickSettingsBtn,
+    clearSettingsBtn: S.exClearSettingsBtn,
+    targetTeamLabel: S.exTargetTeamLabel,
+    customTeamPlaceholder: S.exCustomTeamPh,
+    alignModeLabel: S.exAlignModeLabel,
+    alignFieldCenter: S.exAlignFieldCenter,
+    alignIdentity: S.exAlignIdentity,
+    alignCustom: S.exAlignCustom,
+    fieldPresetLabel: S.exFieldPresetLabel,
+    fieldLengthLabel: S.exFieldLengthLabel,
+    fieldWidthLabel: S.exFieldWidthLabel,
+    offsetXLabel: S.exOffsetXLabel,
+    offsetYLabel: S.exOffsetYLabel,
+    rotationDegLabel: S.exRotationDegLabel,
+    formatLabel: S.exFormatLabel,
+    bumperLabel: S.exBumperLabel,
+    bumperSourceSettings: S.exBumperSourceSettings,
+    bumperSourceEmbedded: S.exBumperSourceEmbedded,
+    bumperSourceDefault: S.exBumperSourceDefault,
+    eventsLabel: S.exEventsLabel,
+    durationLabel: S.exDurationLabel,
+    waypointsLabel: S.exWaypointsLabel,
+    marginLabel: S.exMarginLabel,
+    runCheckBtn: S.exRunCheckBtn,
+    applyImportBtn: S.exApplyImportBtn,
+    checkPass: S.exCheckPass,
+    checkFail: S.exCheckFail,
+    pairHeader: S.exPairHeader,
+    statusHeader: S.exStatusHeader,
+    minClearanceHeader: S.exMinClearanceHeader,
+    conflictTimeHeader: S.exConflictTimeHeader,
+    penetrationHeader: S.exPenetrationHeader,
+    statusSafe: S.exStatusSafe,
+    statusMargin: S.exStatusMargin,
+    statusCollision: S.exStatusCollision,
+    zoneAuditTitle: S.exZoneAuditTitle,
+    zoneSafe: S.exZoneSafe,
+    zoneViolation: S.exZoneViolation,
+    settingsAttached: S.exSettingsAttached,
+    settingsMissing: S.exSettingsMissing,
+    noEvents: S.exNoEvents,
+    noPairs: S.exNoPairs,
+    lockedNotice: S.exLockedNotice,
+    physicsMassLabel: S.exPhysicsMass,
+    physicsMoiLabel: S.exPhysicsMoi,
+    physicsMaxDriveLabel: S.exPhysicsMaxDrive,
+    physicsWheelRadiusLabel: S.exPhysicsWheelRadius,
+    physicsDriveLabel: S.exPhysicsDrive,
+    driveHolonomic: S.exDriveHolonomic,
+    driveDifferential: S.exDriveDifferential,
+    reportSummary: S.exReportSummary,
+    reportMinGap: S.exReportMinGap,
+    zoneGapLabel: S.exZoneGap,
+  };
+}
 
 export interface ExternalImportPanelProps {
   /** 当前演出 Show（用于多机干涉预检） */
@@ -965,13 +1027,10 @@ export function ExternalImportPanel({
               {interferenceReport.ok ? `✓ ${S.checkPass}` : `✗ ${S.checkFail}`}
             </strong>
             <span style={{ ...monoStyle, color: 'var(--text-dim)', fontSize: '11px' }}>
-              {S.reportMetaSummary(
-                interferenceReport.marginM,
-                interferenceReport.sampledFrames,
-                Number.isFinite(interferenceReport.minActualClearanceM)
-                  ? interferenceReport.minActualClearanceM
-                  : null,
-              )}
+              {S.reportSummary(interferenceReport.marginM, interferenceReport.sampledFrames)}
+              {Number.isFinite(interferenceReport.minActualClearanceM)
+                ? ` · ${S.reportMinGap(interferenceReport.minActualClearanceM)}`
+                : ''}
             </span>
           </div>
 

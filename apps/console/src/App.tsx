@@ -4,7 +4,7 @@ import { toChoreoTraj, toPathPlannerPath, toGhostAuto } from './pathExport';
 import { AiPanel } from './AiPanel';
 import { aiUiEnabled } from './aiFeature';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { DEFAULT_FOOTPRINT, upgradeToFourElements, validateFourElements, normalizeAudioTrack, normalizeVideoTrackConfig, defaultPerimeterPaths } from '@roboatc/field-model';
+import { DEFAULT_FOOTPRINT, upgradeToFourElements, validateFourElements, normalizeAudioTrack, normalizeVideoTrackConfig, defaultPerimeterPaths, type ImportedExternalPath, type RobotFootprint } from '@roboatc/field-model';
 import { simTopology, type MultiDsRobotStatus, type RobotDispatchReport, type RobotId } from '@roboatc/show-protocol';
 import { useRobots, type RobotState } from './useRobots';
 import { useMultiDs } from './useMultiDs';
@@ -48,6 +48,7 @@ import { useAudioSync } from './useAudioSync';
 import { AudioTrackPanel } from './AudioTrackPanel';
 import { useVideoSync } from './useVideoSync';
 import { VideoTrackPanel, videoPanelStringsFromI18n } from './VideoTrackPanel';
+import { ExternalImportPanel, externalImportStringsFromI18n } from './ExternalImportPanel';
 // exportSave 按需动态导入(浏览器模式永不加载 Tauri 插件)
 
 const RAD2DEG = 180 / Math.PI;
@@ -409,6 +410,71 @@ export function App() {
     setActiveRobots(list);
     saveActive(list);
   };
+  /** 每台车已绑定的真实含保险杠外廓尺寸（§10.9 settings.json 伴读/外部导入持久化） */
+  const FOOTPRINTS_STORAGE_KEY = 'roboatc.robots.footprints.v1';
+  const [footprintsByRobot, setFootprintsByRobot] = useState<Map<number, RobotFootprint>>(() => {
+    const out = new Map<number, RobotFootprint>();
+    try {
+      const raw = localStorage.getItem(FOOTPRINTS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Record<string, unknown>;
+        if (parsed && typeof parsed === 'object') {
+          for (const [k, v] of Object.entries(parsed)) {
+            const team = Number(k);
+            const fp = v as Partial<RobotFootprint> | null;
+            if (
+              Number.isInteger(team) &&
+              team >= 1 &&
+              team <= 99999 &&
+              fp &&
+              typeof fp.lengthM === 'number' &&
+              Number.isFinite(fp.lengthM) &&
+              fp.lengthM >= 0.15 &&
+              fp.lengthM <= 3.0 &&
+              typeof fp.widthM === 'number' &&
+              Number.isFinite(fp.widthM) &&
+              fp.widthM >= 0.15 &&
+              fp.widthM <= 3.0
+            ) {
+              out.set(team, { lengthM: fp.lengthM, widthM: fp.widthM });
+            }
+          }
+        }
+      }
+    } catch {
+      /* 损坏缓存静默退回默认足迹 */
+    }
+    return out;
+  });
+
+  const handleApplyExternalImport = useCallback(
+    (imported: ImportedExternalPath): void => {
+      const team = imported.path.robot;
+      if (!activeRobots.includes(team) && activeRobots.length < MAX_ROBOTS) {
+        const list = [...activeRobots, team].sort((a, b) => a - b);
+        setActiveRobots(list);
+        saveActive(list);
+      }
+      editor.importRobotPath(imported.path);
+      setFootprintsByRobot((prev) => {
+        const next = new Map(prev);
+        next.set(team, imported.footprint);
+        try {
+          const obj: Record<string, RobotFootprint> = {};
+          for (const [k, v] of next.entries()) obj[String(k)] = v;
+          localStorage.setItem(FOOTPRINTS_STORAGE_KEY, JSON.stringify(obj));
+        } catch {
+          /* 存储配额满时忽略持久化失败 */
+        }
+        return next;
+      });
+      setEditorMsg(S.exImportedMsg(team, imported.footprint.lengthM, imported.footprint.widthM));
+    },
+    [activeRobots, editor, S],
+  );
+
+  const externalImportStrings = useMemo(() => externalImportStringsFromI18n(S), [S]);
+
   const activeShow = editor.show;
   const editorPaths = useMemo(() => new Map(editor.show.paths.map((p) => [p.robot, p])), [editor.show]);
 
@@ -1153,38 +1219,6 @@ export function App() {
               e.target.value = '';
             }}
           />
-            <input
-              ref={editorFileRef}
-              type="file"
-              accept=".json,application/json"
-              style={{ display: 'none' }}
-              onChange={async (e) => {
-                const f = e.target.files?.[0];
-                if (!f) return;
-                const text = await f.text();
-                // 演出配置整包:提取 show 给编辑器,field 走场地导入链路
-                try {
-                  const v = JSON.parse(text) as { type?: string; show?: unknown; field?: unknown };
-                  if ((v.type === 'roboatc-show-bundle' || v.type === 'ghpaths-show-bundle') && v.show) {
-                    const err = editor.loadJson(JSON.stringify(v.show));
-                    if (v.field && fieldMap.importJson(JSON.stringify(v.field)) === null) {
-                      setEditorMsg(err ?? S.edBundleLoaded);
-                    } else {
-                      setEditorMsg(err ?? S.edBundleLoaded);
-                    }
-                    // §10.24 / §10.11:读四要素槽位（含完整音视频轨 offsetS + cues），缺项警告即时可见
-                    const b = v as { audio?: unknown; video?: unknown };
-                    audioSync.replaceTrack(normalizeAudioTrack(b.audio));
-                    videoSync.replaceTrack(normalizeVideoTrackConfig(b.video));
-                    e.target.value = '';
-                    return;
-                  }
-                } catch { /* 非整包走裸 Show 路径 */ }
-                const err = editor.loadJson(text);
-                setEditorMsg(err ?? S.edLoaded);
-                e.target.value = '';
-              }}
-            />
 
       {view === 'project' && !editMode && !replayActive && <>
         <ProjectOverview
@@ -1205,6 +1239,16 @@ export function App() {
           tShowSeconds={audioClockShowS}
           locked={show.phase !== 'idle'}
           strings={videoPanelStrings}
+        />
+        <ExternalImportPanel
+          show={activeShow}
+          availableTeams={activeRobots}
+          footprintsByRobot={footprintsByRobot}
+          stage={fieldMap.map.sizeM}
+          stageZones={radarDispatch.stageZones}
+          locked={show.phase !== 'idle'}
+          strings={externalImportStrings}
+          onApplyImport={handleApplyExternalImport}
         />
       </>}
       {editorMsg && !editMode && <p className="editor-msg" role="status">{editorMsg}</p>}
@@ -1678,6 +1722,16 @@ export function App() {
             locked={show.phase !== 'idle'}
             strings={videoPanelStrings}
           />
+          <ExternalImportPanel
+            show={activeShow}
+            availableTeams={activeRobots}
+            footprintsByRobot={footprintsByRobot}
+            stage={fieldMap.map.sizeM}
+            stageZones={radarDispatch.stageZones}
+            locked={show.phase !== 'idle'}
+            strings={externalImportStrings}
+            onApplyImport={handleApplyExternalImport}
+          />
           <ShowTimeline
             editor={editor}
             playheadTShowUs={editMode ? preview.tS * 1e6 : undefined}
@@ -1997,6 +2051,38 @@ export function App() {
         </div>
       </section>
       )}
+      <input
+        ref={editorFileRef}
+        type="file"
+        accept=".json,application/json"
+        style={{ display: 'none' }}
+        onChange={async (e) => {
+          const f = e.target.files?.[0];
+          if (!f) return;
+          const text = await f.text();
+          // 演出配置整包:提取 show 给编辑器,field 走场地导入链路
+          try {
+            const v = JSON.parse(text) as { type?: string; show?: unknown; field?: unknown };
+            if ((v.type === 'roboatc-show-bundle' || v.type === 'ghpaths-show-bundle') && v.show) {
+              const err = editor.loadJson(JSON.stringify(v.show));
+              if (v.field && fieldMap.importJson(JSON.stringify(v.field)) === null) {
+                setEditorMsg(err ?? S.edBundleLoaded);
+              } else {
+                setEditorMsg(err ?? S.edBundleLoaded);
+              }
+              // §10.24 / §10.11:读四要素槽位（含完整音视频轨 offsetS + cues），缺项警告即时可见
+              const b = v as { audio?: unknown; video?: unknown };
+              audioSync.replaceTrack(normalizeAudioTrack(b.audio));
+              videoSync.replaceTrack(normalizeVideoTrackConfig(b.video));
+              e.target.value = '';
+              return;
+            }
+          } catch { /* 非整包走裸 Show 路径 */ }
+          const err = editor.loadJson(text);
+          setEditorMsg(err ?? S.edLoaded);
+          e.target.value = '';
+        }}
+      />
       </div>
       <header className="session-transport" aria-label={S.wsPerform}>
         {replayActive ? (

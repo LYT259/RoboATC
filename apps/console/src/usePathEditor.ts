@@ -23,6 +23,7 @@ import {
   minSeparationM,
   SAFETY_MIN_SEPARATION_M,
   type FormationKind,
+  type RobotShowPath,
   type Show,
   type Waypoint,
 } from '@roboatc/field-model';
@@ -70,6 +71,8 @@ export interface PathEditor extends EditorState {
   loadDemo: () => void;
   /** 机队增删联动:补新增机的待命车道、剔除移除机的路径(结构性变更,清撤销历史) */
   syncRobots: (teams: RobotId[]) => void;
+  /** 外部路径导入（§10.9）：替换或新增单机路径并入撤销历史 */
+  importRobotPath: (path: RobotShowPath) => void;
   exportJson: () => string;
   loadJson: (json: string) => string | null;
 }
@@ -355,6 +358,21 @@ export function usePathEditor(activeTeams: RobotId[]): PathEditor {
     });
   }, []);
 
+  const importRobotPath = useCallback(
+    (incoming: RobotShowPath): void => {
+      if (!incoming || !Array.isArray(incoming.waypoints) || incoming.waypoints.length < 2) return;
+      pushSnapshot(show);
+      const lastT = incoming.waypoints[incoming.waypoints.length - 1]?.tShowUs ?? 0;
+      const others = show.paths.filter((p) => p.robot !== incoming.robot);
+      const paths = [...others, incoming].sort((a, b) => a.robot - b.robot);
+      const durationShowUs = Math.max(show.durationShowUs, lastT);
+      setShow({ ...show, paths, durationShowUs });
+      setSelectedRobot(incoming.robot);
+      setSelectedWaypoint(null);
+    },
+    [pushSnapshot, show],
+  );
+
   const undo = useCallback((): void => {
     setUndoStack((stack) => {
       if (stack.length === 0) return stack;
@@ -402,6 +420,7 @@ export function usePathEditor(activeTeams: RobotId[]): PathEditor {
     canRedo: redoStack.length > 0,
     loadDemo,
     syncRobots,
+    importRobotPath,
     exportJson,
     loadJson,
   };
