@@ -807,6 +807,13 @@ export const JA: Strings = {
   view3dPerimeter: '周回',
   view3dOverlaysTip: '3D ステージゾーン・周回オーバーレイ',
 
+  // Stage 5 2.5 分・6 台デモ演出ワンクリック読込
+  wsShowcaseTitle: 'Stage 5 デモ演出テンプレート（2.5 分・6 台）',
+  wsShowcaseLoad: '2.5 分・6 台デモ演出を読み込む',
+  wsShowcaseHint: 'ワンクリックで 150 秒・4 幕構成（入場 → 対称隊形オープニング → 交流エリア低速挨拶 → フィナーレ帰還）とステージ 4 ゾーン・検証済み周回・音声 16 / 映像 11 キューを読み込みます（アプリ内ミュート既定）。',
+  wsShowcaseTip: '内蔵 150 秒・6 台（9001–9006）デモプロジェクトをアプリ内ミュートで読み込みます',
+  wsShowcaseLoaded: (robots: number, durS: number, audioCues: number, videoCues: number) => `デモ演出を読み込みました：${robots} 台・${durS} 秒・音声キュー ${audioCues}・映像キュー ${videoCues}（アプリ内ミュート）`,
+
   // 错误边界（ErrorBoundary——类组件,经 getCurrentStrings() 读取）
   ebTitle: '⚠ UI 描画エラー',
   ebBody: 'multi-DS とロボットには影響ありません (独立したプロセスです)。下のボタンを押して復元するか、ページを再読み込みしてください。',

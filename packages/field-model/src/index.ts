@@ -767,3 +767,5 @@ export * from './videoTrack.ts';
 export * from './externalImport.ts';
 // §10.24 演出工程文件四要素（实现在 showFile.ts,经此统一出口）
 export * from './showFile.ts';
+// Stage 5 首版 2.5 分钟 6 机示范演出工程模板与离线节拍音轨生成器
+export * from './demoShowTemplate.ts';

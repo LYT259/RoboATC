@@ -807,6 +807,13 @@ export const EN: Strings = {
   view3dPerimeter: 'Perimeter',
   view3dOverlaysTip: '3D stage zones & perimeter overlays',
 
+  // Stage 5 2.5-min 6-robot showcase quick load
+  wsShowcaseTitle: 'Stage 5 Showcase Template (2.5 min · 6 Robots)',
+  wsShowcaseLoad: 'Load 2.5-min 6-Robot Showcase',
+  wsShowcaseHint: 'One-click 150s 4-act show (entry → symmetric opening → low-speed interaction salute → finale return) with stage zones, verified perimeter paths, and 16 audio / 11 video cues (muted in-app by default).',
+  wsShowcaseTip: 'Load built-in 150s 6-robot (9001–9006) showcase project muted in-app',
+  wsShowcaseLoaded: (robots: number, durS: number, audioCues: number, videoCues: number) => `Showcase loaded: ${robots} robots · ${durS}s · ${audioCues} audio cues · ${videoCues} video cues (muted in-app)`,
+
   // 错误边界
   ebTitle: '⚠ UI Render Error',
   ebBody: 'multi-DS and the robots are unaffected (separate processes). Click below to recover, or reload the page.',

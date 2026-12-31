@@ -807,6 +807,13 @@ export const ES: Strings = {
   view3dPerimeter: 'Perímetro',
   view3dOverlaysTip: 'Capas 3D de zonas y perímetro',
 
+  // Carga rápida de espectáculo demo Stage 5 (2,5 min · 6 robots)
+  wsShowcaseTitle: 'Plantilla de demostración Stage 5 (2,5 min · 6 robots)',
+  wsShowcaseLoad: 'Cargar espectáculo demo de 2,5 min (6 robots)',
+  wsShowcaseHint: 'Carga en un clic un espectáculo de 150 s en 4 actos (entrada → apertura simétrica → saludo lento en zona interactiva → retorno final) con zonas, perímetro verificado y 16 marcas de audio / 11 de vídeo (silenciado en la app).',
+  wsShowcaseTip: 'Cargar el proyecto demo integrado de 150 s y 6 robots (9001–9006) silenciado en la app',
+  wsShowcaseLoaded: (robots: number, durS: number, audioCues: number, videoCues: number) => `Demo cargada: ${robots} robots · ${durS}s · ${audioCues} marcas de audio · ${videoCues} de vídeo (silenciado en la app)`,
+
   // 错误边界（ErrorBoundary——类组件,经 getCurrentStrings() 读取）
   ebTitle: '⚠ Error de renderizado de la interfaz',
   ebBody: 'multi-DS y los robots no se ven afectados (son procesos independientes). Pulsa recuperar o recarga la página.',

@@ -4,7 +4,19 @@ import { toChoreoTraj, toPathPlannerPath, toGhostAuto } from './pathExport';
 import { AiPanel } from './AiPanel';
 import { aiUiEnabled } from './aiFeature';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { DEFAULT_FOOTPRINT, upgradeToFourElements, validateFourElements, normalizeAudioTrack, normalizeVideoTrackConfig, defaultPerimeterPaths, type ImportedExternalPath, type RobotFootprint } from '@roboatc/field-model';
+import {
+  DEFAULT_FOOTPRINT,
+  SHOWCASE_DEFAULT_TEAMS,
+  buildShowcaseShowTemplate,
+  upgradeToFourElements,
+  validateFourElements,
+  normalizeAudioTrack,
+  normalizeVideoTrackConfig,
+  defaultPerimeterPaths,
+  type ImportedExternalPath,
+  type RobotFootprint,
+  type StageZoneConfig,
+} from '@roboatc/field-model';
 import { simTopology, type MultiDsRobotStatus, type RobotDispatchReport, type RobotId } from '@roboatc/show-protocol';
 import { useRobots, type RobotState } from './useRobots';
 import { useMultiDs } from './useMultiDs';
@@ -693,9 +705,46 @@ export function App() {
     const file = upgradeToFourElements(activeShow, activeRobots, fieldMap.map.sizeM, {
       audio: audioSync.track,
       video: videoSync.track,
+      stageZones: radarDispatch.stageZones,
     });
     setFourIssues(validateFourElements(file, activeRobots));
-  }, [activeShow, activeRobots, fieldMap.map, audioSync.track, videoSync.track]);
+  }, [activeShow, activeRobots, fieldMap.map, audioSync.track, videoSync.track, radarDispatch.stageZones]);
+
+  // Stage 5 一键载入 2.5 分钟（150s）6 机示范演出工程模板（默认应用内静音、不动系统音量）
+  const pendingShowcaseZonesRef = useRef<StageZoneConfig | null>(null);
+  useEffect(() => {
+    const pending = pendingShowcaseZonesRef.current;
+    if (pending && fieldMap.map.id === pending.fieldMapId) {
+      pendingShowcaseZonesRef.current = null;
+      radarDispatch.replaceStageZones(pending);
+    }
+  }, [fieldMap.map.id, radarDispatch]);
+
+  const handleLoadShowcaseShow = useCallback((): void => {
+    if (show.phase !== 'idle') return;
+    const tpl = buildShowcaseShowTemplate({ teams: SHOWCASE_DEFAULT_TEAMS });
+    const nextTeams = [...tpl.teams];
+    setActiveRobots(nextTeams);
+    saveActive(nextTeams);
+    pendingShowcaseZonesRef.current = tpl.stageZones;
+    fieldMap.importJson(JSON.stringify(tpl.field));
+    radarDispatch.replaceStageZones(tpl.stageZones);
+    const err = editor.loadJson(JSON.stringify(tpl.elements.show));
+    editor.selectRobot(nextTeams[0]!);
+    audioSync.setMuted(true);
+    audioSync.replaceTrack(tpl.elements.audio);
+    videoSync.setMuted(true);
+    videoSync.replaceTrack(tpl.elements.video);
+    setEditorMsg(
+      err ??
+        S.wsShowcaseLoaded(
+          nextTeams.length,
+          tpl.elements.show.durationShowUs / 1e6,
+          tpl.elements.audio.cues.length,
+          tpl.elements.video.cues?.length ?? 0,
+        ),
+    );
+  }, [show.phase, fieldMap, radarDispatch, editor, audioSync, videoSync, S]);
 
   const perimeter = usePerimeterVerification({
     showId: activeShow.id || 'stage-show',
@@ -1625,6 +1674,29 @@ export function App() {
           locked={show.phase !== 'idle'} onAudio={audioSync.setRefText} onVideo={videoSync.setRefText}
           onMap={() => setMapDlgOpen(true)} onOpen={() => handleMenuFile('file-open')}
           onSave={() => handleMenuFile('file-save-bundle')} onNavigate={navigate} />
+        <section
+          className="audio-panel"
+          data-testid="showcase-template-card"
+          aria-label={S.wsShowcaseTitle}
+          style={{ maxWidth: 1160, margin: '18px auto 0', padding: '16px 20px' }}
+        >
+          <div className="audio-panel-head">
+            <div className="audio-panel-title">
+              <h3>{S.wsShowcaseTitle}</h3>
+            </div>
+            <button
+              type="button"
+              className="show-start"
+              data-testid="load-showcase-btn"
+              disabled={show.phase !== 'idle'}
+              title={S.wsShowcaseTip}
+              onClick={handleLoadShowcaseShow}
+            >
+              {S.wsShowcaseLoad}
+            </button>
+          </div>
+          <p className="section-note">{S.wsShowcaseHint}</p>
+        </section>
         <AudioTrackPanel
           audio={audioSync}
           tShowSeconds={audioClockShowS}
