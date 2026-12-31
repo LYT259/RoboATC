@@ -326,7 +326,7 @@ export class FakeRobot {
     this.mechEngine.setExplicitCues(cues);
   }
 
-  /** 触发单次机构卡点预览（急停期间 fail-closed 拒绝，成功时立即发布 NT4 帧） */
+  /** 触发单次机构卡点预览（急停锁存或急停后保持锁期间 fail-closed 拒绝，成功时立即发布 NT4 帧） */
   triggerMechCuePreview(
     cue: MechCueEvent,
     nowMs = performance.now(),
@@ -334,12 +334,16 @@ export class FakeRobot {
     if (this.isEstopped()) {
       return { ok: false, reason: 'estop_latched' };
     }
+    if (this.postEstopHold) {
+      return { ok: false, reason: 'post_estop_hold' };
+    }
     this.mechEngine.triggerPreview(cue, nowMs);
     const snap = this.mechEngine.evaluate({
       tShowUs: this.lastTShowUs,
       nowS: Number(process.hrtime.bigint() - this.startNs) / 1e9,
       nowMs,
       estopped: false,
+      holdFrozen: false,
       enabled: this.opts.freeRun ? !this.postEstopHold : (this.ds?.enabled ?? false),
       showActive: this.showStarted,
       taskPhase: this.taskState.phase,
@@ -433,6 +437,7 @@ export class FakeRobot {
       nowS: params.tShowUs / 1e6,
       nowMs: params.tShowUs / 1000,
       estopped,
+      holdFrozen: this.postEstopHold,
       enabled: params.enabled && !estopped && !this.postEstopHold,
       showActive: this.showStarted,
       taskPhase: this.taskState.phase,
@@ -901,6 +906,7 @@ export class FakeRobot {
         nowS,
         nowMs: performance.now(),
         estopped,
+        holdFrozen: this.postEstopHold,
         enabled: dsPermits,
         showActive: this.showStarted,
         taskPhase: this.taskState.phase,

@@ -599,12 +599,14 @@ export class MechCueEngine {
     nowS: number;
     nowMs: number;
     estopped: boolean;
+    /** 急停清除后的防自动复活保持态（fail-closed：同样冻结姿态并归零输出） */
+    holdFrozen?: boolean;
     enabled: boolean;
     showActive: boolean;
     taskPhase: RobotTaskState['phase'];
   }): MechTelemetrySnapshot {
-    // ---- 1. 急停 fail-closed：立即冻结姿态并归零全部速度/电压/电流输出 ----
-    if (params.estopped) {
+    // ---- 1. 急停或急停后保持锁 fail-closed：立即冻结姿态并归零全部速度/电压/电流输出 ----
+    if (params.estopped || params.holdFrozen) {
       this.preview = null;
       const frozen: MechTelemetrySnapshot = {
         turretYawRad: this.current.turretYawRad,

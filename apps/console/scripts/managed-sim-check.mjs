@@ -321,6 +321,119 @@ ok('auditLog 严格有界（≤ 60 条，零无界内存增长）', fbCtrl.getSn
 await fbCtrl.stop(DEFAULT_SAFETY_CONTEXT);
 ok('回退模式安全停止返回 idle 并清空运行态机器人列表', fbCtrl.getSnapshot().state === 'idle' && fbCtrl.getSnapshot().robots.length === 0);
 
+// 2c. 启动异步窗口竞态 fail-closed（① 远端 ok 路径补发急停并停机；② 远端 networkError + allowFallback=true 绝不切入回退 running）
+{
+  let resolveStartOk;
+  let remoteEstopCalls = 0;
+  let remoteStopCalls = 0;
+  const slowOkTransport = {
+    async probeHealth() {
+      return { ok: true };
+    },
+    startFleet() {
+      return new Promise((resolve) => {
+        resolveStartOk = resolve;
+      });
+    },
+    async stopFleet() {
+      remoteStopCalls++;
+      return { ok: true };
+    },
+    async getStatus() {
+      return { ok: true };
+    },
+    async triggerEstop() {
+      remoteEstopCalls++;
+      return { ok: true };
+    },
+    async clearEstop() {
+      return { ok: true };
+    },
+    async releaseHold() {
+      return { ok: true };
+    },
+    async triggerCuePreview() {
+      return { ok: true };
+    },
+  };
+  const raceCtrl1 = new ManagedSimController({
+    initialConfig: createDefaultManagedSimConfig({
+      teams: [9001, 9002],
+      allowFallback: true,
+      ports: { controlPort: 18119, ntPortStart: 18108, dsPortStart: 18115, isolatedMode: true },
+    }),
+    transport: slowOkTransport,
+    nowMs: () => fakeNow,
+  });
+  const pendingStart1 = raceCtrl1.start(DEFAULT_SAFETY_CONTEXT);
+  await raceCtrl1.estop('race_estop_http_ok');
+  resolveStartOk({
+    ok: true,
+    status: {
+      state: 'running',
+      estopLatched: false,
+      estopReason: null,
+      postEstopHold: false,
+      scenario: 'showcase-cues',
+      seed: 42,
+      freeRun: false,
+      host: '127.0.0.1',
+      startedAtMs: fakeNow,
+      lastError: null,
+      robots: [],
+    },
+  });
+  const res1 = await pendingStart1;
+  const snap1 = raceCtrl1.getSnapshot();
+  ok(
+    '启动异步竞态①（后端 ok 时窗口内急停）：向远端补发 triggerEstop+stopFleet 且本地收回 idle 保持急停锁存',
+    res1.ok === false &&
+      res1.error === 'estop_latched_during_start' &&
+      remoteEstopCalls === 1 &&
+      remoteStopCalls === 1 &&
+      snap1.state === 'idle' &&
+      snap1.backendMode === null &&
+      snap1.estopLatched === true &&
+      snap1.postEstopHold === true,
+    `state=${snap1.state}, estopCalls=${remoteEstopCalls}, stopCalls=${remoteStopCalls}`,
+  );
+
+  let resolveStartErr;
+  const slowErrTransport = {
+    ...offlineTransport,
+    startFleet() {
+      return new Promise((resolve) => {
+        resolveStartErr = resolve;
+      });
+    },
+  };
+  const raceCtrl2 = new ManagedSimController({
+    initialConfig: createDefaultManagedSimConfig({
+      teams: [9001, 9002],
+      allowFallback: true,
+      ports: { controlPort: 18119, ntPortStart: 18108, dsPortStart: 18115, isolatedMode: true },
+    }),
+    transport: slowErrTransport,
+    nowMs: () => fakeNow,
+  });
+  const pendingStart2 = raceCtrl2.start(DEFAULT_SAFETY_CONTEXT);
+  await raceCtrl2.estop('race_estop_fallback');
+  resolveStartErr({ ok: false, error: 'ECONNREFUSED', networkError: true });
+  const res2 = await pendingStart2;
+  const snap2 = raceCtrl2.getSnapshot();
+  ok(
+    '启动异步竞态②（后端断网且 allowFallback=true 时窗口内急停）：严禁切入回退 running，安全收回 idle 保持急停锁存',
+    res2.ok === false &&
+      res2.error === 'estop_latched_during_start' &&
+      snap2.state === 'idle' &&
+      snap2.backendMode === null &&
+      snap2.robots.length === 0 &&
+      snap2.estopLatched === true &&
+      snap2.postEstopHold === true,
+    `state=${snap2.state}, mode=${snap2.backendMode}`,
+  );
+}
+
 // ============================================================
 // 3. 真实 ManagedSimControlServer + Console HTTP + 真实 NT4 联调
 // ============================================================
@@ -439,10 +552,26 @@ try {
     estopObserved && blockedPostEstop.ok === false,
   );
 
-  // 确认解除急停后再安全停止
+  // 确认解除急停后，服务端与前端均保留 postEstopHold 拦截卡点，解除保持锁后再安全停机
   const liveClear = await liveCtrl.clearEstop(DEFAULT_SAFETY_CONTEXT, true);
+  const directHttpHoldRes = await fetch(`http://127.0.0.1:${CTRL_PORT}/cue-preview`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ preset: 'salute' }),
+  });
+  const directHttpHoldJson = await directHttpHoldRes.json();
+  const liveRelease = await liveCtrl.releasePostEstopHold(DEFAULT_SAFETY_CONTEXT, true);
   const liveStop = await liveCtrl.stop(DEFAULT_SAFETY_CONTEXT);
-  ok('确认解除急停后可安全停机并恢复 idle', liveClear.ok && liveStop.ok && liveCtrl.getSnapshot().state === 'idle');
+  ok(
+    '确认解除急停后服务端 HTTP /cue-preview 仍以 409(post_estop_hold) 拦截，确认解除保持后可安全停机恢复 idle',
+    liveClear.ok &&
+      directHttpHoldRes.status === 409 &&
+      directHttpHoldJson.reason === 'post_estop_hold' &&
+      liveRelease.ok &&
+      liveStop.ok &&
+      liveCtrl.getSnapshot().state === 'idle',
+    `status=${directHttpHoldRes.status}, reason=${directHttpHoldJson.reason}`,
+  );
 } finally {
   ntLink.closeAll();
   await liveCtrl.stop(DEFAULT_SAFETY_CONTEXT).catch(() => {});

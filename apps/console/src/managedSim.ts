@@ -960,12 +960,36 @@ export class ManagedSimController {
     this.emit();
 
     const startRes = await this.transport.startFleet(this.snapshot.config);
-    // 防止启动期间被外部 stop 或 estop 中断
-    if (this.snapshot.state !== 'starting') {
+    // 防止启动异步窗口期间被外部 stop 或急停中断（fail-closed：严禁在急停锁存态进入 running 或回退 running）
+    if (this.snapshot.state !== 'starting' || this.snapshot.estopLatched) {
+      const estopDuringStart = this.snapshot.estopLatched;
       if (startRes.ok) {
+        if (estopDuringStart) {
+          await this.transport
+            .triggerEstop(this.snapshot.config.ports, this.snapshot.estopReason ?? 'start_race_estop')
+            .catch(() => {});
+        }
         await this.transport.stopFleet(this.snapshot.config.ports).catch(() => {});
       }
-      return { ok: false, error: 'start_aborted' };
+      if (this.snapshot.state === 'starting') {
+        this.fallbackRobots.clear();
+        this.snapshot = {
+          ...this.snapshot,
+          state: 'idle',
+          backendMode: null,
+          fallbackReason: null,
+          activeCue: null,
+          startedAtMs: null,
+          robots: [],
+          lastUpdatedAtMs: this.nowFn(),
+        };
+        this.appendAudit(
+          'action_blocked',
+          estopDuringStart ? '启动窗口期间触发急停，已 fail-closed 中止并停机' : '启动已被中止',
+        );
+        this.emit();
+      }
+      return { ok: false, error: estopDuringStart ? 'estop_latched_during_start' : 'start_aborted' };
     }
 
     if (startRes.ok && startRes.status) {

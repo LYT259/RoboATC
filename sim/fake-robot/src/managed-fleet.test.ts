@@ -297,6 +297,31 @@ test('FakeRobot 真实 NT4 发布机构卡点 5 节点 componentPoses 与遥测�
     });
     assert.equal(blocked.ok, false);
     assert.equal(blocked.reason, 'estop_latched');
+
+    // 人工确认清除急停后仍处于 postEstopHold：触发卡点预览必须继续被拦截，机构遥测保持冻结归零
+    assert.equal(robot.clearEstop({ confirmed: true }).ok, true);
+    assert.equal(robot.isPostEstopHold(), true);
+    const blockedInHold = robot.triggerMechCuePreview({
+      id: 'blocked-during-post-hold',
+      tShowUs: 0,
+      kind: 'arm',
+      armAngleRad: 1.2,
+    });
+    assert.equal(blockedInHold.ok, false);
+    assert.equal(blockedInHold.reason, 'post_estop_hold');
+    await sleep(160);
+    assert.equal(robot.getMechanismSnapshot().turretSpeedTarget, 0);
+    assert.equal(robot.getMechanismSnapshot().turretVoltage, 0);
+
+    // 显式解除保持锁后才恢复卡点预览
+    assert.equal(robot.releasePostEstopHold({ confirmed: true }).ok, true);
+    const resumedPreview = robot.triggerMechCuePreview({
+      id: 'allowed-after-release',
+      tShowUs: 0,
+      kind: 'arm',
+      armAngleRad: 0.9,
+    });
+    assert.equal(resumedPreview.ok, true);
   } finally {
     ntLink.closeAll();
     await robot.stop();
@@ -371,10 +396,16 @@ test('ManagedSimFleet 编程接口：隔离端口启停、卡点预览、急停 
     assert.equal(cleared.status.estopLatched, false);
     assert.equal(cleared.status.postEstopHold, true, '清除急停后必须保持 postEstopHold，绝不自动恢复行驶');
 
+    // postEstopHold 期间托管机队卡点预览同样必须 fail-closed 拦截
+    const holdBlocked = fleet.triggerCuePreview({ preset: 'turret-left' });
+    assert.equal(holdBlocked.ok, false);
+    assert.equal(holdBlocked.reason, 'post_estop_hold');
+
     assert.equal(fleet.releasePostEstopHold({ confirmed: false }).ok, false);
     const released = fleet.releasePostEstopHold({ confirmed: true });
     assert.equal(released.ok, true);
     assert.equal(released.status.postEstopHold, false);
+    assert.equal(fleet.triggerCuePreview({ preset: 'turret-left' }).ok, true);
   } finally {
     ntLink.closeAll();
     const stopped = await fleet.stop();
@@ -469,6 +500,31 @@ test('ManagedSimControlServer 轻量本地 HTTP 控制口：全生命周期联�
     });
     assert.equal(okClear.status, 200);
 
+    // 清除急停后未解除 postEstopHold：HTTP /cue-preview 必须返回 409 (post_estop_hold)
+    const holdBlockedHttp = await fetch(`${base}/cue-preview`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ preset: 'arm-wave' }),
+    });
+    assert.equal(holdBlockedHttp.status, 409);
+    const holdBlockedBody = (await holdBlockedHttp.json()) as { ok: boolean; reason: string };
+    assert.equal(holdBlockedBody.ok, false);
+    assert.equal(holdBlockedBody.reason, 'post_estop_hold');
+
+    // 解除保持锁后 HTTP /cue-preview 恢复 200
+    const relRes = await fetch(`${base}/release-hold`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ confirmed: true }),
+    });
+    assert.equal(relRes.status, 200);
+    const afterRelCue = await fetch(`${base}/cue-preview`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ preset: 'arm-wave' }),
+    });
+    assert.equal(afterRelCue.status, 200);
+
     // 停止机队
     const stopRes = await fetch(`${base}/stop`, { method: 'POST' });
     assert.equal(stopRes.status, 200);
@@ -513,4 +569,23 @@ test('ManagedSimFleet 启动端口冲突原子回滚：中途撞端口时自动�
   }
 
   assert.equal(await probeTcpPortFree('127.0.0.1', occupiedPort), true);
+});
+
+test('ManagedSimControlServer 控制端口冲突 EADDRINUSE 干净报错不抛未捕获异常（18117）', async () => {
+  const occupiedCtrlPort = 18117;
+  const blocker = net.createServer();
+  await new Promise<void>((resolve, reject) => {
+    blocker.once('error', reject);
+    blocker.listen(occupiedCtrlPort, '127.0.0.1', () => resolve());
+  });
+
+  const ctrlServer = new ManagedSimControlServer({ host: '127.0.0.1', port: occupiedCtrlPort });
+  try {
+    await assert.rejects(ctrlServer.start(), /EADDRINUSE/);
+    assert.equal(ctrlServer.boundPort, 0);
+  } finally {
+    await ctrlServer.close();
+    await new Promise<void>((resolve) => blocker.close(() => resolve()));
+  }
+  assert.equal(await probeTcpPortFree('127.0.0.1', occupiedCtrlPort), true);
 });

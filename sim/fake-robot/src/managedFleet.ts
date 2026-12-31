@@ -493,10 +493,13 @@ export class ManagedSimFleet {
     return { ok: true, status: this.getStatus() };
   }
 
-  /** 触发单次演出卡点机构预览（急停锁存或非运行态 fail-closed 拒绝） */
+  /** 触发单次演出卡点机构预览（急停锁存、急停后保持锁或非运行态 fail-closed 拒绝） */
   triggerCuePreview(req: CuePreviewRequest): CuePreviewResult {
     if (this.estopLatched) {
       return { ok: false, reason: 'estop_latched' };
+    }
+    if (this.postEstopHold) {
+      return { ok: false, reason: 'post_estop_hold' };
     }
     if (this.state !== 'running' || this.entries.size === 0) {
       return { ok: false, reason: 'fleet_not_running' };
@@ -728,12 +731,23 @@ export class ManagedSimControlServer {
     });
 
     await new Promise<void>((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(this.requestedPort, this.host, () => {
+      const onError = (err: Error): void => {
+        server.off('listening', onListening);
+        reject(err);
+      };
+      const onListening = (): void => {
+        server.off('error', onError);
         const addr = server.address();
         this._boundPort = typeof addr === 'object' && addr !== null ? addr.port : this.requestedPort;
         resolve();
-      });
+      };
+      server.once('error', onError);
+      server.once('listening', onListening);
+      server.listen(this.requestedPort, this.host);
+    });
+
+    server.on('error', () => {
+      // 防止运行期底层 socket 异常作为未捕获 error 导致宿主进程崩溃
     });
 
     this.server = server;
@@ -879,7 +893,13 @@ export class ManagedSimControlServer {
       const cueRes = this.fleet.triggerCuePreview(body.value as CuePreviewRequest);
       sendJson(
         res,
-        cueRes.ok ? 200 : cueRes.reason === 'estop_latched' || cueRes.reason === 'fleet_not_running' ? 409 : 400,
+        cueRes.ok
+          ? 200
+          : cueRes.reason === 'estop_latched' ||
+              cueRes.reason === 'post_estop_hold' ||
+              cueRes.reason === 'fleet_not_running'
+            ? 409
+            : 400,
         { ...cueRes, status: this.fleet.getStatus() },
         origin,
       );
