@@ -3,7 +3,7 @@ import { fieldDisplayName } from './fieldName';
 import { toChoreoTraj, toPathPlannerPath, toGhostAuto } from './pathExport';
 import { AiPanel } from './AiPanel';
 import { aiUiEnabled } from './aiFeature';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DEFAULT_FOOTPRINT, upgradeToFourElements, validateFourElements, emptyAudioTrack, emptyVideoTrack, defaultPerimeterPaths } from '@roboatc/field-model';
 import { simTopology, type MultiDsRobotStatus } from '@roboatc/show-protocol';
 import { useRobots, type RobotState } from './useRobots';
@@ -39,6 +39,8 @@ import { LadderCeremony } from './LadderCeremony';
 import { exportDiagnostics, type DiagContext } from './diagnostics';
 import { useUpdateChannel } from './updateChannel';
 import { ReplayIcon } from './NavIcons';
+import { RadarDispatchView } from './RadarDispatchView';
+import { useRadarDispatch } from './useRadarDispatch';
 // exportSave 按需动态导入(浏览器模式永不加载 Tauri 插件)
 
 const RAD2DEG = 180 / Math.PI;
@@ -241,7 +243,11 @@ export function App() {
   const [preview, setPreview] = useState<{ tS: number; playing: boolean }>({ tS: 0, playing: false });
   const previewRef = useRef(preview);
   previewRef.current = preview;
-  const [view3D, setView3D] = useState(true); // 默认 3D（2026-08-27 §3a）
+  const [view3D, setView3D] = useState(true); // 回放默认 3D（2026-08-27 §3a）
+  /** 现场演控主视图模式：经典航空雷达调度（默认） / 2D 舞台 / 3D 舞台 */
+  const [performView, setPerformView] = useState<'radar' | '2d' | '3d'>('radar');
+  /** 舞台四区绘制/编辑模式开关（§10.26） */
+  const [zoneEditOpen, setZoneEditOpen] = useState(false);
   /** 视图放大（2D/3D 右下角 ⛶,Esc 退出） */
   const [zoomed, setZoomed] = useState(false);
   const unit = useUnitPref();
@@ -323,12 +329,19 @@ export function App() {
   });
   const multiDs = useMultiDs();
   const teams = activeRobots;
-  // multiDs.send 可能随渲染换引用——急停链路（键盘/全局快捷键）走 ref 兜底
+  // multiDs.send / robots / show.stop 可能随渲染换引用——急停与解除链路走 ref 兜底，避免重复下发
   const multiDsSendRef = useRef(multiDs.send);
   multiDsSendRef.current = multiDs.send;
-  /** 全局急停（§3c:空格 = 所有机器立即 DS e-stop;输入框内不劫持） */
+  const multiDsRobotsRef = useRef(multiDs.robots);
+  multiDsRobotsRef.current = multiDs.robots;
+  const showPhaseRef = useRef<'idle' | 'running' | 'held'>('idle');
+  const showStopRef = useRef<() => void>(() => {});
+  const radarEstopRef = useRef<((reason?: string, opts?: { notifyExternal?: boolean }) => void) | null>(null);
+  /** 全局急停（§3c / §10.26:空格或任一终端按钮 = 立即停演并向 multi-DS 发一次 estopAll，同步锁存雷达调度状态；输入框内不劫持） */
   const estopAll = (): void => {
+    if (showPhaseRef.current !== 'idle') showStopRef.current();
     multiDsSendRef.current({ type: 'estopAll' });
+    radarEstopRef.current?.('global_estop_transport', { notifyExternal: false });
   };
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
@@ -341,7 +354,6 @@ export function App() {
     window.addEventListener('keydown', onKey, { capture: true });
     return () => window.removeEventListener('keydown', onKey, { capture: true });
   }, []);
-  /** 任一 DS 处于急停态 → 状态栏告示（空格触发后操作员可见,逐机 clear 恢复） */
   const anyEstop = [...multiDs.robots.values()].some((r) => r.state === 'estopped');
   // Esc:退出视图放大 / 关闭 AI 侧栏（§1c/§3b 键盘惯例）。
   // 有模态弹层开着时让位——弹层自己的 Esc 只关弹层,不连带关侧栏
@@ -437,6 +449,38 @@ export function App() {
   };
 
   const show = useShow(publishClock, sendCommand, teams, activeShow.durationShowUs, activeShow.id, recorder.pushShowEvent, editorPaths);
+  showPhaseRef.current = show.phase;
+  showStopRef.current = show.stop;
+
+  const handleExternalGlobalEstop = useCallback(() => {
+    if (showPhaseRef.current !== 'idle') showStopRef.current();
+    multiDsSendRef.current({ type: 'estopAll' });
+  }, []);
+
+  const handleExternalClearGlobalEstop = useCallback((teamsToClear: number[]) => {
+    // 仅经主控两步确认后向 multi-DS 下发逐机 clearEstop（回落 disabled；严禁自动 enable / enableAll 或自动续行）
+    const uniqueTeams = new Set<number>(teamsToClear);
+    for (const st of multiDsRobotsRef.current.values()) {
+      if (st.state === 'estopped') uniqueTeams.add(st.team);
+    }
+    for (const team of uniqueTeams) {
+      multiDsSendRef.current({ type: 'clearEstop', team });
+    }
+  }, []);
+
+  const radarDispatch = useRadarDispatch({
+    fieldMap: fieldMap.map,
+    activeTeams: activeRobots,
+    liveRobots: robots,
+    dsMap: multiDs.robots,
+    activeShow,
+    ladderLevel: ladder,
+    dryTestLocked: dryTest,
+    onExternalGlobalEstop: handleExternalGlobalEstop,
+    onExternalClearGlobalEstop: handleExternalClearGlobalEstop,
+  });
+  radarEstopRef.current = radarDispatch.triggerGlobalEstop;
+  const globalEstopLatched = anyEstop || radarDispatch.snapshot.estop.latched;
   const removeRobot = (team: number): void => {
     if (show.phase !== 'idle' || activeRobots.length <= 1) return;
     const list = activeRobots.filter((tt) => tt !== team);
@@ -759,7 +803,7 @@ export function App() {
   /** 开演（§3a:自动进入演出模式锁——强制 1.0×、禁编辑调参;结束回 idle 自动解锁。
    *  排练走 lock=false,保持可回编辑器） */
   const startShow = (lock = true): void => {
-    if (dryTest || show.phase !== 'idle' || replayActive) return; // 干测试锁:使能路径函数级拦截（按钮禁用之外的双保险）
+    if (dryTest || show.phase !== 'idle' || replayActive || globalEstopLatched) return; // 干测试/急停锁:使能路径函数级拦截（按钮禁用之外的双保险）
     // 上一场未导出 → 先自动救出再清缓冲（联排连跑多场不丢日志）
     if (recorder.lineCount > 0 && !recorder.exported) {
       const t = recorder.exportText();
@@ -798,7 +842,7 @@ export function App() {
 
   /** 部署排练:退编辑→与「启动演出」同序列真实开演（arm 的是编辑器当前编排）;结束自动回收 */
   const startRehearse = (): void => {
-    if (show.phase !== 'idle' || dryTest) return;
+    if (show.phase !== 'idle' || dryTest || globalEstopLatched) return;
     setPreview({ tS: 0, playing: false });
     setEditMode(false);
     sawRunRef.current = false;
@@ -1099,12 +1143,13 @@ export function App() {
 
       {preflightOpen && !editMode && !replayActive && <>
         <section className="rehearsal-panel"><div><h2>{S.wsRehearse}</h2><p className="section-note">{S.wsRehearseHint}</p></div>
-          <button disabled={show.phase !== 'idle' || dryTest} title={dryTest ? S.dryReason : S.rhDeployTip} onClick={startRehearse}>{S.rhDeploy}</button>
+          <button disabled={show.phase !== 'idle' || dryTest || globalEstopLatched} title={dryTest ? S.dryReason : S.rhDeployTip} onClick={startRehearse}>{S.rhDeploy}</button>
             {/* 一键回位（§10.6-1）:arm 各机当前路径,时钟以 0.15× 低速走——机器人缓速回起点 */}
             <button
               title={S.goHomeTip}
-              disabled={show.phase !== 'idle' || liveCount === 0 || dryTest}
+              disabled={show.phase !== 'idle' || liveCount === 0 || dryTest || globalEstopLatched}
               onClick={() => {
+                if (dryTest || globalEstopLatched) return;
                 show.setSpeed(0.25);
                 multiDs.send({ type: 'enableAll' });
                 show.start();
@@ -1122,10 +1167,31 @@ export function App() {
       {(view === 'perform' || replayActive) && !editMode && !showPure && (
         <div className="canvas-bar">
           <span className="seg" role="group" aria-label={S.t2d3dSwitch}>
-            <button className={view3D ? '' : 'on'} aria-pressed={!view3D} onClick={() => setView3D(false)}>{S.view2D}</button>
-            <button className={view3D ? 'on' : ''} aria-pressed={view3D} onClick={() => setView3D(true)}>{S.view3D}</button>
+            {!replayActive && (
+              <button
+                className={performView === 'radar' ? 'on' : ''}
+                aria-pressed={performView === 'radar'}
+                onClick={() => setPerformView('radar')}
+              >
+                {S.atcViewRadar}
+              </button>
+            )}
+            <button
+              className={(replayActive ? !view3D : performView === '2d') ? 'on' : ''}
+              aria-pressed={replayActive ? !view3D : performView === '2d'}
+              onClick={() => { setView3D(false); if (!replayActive) setPerformView('2d'); }}
+            >
+              {S.view2D}
+            </button>
+            <button
+              className={(replayActive ? view3D : performView === '3d') ? 'on' : ''}
+              aria-pressed={replayActive ? view3D : performView === '3d'}
+              onClick={() => { setView3D(true); if (!replayActive) setPerformView('3d'); }}
+            >
+              {S.view3D}
+            </button>
           </span>
-          {view3D && (
+          {(replayActive ? view3D : performView === '3d') && (
             <>
               <span className="seg" role="group">
                 {(['overview', 'side', 'follow'] as const).map((p) => (
@@ -1153,7 +1219,18 @@ export function App() {
           )}
         </div>
       )}
-      {view3D && !editMode && (view === 'perform' || replayActive) ? (
+      {!replayActive && !editMode && view === 'perform' && performView === 'radar' && (
+        <RadarDispatchView
+          dispatch={radarDispatch}
+          map={fieldMap.map}
+          unit={unit}
+          zoomed={zoomed}
+          onToggleZoom={() => setZoomed((v) => !v)}
+          zoneEditOpen={zoneEditOpen}
+          onZoneEditOpenChange={setZoneEditOpen}
+        />
+      )}
+      {(replayActive ? view3D : performView === '3d') && !editMode && (view === 'perform' || replayActive) ? (
         <section className={`stage-wrap ${zoomed ? 'big' : ''}`}>
           <Stage3D
             map={fieldMap.map}
@@ -1187,7 +1264,7 @@ export function App() {
         </section>
       ) : null}
 
-      {!view3D && !editMode && (view === 'perform' || replayActive) && (
+      {(replayActive ? !view3D : performView === '2d') && !editMode && (view === 'perform' || replayActive) && (
       <section className={`stage-wrap ${zoomed ? 'big' : ''}`}>
         {/* viewBox 四周留标注边（§2a:舞台长宽尺寸直接标在边框上——没导入底图也知道台子多大） */}
         <svg viewBox={`${-w / 2 - 0.7} ${-d / 2 - 0.75} ${w + 1.4} ${d + 1.35}`} className="stage">
@@ -1375,6 +1452,7 @@ export function App() {
               obstacles={editor.obstacles}
               obstacleMode={obstacleMode}
               onToggleObstacle={editor.toggleObstacle}
+              stageZones={radarDispatch.stageZones}
             />
           </div>
           <ShowTimeline
@@ -1502,6 +1580,15 @@ export function App() {
             >
               {S.obMode}
             </button>
+            <button
+              onClick={() => {
+                setPerformView('radar');
+                setZoneEditOpen(true);
+                navigate('perform');
+              }}
+            >
+              {S.atcEditZonesShortcut}
+            </button>
             {editor.obstacleViolations.length > 0 && (
               <span className="editor-violation">
                 {S.obClearance(editor.obstacleViolations[0]!.clearanceM)} ×{editor.obstacleViolations.length}
@@ -1614,7 +1701,7 @@ export function App() {
                   ) : (
                     <>
                       <button
-                        disabled={dryTest && ds?.state !== 'enabled'}
+                        disabled={(dryTest || globalEstopLatched) && ds?.state !== 'enabled'}
                         title={dryTest && ds?.state !== 'enabled' ? S.dryReason : undefined}
                         onClick={() => multiDs.send({ type: ds?.state === 'enabled' ? 'disable' : 'enable', team: r.robot })}
                       >
@@ -1700,7 +1787,7 @@ export function App() {
           </span>
         )}
         {recorder.recording && <span className="badge rec">{S.recording(recorder.lineCount)}</span>}
-        {anyEstop && <span className="badge estop-badge">⛔ {S.sbEstopped}</span>}
+        {globalEstopLatched && <span className="badge estop-badge">⛔ {S.sbEstopped}</span>}
         {dryTest && <span className="badge dry-badge">🔒 {S.dryBadge}</span>}
         <div className="spacer" />
         {/* 排练速度明确选择;正式演出自动锁 1.0×。 */}
@@ -1754,7 +1841,7 @@ export function App() {
             {show.phase === 'idle' ? (!editMode && (view === 'perform' || view === 'checks') ? (
               <button
                 className="show-start"
-                disabled={dryTest}
+                disabled={dryTest || globalEstopLatched}
                 title={dryTest ? S.dryReason : undefined}
                 onClick={() => startShow()}
               >
@@ -1765,7 +1852,7 @@ export function App() {
                 {show.phase === 'running' ? (
                   <button onClick={() => show.hold()}>{S.holdShow}</button>
                 ) : show.ended ? null : (
-                  <button onClick={() => show.resume()}>{S.resumeShow}</button>
+                  <button disabled={globalEstopLatched} onClick={() => show.resume()}>{S.resumeShow}</button>
                 )}
                 <button className="stop-all" onClick={stopShow}>
                   {S.stopShow}
