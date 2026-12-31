@@ -114,7 +114,9 @@ public final class DriveInterfaceTemplate implements ShowCoordinator.DriveInterf
         this.activeMaxSpeedMps = clampedV;
         this.activeMaxAccelMps2 = clampedA;
 
-        if (clampedV <= 0.0) {
+        if (clampedV <= 0.0 || clampedA <= 0.0) {
+            this.activeMaxSpeedMps = 0.0;
+            this.activeMaxAccelMps2 = 0.0;
             stop();
         }
     }
@@ -124,9 +126,10 @@ public final class DriveInterfaceTemplate implements ShowCoordinator.DriveInterf
      */
     @Override
     public void follow(double targetXM, double targetYM, double targetHeadingRad) {
-        // 1. 零电机干测试锁或安全区/急停硬停（限速 <= 0）或目标非法 → 立即停机
+        // 1. 零电机干测试锁或安全区/急停硬停（速度或加速度上限 <= 0）或目标非法 → 立即停机
         if (dryTestLock
                 || activeMaxSpeedMps <= 0.0
+                || activeMaxAccelMps2 <= 0.0
                 || !Double.isFinite(targetXM)
                 || !Double.isFinite(targetYM)
                 || !Double.isFinite(targetHeadingRad)) {

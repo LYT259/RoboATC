@@ -348,6 +348,20 @@ function isFiniteNum(v: unknown): v is number {
   return typeof v === 'number' && Number.isFinite(v);
 }
 
+function safeStartUs(v: number | undefined): number {
+  return isFiniteNum(v) ? Math.max(0, Math.round(v)) : 0;
+}
+
+function clampFinite(
+  v: number | undefined,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
+  const n = isFiniteNum(v) ? v : fallback;
+  return Math.max(min, Math.min(max, n));
+}
+
 function isPlausibleFootprint(lengthM: number, widthM: number): boolean {
   return (
     Number.isFinite(lengthM) &&
@@ -1400,10 +1414,10 @@ function parsePathPlannerPathObject(
   };
 
   // 按时间或按弧长采样为标准 RoboATC Waypoint[]
-  const startUs = Math.max(0, Math.round(options.startTimeShowUs ?? 0));
+  const startUs = safeStartUs(options.startTimeShowUs);
   const samplingMode = options.samplingMode ?? 'time';
-  const stepS = Math.max(0.01, Math.min(0.5, options.sampleStepS ?? 0.05));
-  const stepM = Math.max(0.02, Math.min(1.0, options.sampleStepM ?? 0.1));
+  const stepS = clampFinite(options.sampleStepS, 0.05, 0.01, 0.5);
+  const stepM = clampFinite(options.sampleStepM, 0.1, 0.02, 1.0);
 
   const sampledWaypoints: Waypoint[] = [];
   let maxObservedSpeedMps = 0;
@@ -1655,7 +1669,7 @@ function parseChoreoTrajObject(
 
   // 归一化起始时刻到 0 + startTimeShowUs，并累加弧长
   const baseT = samples[0]!.t;
-  const startUs = Math.max(0, Math.round(options.startTimeShowUs ?? 0));
+  const startUs = safeStartUs(options.startTimeShowUs);
   let pathLengthM = 0;
   const waypoints: Waypoint[] = [];
   for (let i = 0; i < samples.length; i++) {
@@ -1696,34 +1710,75 @@ function parseChoreoTrajObject(
   const robot = options.targetRobot ?? 9001;
   const robotPath: RobotShowPath = { robot, waypoints };
 
-  // 提取 splits（支持 trajectory.splits 与 snapshot.splits）
-  const splitIdxSet = new Set<number>();
-  const rawTrajSplits = traj && Array.isArray(traj.splits) ? traj.splits : [];
-  const snapshot = isRecord(root.snapshot) ? root.snapshot : null;
-  const rawSnapSplits = snapshot && Array.isArray(snapshot.splits) ? snapshot.splits : [];
-  for (const idx of [...rawTrajSplits, ...rawSnapSplits]) {
-    if (typeof idx === 'number' && Number.isInteger(idx) && idx >= 0 && idx < samples.length) {
-      splitIdxSet.add(idx);
-    }
-  }
-  const splits: ImportedSplitMarker[] = [...splitIdxSet]
-    .sort((a, b) => a - b)
-    .map((idx) => {
-      const s = samples[idx]!;
-      const p = applyCoordinateTransformToPoint(s.x, s.y, transform);
-      return {
-        index: idx,
-        tShowUs: startUs + Math.round((s.t - baseT) * 1e6),
-        xM: p.xM,
-        yM: p.yM,
-      };
-    });
-
-  // 提取 events 标记
   const trajWaypointTimes =
     traj && Array.isArray(traj.waypoints)
       ? traj.waypoints.filter((x): x is number => isFiniteNum(x))
       : [];
+
+  // 提取 splits：
+  //  - 存在 trajectory.splits 时以其为准（Choreo 语义：trajectory.samples[] 采样索引）；
+  //  - 缺失 trajectory.splits 时回退 snapshot.splits / params.splits（Choreo 语义：waypoints[] 航点索引，
+  //    经 trajectory.waypoints[wpIdx] 映射到对应演出时刻与位姿，绝不误索引 samples[]）。
+  const splits: ImportedSplitMarker[] = [];
+  const rawTrajSplits = traj && Array.isArray(traj.splits) ? traj.splits : [];
+  if (rawTrajSplits.length > 0) {
+    const sampleIdxSet = new Set<number>();
+    for (const idx of rawTrajSplits) {
+      if (typeof idx === 'number' && Number.isInteger(idx) && idx >= 0 && idx < samples.length) {
+        sampleIdxSet.add(idx);
+      }
+    }
+    for (const idx of [...sampleIdxSet].sort((a, b) => a - b)) {
+      const s = samples[idx]!;
+      const p = applyCoordinateTransformToPoint(s.x, s.y, transform);
+      splits.push({
+        index: idx,
+        tShowUs: startUs + Math.round((s.t - baseT) * 1e6),
+        xM: p.xM,
+        yM: p.yM,
+      });
+    }
+  } else {
+    const snapshot = isRecord(root.snapshot) ? root.snapshot : null;
+    const params = isRecord(root.params) ? root.params : null;
+    const rawSnapSplits =
+      snapshot && Array.isArray(snapshot.splits)
+        ? snapshot.splits
+        : params && Array.isArray(params.splits)
+          ? params.splits
+          : [];
+    const wpIdxSet = new Set<number>();
+    for (const wpIdx of rawSnapSplits) {
+      if (
+        typeof wpIdx === 'number' &&
+        Number.isInteger(wpIdx) &&
+        wpIdx >= 0 &&
+        wpIdx < trajWaypointTimes.length
+      ) {
+        wpIdxSet.add(wpIdx);
+      }
+    }
+    const maxSampleT = samples[samples.length - 1]!.t;
+    for (const wpIdx of [...wpIdxSet].sort((a, b) => a - b)) {
+      const wpTime = trajWaypointTimes[wpIdx]!;
+      const clampedT = Math.max(baseT, Math.min(maxSampleT, wpTime));
+      const tShowUs = startUs + Math.round((clampedT - baseT) * 1e6);
+      const poseAtSplit = sampleRobotPoseAt(robotPath, tShowUs) ?? {
+        xM: waypoints[0]!.xM,
+        yM: waypoints[0]!.yM,
+        headingRad: waypoints[0]!.headingRad,
+      };
+      splits.push({
+        index: wpIdx,
+        tShowUs,
+        xM: poseAtSplit.xM,
+        yM: poseAtSplit.yM,
+      });
+    }
+    splits.sort((a, b) => a.tShowUs - b.tShowUs);
+  }
+
+  // 提取 events 标记
   const events: ImportedEventMarker[] = [];
   if (Array.isArray(root.events)) {
     for (let i = 0; i < root.events.length; i++) {
@@ -1941,7 +1996,7 @@ function parseGhostAutoObject(
   }
 
   const baseT = states[0]!.t;
-  const startUs = Math.max(0, Math.round(options.startTimeShowUs ?? 0));
+  const startUs = safeStartUs(options.startTimeShowUs);
   let pathLengthM = 0;
   let maxSpeedMps = 0;
   const waypoints: Waypoint[] = [];
@@ -2082,7 +2137,7 @@ function parseRoboAtcPathObject(
     });
   }
 
-  const startUs = Math.max(0, Math.round(options.startTimeShowUs ?? 0));
+  const startUs = safeStartUs(options.startTimeShowUs);
   let prevT = -Infinity;
   let baseT = 0;
   let pathLengthM = 0;
@@ -2477,7 +2532,7 @@ export function checkMultiRobotInterference(
 ): MultiRobotInterferenceReport {
   const marginM = options.marginM ?? DEFAULT_BUMPER_MARGIN_M;
   const marginMode: MarginInflationMode = options.marginMode ?? 'shared-clearance';
-  const sampleIntervalS = Math.max(0.005, Math.min(0.1, options.sampleIntervalS ?? 0.02));
+  const sampleIntervalS = clampFinite(options.sampleIntervalS, 0.02, 0.005, 0.1);
   const stage = options.stage ?? DEFAULT_STAGE;
   const zoneMode = options.zoneMode ?? 'show';
   const allowTransit = options.allowEntryExitTransit ?? false;
@@ -2589,7 +2644,7 @@ export function checkMultiRobotInterference(
   // 逐帧执行全车身 OBB-SAT 碰撞/裕度检测 + 舞台四区安全区复核
   for (let f = 0; f < timelineUs.length; f++) {
     const tUs = timelineUs[f]!;
-    const tS = (tUs - tMinUs) / 1e6;
+    const tS = tUs / 1e6;
     const isEndpoint = f === 0 || f === timelineUs.length - 1;
     const frameZoneMode: StageOperationMode =
       allowTransit && isEndpoint && zoneMode === 'show' ? 'entry_exit' : zoneMode;

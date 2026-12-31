@@ -382,12 +382,50 @@ test('Choreo .traj v3/2025+ 解析：samples、splits、events、内嵌 bumper �
   assert.ok(Math.abs(res1.value.footprint.lengthM - 0.88) < TOL);
   assert.ok(Math.abs(res1.value.footprint.widthM - 0.88) < TOL);
   assert.ok(Math.abs(res1.value.bumperOffsetM.xM - 0.04) < TOL);
-  assert.equal(res1.value.splits.length, 3); // 0, 1, 2
+  // trajectory.splits=[0, 2] 为权威采样点索引，绝不把 snapshot.splits=[1] 误当采样索引混入
+  assert.equal(res1.value.splits.length, 2);
+  assert.deepEqual(
+    res1.value.splits.map((s) => s.index),
+    [0, 2],
+  );
+  assert.equal(res1.value.splits[1]!.tShowUs, 2_000_000);
   assert.equal(res1.value.events.length, 1);
   assert.equal(res1.value.events[0]!.name, 'SpinLight');
   assert.deepEqual(res1.value.events[0]!.commandNames, ['led_flash']);
   assert.equal(res1.value.events[0]!.tShowUs, 500_000);
   assert.ok(Math.abs(res1.value.events[0]!.xM - 1.5) < 1e-6);
+
+  // 无 trajectory.splits 时，snapshot.splits 为 waypoints 索引，必须经 trajectory.waypoints[wpIdx] 映射时刻与位姿
+  const choreoSnapSplitOnly = {
+    name: 'SnapSplitFallback',
+    version: 1,
+    snapshot: {
+      splits: [1],
+      waypoints: [
+        { x: 0.0, y: 0.0, heading: 0 },
+        { x: 3.0, y: 0.0, heading: 0 },
+        { x: 4.0, y: 0.0, heading: 0 },
+      ],
+    },
+    trajectory: {
+      waypoints: [0.0, 1.5, 2.0],
+      samples: [
+        { t: 0.0, x: 0.0, y: 0.0, heading: 0 },
+        { t: 0.5, x: 1.0, y: 0.0, heading: 0 },
+        { t: 1.0, x: 2.0, y: 0.0, heading: 0 },
+        { t: 1.5, x: 3.0, y: 0.0, heading: 0 },
+        { t: 2.0, x: 4.0, y: 0.0, heading: 0 },
+      ],
+    },
+  };
+  const snapRes = importExternalPath(choreoSnapSplitOnly, { targetRobot: 254 });
+  assert.equal(snapRes.ok, true);
+  if (snapRes.ok) {
+    assert.equal(snapRes.value.splits.length, 1);
+    assert.equal(snapRes.value.splits[0]!.index, 1);
+    assert.equal(snapRes.value.splits[0]!.tShowUs, 1_500_000); // 对应 wp[1]=1.5s，而非 samples[1]=0.5s
+    assert.ok(Math.abs(snapRes.value.splits[0]!.xM - 3.0) < TOL);
+  }
 
   // 附带 settings.json 时优先绑定 settings.json 的真实保险杠尺寸
   const res2 = importExternalPath(choreoV3, {
@@ -869,4 +907,88 @@ test('多机干涉预检联动舞台四区安全区边界复核（安全区裕�
   ]);
   assert.equal(inputs.length, 2);
   assert.deepEqual(inputs.find((i) => i.robot === 9002)!.footprint, { lengthM: 1.0, widthM: 0.9 });
+});
+
+test('边界回归：非有限采样参数安全回退 + 非零起步时刻保留绝对演出时钟 tShowS', () => {
+  // 1. 非有限 startTimeShowUs / sampleStepS / sampleStepM / sampleIntervalS 必须安全回退默认值，绝不产出 0 航点或 NaN
+  const pp = {
+    version: '2025.0',
+    waypoints: [
+      { anchor: { x: 0, y: 0 }, prevControl: null, nextControl: { x: 1, y: 0 } },
+      { anchor: { x: 3, y: 0 }, prevControl: { x: 2, y: 0 }, nextControl: null },
+    ],
+    globalConstraints: { maxVelocity: 1.5, maxAcceleration: 1.5 },
+    idealStartingState: { velocity: 0, rotation: 0 },
+    goalEndState: { velocity: 0, rotation: 0 },
+  };
+  const nanTimeRes = importExternalPath(pp, {
+    targetRobot: 8810,
+    startTimeShowUs: Number.NaN,
+    sampleStepS: Number.NaN,
+    samplingMode: 'time',
+  });
+  assert.equal(nanTimeRes.ok, true);
+  if (nanTimeRes.ok) {
+    assert.ok(nanTimeRes.value.path.waypoints.length >= 2);
+    assert.equal(nanTimeRes.value.path.waypoints[0]!.tShowUs, 0);
+    assert.ok(nanTimeRes.value.path.waypoints.every((w) => Number.isFinite(w.tShowUs)));
+  }
+
+  const nanArcRes = importExternalPath(pp, {
+    targetRobot: 8810,
+    startTimeShowUs: Number.POSITIVE_INFINITY,
+    sampleStepM: Number.NaN,
+    samplingMode: 'arclength',
+  });
+  assert.equal(nanArcRes.ok, true);
+  if (nanArcRes.ok) {
+    assert.ok(nanArcRes.value.path.waypoints.length >= 2);
+    assert.equal(nanArcRes.value.path.waypoints[0]!.tShowUs, 0);
+  }
+
+  // 2. 非零起步时刻（t=5.0s 起步，5.0s→7.0s）：冲突时刻与安全区违例时刻必须上报绝对演出时刻 >= 5.0s
+  const zones = createDefaultStageZones(DEFAULT_STAGE);
+  const delayedA = {
+    robot: 9001,
+    path: {
+      robot: 9001,
+      waypoints: [
+        { xM: 0.0, yM: 0.0, headingRad: 0, tShowUs: 5_000_000 },
+        { xM: 4.8, yM: 0.0, headingRad: 0, tShowUs: 7_000_000 },
+      ],
+    },
+    footprint: DEFAULT_FOOTPRINT,
+  };
+  const delayedB = {
+    robot: 9002,
+    path: {
+      robot: 9002,
+      waypoints: [
+        { xM: 2.0, yM: 0.0, headingRad: 0, tShowUs: 5_000_000 },
+        { xM: 2.0, yM: 0.0, headingRad: 0, tShowUs: 7_000_000 },
+      ],
+    },
+    footprint: DEFAULT_FOOTPRINT,
+  };
+  const rep = checkMultiRobotInterference([delayedA, delayedB], {
+    marginM: 0.15,
+    sampleIntervalS: Number.NaN, // 同时验证非有限 sampleIntervalS 安全回退 0.02s
+    stage: DEFAULT_STAGE,
+    stageZones: zones,
+  });
+  assert.equal(rep.sampleIntervalS, 0.02);
+  assert.equal(rep.ok, false);
+  assert.equal(rep.conflicts.length, 1);
+  assert.ok(
+    rep.conflicts[0]!.earliestConflictTimeS !== null && rep.conflicts[0]!.earliestConflictTimeS > 5.0,
+    `非零起步冲突时刻应 > 5.0s，实际 ${rep.conflicts[0]!.earliestConflictTimeS}`,
+  );
+  assert.ok(rep.conflicts[0]!.minClearanceTimeS > 5.0);
+  const zAuditA = rep.zoneAudits.find((z) => z.robot === 9001)!;
+  assert.equal(zAuditA.ok, false);
+  assert.ok(
+    zAuditA.earliestViolationTimeS !== null && zAuditA.earliestViolationTimeS > 6.5,
+    `安全区违例时刻应 > 6.5s，实际 ${zAuditA.earliestViolationTimeS}`,
+  );
+  assert.ok(zAuditA.violations[0]!.tShowS > 6.5);
 });

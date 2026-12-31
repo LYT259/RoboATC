@@ -59,7 +59,7 @@ RoboATC uses a single world frame across console, simulator, and robot:
 
 | Topic | Direction | Type / Payload | Purpose |
 |---|---|---|---|
-| `/roboatc/clock` | Console → Robot | JSON / array | Master show clock (10 Hz); >750 ms loss triggers immediate stop |
+| `/roboatc/clock` | Console → Robot | JSON | Master show clock (10 Hz); >750 ms loss triggers immediate stop |
 | `/roboatc/safety/ladder` | Console → Robot | `double` | Global scale (`0.05` P1, `0.25` P2, `1.0` P3); defaults to `0.05` if unseen |
 | `/roboatc/stage/zones` | Console → Robot | JSON | Stage four-zone polygons and speed/exclusion rules |
 | `/roboatc/<N>/cmd` | Console → Robot | JSON | `arm`, `start`, `hold`, `resume`, `stop` |

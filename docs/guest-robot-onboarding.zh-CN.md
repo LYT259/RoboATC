@@ -59,7 +59,7 @@
 
 | Topic | 方向 | 数据格式 | 作用 |
 |---|---|---|---|
-| `/roboatc/clock` | 演控 → 机器人 | JSON / 数组 | 演出主时钟（10 Hz）；断联超 750 ms 必须立即停机 |
+| `/roboatc/clock` | 演控 → 机器人 | JSON | 演出主时钟（10 Hz）；断联超 750 ms 必须立即停机 |
 | `/roboatc/safety/ladder` | 演控 → 机器人 | `double` | 全局安全阶梯限幅（P1 `0.05` / P2 `0.25` / P3 `1.0`）；未收到默认 `0.05` |
 | `/roboatc/stage/zones` | 演控 → 机器人 | JSON | 舞台四区多边形与限速/禁入规则 |
 | `/roboatc/<N>/cmd` | 演控 → 机器人 | JSON | `arm` / `start` / `hold` / `resume` / `stop` |

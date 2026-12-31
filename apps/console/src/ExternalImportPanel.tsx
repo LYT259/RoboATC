@@ -84,6 +84,15 @@ export interface ExternalImportStrings {
   noEvents: string;
   noPairs: string;
   lockedNotice: string;
+  physicsMassLabel: string;
+  physicsMoiLabel: string;
+  physicsMaxDriveLabel: string;
+  physicsWheelRadiusLabel: string;
+  physicsDriveLabel: string;
+  driveHolonomic: string;
+  driveDifferential: string;
+  reportMetaSummary: (marginM: number, frames: number, minGapM: number | null) => string;
+  zoneGapLabel: (gapM: number) => string;
 }
 
 export const DEFAULT_EXTERNAL_IMPORT_STRINGS: ExternalImportStrings = {
@@ -134,6 +143,16 @@ export const DEFAULT_EXTERNAL_IMPORT_STRINGS: ExternalImportStrings = {
   noEvents: '无事件标记',
   noPairs: '当前不足 2 台机器人，仅完成单机舞台四区边界复核。',
   lockedNotice: '演出模式锁定中，不可导入新路径',
+  physicsMassLabel: '质量',
+  physicsMoiLabel: '转动惯量',
+  physicsMaxDriveLabel: '最高车速',
+  physicsWheelRadiusLabel: '轮半径',
+  physicsDriveLabel: '底盘',
+  driveHolonomic: '全向',
+  driveDifferential: '差速',
+  reportMetaSummary: (m, frames, minGap) =>
+    `裕度=${m.toFixed(2)}m · 采样=${frames}${minGap !== null ? ` · 最小净距=${minGap.toFixed(3)}m` : ''}`,
+  zoneGapLabel: (g) => `净距 ${g.toFixed(2)}m`,
 };
 
 export interface ExternalImportPanelProps {
@@ -251,14 +270,18 @@ export function ExternalImportPanel({
   const [marginM, setMarginM] = useState<number>(DEFAULT_BUMPER_MARGIN_M);
   const [interferenceReport, setInterferenceReport] = useState<MultiRobotInterferenceReport | null>(null);
 
+  const selectedTeam = availableTeams.includes(targetRobot)
+    ? targetRobot
+    : (availableTeams[0] ?? targetRobot);
+
   const effectiveTargetRobot = useMemo(() => {
     const trimmed = customTeamInput.trim();
     if (trimmed) {
       const n = Number(trimmed);
       if (Number.isInteger(n) && n >= 1 && n <= 99999) return n;
     }
-    return targetRobot;
-  }, [customTeamInput, targetRobot]);
+    return selectedTeam;
+  }, [customTeamInput, selectedTeam]);
 
   const parsedResult = useMemo(() => {
     if (!rawPathText) return null;
@@ -569,7 +592,7 @@ export function ExternalImportPanel({
           <select
             style={inputStyle}
             disabled={locked}
-            value={targetRobot}
+            value={selectedTeam}
             data-testid="external-import-team-select"
             onChange={(e) => {
               setTargetRobot(Number(e.target.value));
@@ -825,18 +848,28 @@ export function ExternalImportPanel({
           {importedPath.companionSettings && (
             <div style={{ ...rowStyle, color: 'var(--text-dim)', fontSize: '11px' }}>
               {importedPath.companionSettings.massKg !== undefined && (
-                <span>Mass: {importedPath.companionSettings.massKg.toFixed(1)} kg</span>
+                <span>
+                  {S.physicsMassLabel}: {importedPath.companionSettings.massKg.toFixed(1)} kg
+                </span>
               )}
               {importedPath.companionSettings.moiKgM2 !== undefined && (
-                <span>MOI: {importedPath.companionSettings.moiKgM2.toFixed(2)} kg·m²</span>
+                <span>
+                  {S.physicsMoiLabel}: {importedPath.companionSettings.moiKgM2.toFixed(2)} kg·m²
+                </span>
               )}
               {importedPath.companionSettings.maxDriveSpeedMps !== undefined && (
-                <span>MaxDrive: {importedPath.companionSettings.maxDriveSpeedMps.toFixed(2)} m/s</span>
+                <span>
+                  {S.physicsMaxDriveLabel}: {importedPath.companionSettings.maxDriveSpeedMps.toFixed(2)} m/s
+                </span>
               )}
               {importedPath.companionSettings.driveWheelRadiusM !== undefined && (
-                <span>WheelR: {(importedPath.companionSettings.driveWheelRadiusM * 1000).toFixed(1)} mm</span>
+                <span>
+                  {S.physicsWheelRadiusLabel}: {(importedPath.companionSettings.driveWheelRadiusM * 1000).toFixed(1)} mm
+                </span>
               )}
-              <span>Drive: {importedPath.holonomic ? 'Holonomic' : 'Differential'}</span>
+              <span>
+                {S.physicsDriveLabel}: {importedPath.holonomic ? S.driveHolonomic : S.driveDifferential}
+              </span>
             </div>
           )}
 
@@ -932,10 +965,13 @@ export function ExternalImportPanel({
               {interferenceReport.ok ? `✓ ${S.checkPass}` : `✗ ${S.checkFail}`}
             </strong>
             <span style={{ ...monoStyle, color: 'var(--text-dim)', fontSize: '11px' }}>
-              margin={interferenceReport.marginM.toFixed(2)}m · frames={interferenceReport.sampledFrames}
-              {Number.isFinite(interferenceReport.minActualClearanceM)
-                ? ` · minGap=${interferenceReport.minActualClearanceM.toFixed(3)}m`
-                : ''}
+              {S.reportMetaSummary(
+                interferenceReport.marginM,
+                interferenceReport.sampledFrames,
+                Number.isFinite(interferenceReport.minActualClearanceM)
+                  ? interferenceReport.minActualClearanceM
+                  : null,
+              )}
             </span>
           </div>
 
@@ -944,7 +980,7 @@ export function ExternalImportPanel({
           ) : (
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '11px' }}>
               <thead>
-                <tr style={{ textAlign: 'left', color: 'var(--text-dim)', borderBottom: '1px solid var(--border)' }}>
+                <tr style={{ textAlign: 'start', color: 'var(--text-dim)', borderBottom: '1px solid var(--border)' }}>
                   <th style={{ padding: '4px 6px' }}>{S.pairHeader}</th>
                   <th style={{ padding: '4px 6px' }}>{S.statusHeader}</th>
                   <th style={{ padding: '4px 6px' }}>{S.minClearanceHeader}</th>
@@ -996,7 +1032,7 @@ export function ExternalImportPanel({
                   >
                     #{z.robot}: {z.ok ? S.zoneSafe : `${S.zoneViolation} (${z.violationCount})`}
                     {Number.isFinite(z.minSafetyClearanceM)
-                      ? ` · gap ${z.minSafetyClearanceM.toFixed(2)}m`
+                      ? ` · ${S.zoneGapLabel(z.minSafetyClearanceM)}`
                       : ''}
                     {z.earliestViolationTimeS !== null ? ` @ ${z.earliestViolationTimeS.toFixed(2)}s` : ''}
                   </span>
