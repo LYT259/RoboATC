@@ -4,7 +4,7 @@ import { toChoreoTraj, toPathPlannerPath, toGhostAuto } from './pathExport';
 import { AiPanel } from './AiPanel';
 import { aiUiEnabled } from './aiFeature';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { DEFAULT_FOOTPRINT, upgradeToFourElements, validateFourElements, emptyAudioTrack, emptyVideoTrack, defaultPerimeterPaths } from '@roboatc/field-model';
+import { DEFAULT_FOOTPRINT, upgradeToFourElements, validateFourElements, normalizeAudioTrack, emptyVideoTrack, defaultPerimeterPaths } from '@roboatc/field-model';
 import { simTopology, type MultiDsRobotStatus, type RobotDispatchReport, type RobotId } from '@roboatc/show-protocol';
 import { useRobots, type RobotState } from './useRobots';
 import { useMultiDs } from './useMultiDs';
@@ -42,6 +42,8 @@ import { ReplayIcon } from './NavIcons';
 import { RadarDispatchView } from './RadarDispatchView';
 import { useRadarDispatch } from './useRadarDispatch';
 import { readLanBootstrapParams } from './useLanMonitor';
+import { useAudioSync } from './useAudioSync';
+import { AudioTrackPanel } from './AudioTrackPanel';
 // exportSave 按需动态导入(浏览器模式永不加载 Tauri 插件)
 
 const RAD2DEG = 180 / Math.PI;
@@ -270,7 +272,6 @@ export function App() {
   const [fourIssues, setFourIssues] = useState<string[]>([]);
   /** §菜单连接:File→连接机器 面板 */
   const [connectOpen, setConnectOpen] = useState(false);
-  const [audioRef, setAudioRef] = useState('');
   const [videoRef, setVideoRef] = useState('');
   const [diagNote, setDiagNote] = useState('');
   const [diagMsg, setDiagMsg] = useState<string | null>(null);
@@ -408,15 +409,6 @@ export function App() {
   const activeShow = editor.show;
   const editorPaths = useMemo(() => new Map(editor.show.paths.map((p) => [p.robot, p])), [editor.show]);
 
-  /** §10.24 四要素校验:机队/场地/编排变化即重算(音频视频槽位为用户引用) */
-  useEffect(() => {
-    const file = upgradeToFourElements(activeShow, activeRobots, fieldMap.map.sizeM, {
-      audio: { ...emptyAudioTrack(), ref: audioRef || null },
-      video: { ...emptyVideoTrack(), ref: videoRef || null },
-    });
-    setFourIssues(validateFourElements(file, activeRobots));
-  }, [activeShow, activeRobots, fieldMap.map, audioRef, videoRef]);
-
   // §10.21 阶梯广播：变更即发 + 1Hz 重播（迟到连入的机器人也能拿到当前档）;启动记 boot 审计
   useEffect(() => {
     auditLadder('boot', ladder);
@@ -493,6 +485,46 @@ export function App() {
   const show = useShow(publishClock, sendShowCommand, teams, activeShow.durationShowUs, activeShow.id, recorder.pushShowEvent, editorPaths);
   showPhaseRef.current = show.phase;
   showStopRef.current = show.stop;
+  const showHoldRef = useRef(show.hold);
+  showHoldRef.current = show.hold;
+  const editModeRef = useRef(editMode);
+  editModeRef.current = editMode;
+
+  const audioClockActive = show.phase !== 'idle' || (editMode && replay.data === null);
+  const audioClockPlaying =
+    show.phase !== 'idle'
+      ? show.phase === 'running'
+      : editMode && replay.data === null && preview.playing;
+  const audioClockShowS = show.phase !== 'idle' ? show.tShowSeconds : preview.tS;
+  const audioSync = useAudioSync({
+    active: audioClockActive,
+    playing: audioClockPlaying,
+    tShowSeconds: audioClockShowS,
+    speed: show.speed,
+    onCueTriggered: (ev) => {
+      if (recorder.recording) {
+        const tag = ev.cue.action ? `[CUE:${ev.cue.action}]` : '[CUE]';
+        const extra = ev.cue.payload ? ` (${ev.cue.payload})` : '';
+        recorder.pushNote(Math.round(ev.showTimeS * 1e6), `${tag} ${ev.cue.label}${extra}`);
+      }
+      if (ev.cue.action === 'hold') {
+        if (showPhaseRef.current === 'running') {
+          showHoldRef.current();
+        } else if (editModeRef.current && previewRef.current.playing) {
+          setPreview((p) => ({ ...p, playing: false }));
+        }
+      }
+    },
+  });
+
+  /** §10.24 四要素校验:机队/场地/编排/音频轨变化即重算 */
+  useEffect(() => {
+    const file = upgradeToFourElements(activeShow, activeRobots, fieldMap.map.sizeM, {
+      audio: audioSync.track,
+      video: { ...emptyVideoTrack(), ref: videoRef || null },
+    });
+    setFourIssues(validateFourElements(file, activeRobots));
+  }, [activeShow, activeRobots, fieldMap.map, audioSync.track, videoRef]);
 
   const handleExternalGlobalEstop = useCallback(() => {
     if (showPhaseRef.current !== 'idle') showStopRef.current();
@@ -720,7 +752,7 @@ export function App() {
           v: 2,
           show: JSON.parse(editor.exportJson()),
           field: fieldMap.map,
-          audio: { ...emptyAudioTrack(), ref: audioRef || null },
+          audio: audioSync.track,
           video: { ...emptyVideoTrack(), ref: videoRef || null },
           perimeter: defaultPerimeterPaths(activeRobots, fieldMap.map.sizeM),
         };
@@ -807,7 +839,7 @@ export function App() {
     return () => { unlisten?.(); if (timer) clearTimeout(timer); };
   }, []);
 
-  // 预演推进（rAF;退出编辑即停）
+  // 预演推进（rAF;退出编辑即停，遵循排练倍率与音乐同步缩放）
   useEffect(() => {
     if (!preview.playing || !editMode) return;
     let raf = 0;
@@ -815,7 +847,7 @@ export function App() {
     const durS = activeShow.durationShowUs / 1e6;
     const tick = (): void => {
       const now = performance.now();
-      const t = previewRef.current.tS + Math.min(now - last, 250) / 1000;
+      const t = previewRef.current.tS + (Math.min(now - last, 250) / 1000) * show.speed;
       last = now;
       if (t >= durS) {
         setPreview({ tS: durS, playing: false });
@@ -826,7 +858,7 @@ export function App() {
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [preview.playing, editMode, activeShow.durationShowUs]);
+  }, [preview.playing, editMode, activeShow.durationShowUs, show.speed]);
 
   // 排练打点笔记（§10.7-2）:N 键 = 在当前演出时刻打标记附备注
   useEffect(() => {
@@ -1077,9 +1109,9 @@ export function App() {
                     } else {
                       setEditorMsg(err ?? S.edBundleLoaded);
                     }
-                    // §10.24:读四要素槽位(音视频引用),缺项警告即时可见
-                    const b = v as { audio?: { ref?: string }; video?: { ref?: string } };
-                    setAudioRef(typeof b.audio?.ref === 'string' ? b.audio.ref : '');
+                    // §10.24 / §10.11:读四要素槽位（含完整音频轨 offsetS + cues），缺项警告即时可见
+                    const b = v as { audio?: unknown; video?: { ref?: string } };
+                    audioSync.replaceTrack(normalizeAudioTrack(b.audio));
                     setVideoRef(typeof b.video?.ref === 'string' ? b.video.ref : '');
                     e.target.value = '';
                     return;
@@ -1091,13 +1123,21 @@ export function App() {
               }}
             />
 
-      {view === 'project' && !editMode && !replayActive && <ProjectOverview
-        fieldName={fieldDisplayName(S, fieldMap.map)} size={`${w.toFixed(1)} × ${d.toFixed(1)} m`}
-        robotCount={activeRobots.length} liveCount={liveCount} pathCount={activeShow.paths.length}
-        duration={activeShow.durationShowUs / 1e6} audio={audioRef} video={videoRef}
-        locked={show.phase !== 'idle'} onAudio={setAudioRef} onVideo={setVideoRef}
-        onMap={() => setMapDlgOpen(true)} onOpen={() => handleMenuFile('file-open')}
-        onSave={() => handleMenuFile('file-save-bundle')} onNavigate={navigate} />}
+      {view === 'project' && !editMode && !replayActive && <>
+        <ProjectOverview
+          fieldName={fieldDisplayName(S, fieldMap.map)} size={`${w.toFixed(1)} × ${d.toFixed(1)} m`}
+          robotCount={activeRobots.length} liveCount={liveCount} pathCount={activeShow.paths.length}
+          duration={activeShow.durationShowUs / 1e6} audio={audioSync.track.ref ?? ''} video={videoRef}
+          locked={show.phase !== 'idle'} onAudio={audioSync.setRefText} onVideo={setVideoRef}
+          onMap={() => setMapDlgOpen(true)} onOpen={() => handleMenuFile('file-open')}
+          onSave={() => handleMenuFile('file-save-bundle')} onNavigate={navigate} />
+        <AudioTrackPanel
+          audio={audioSync}
+          tShowSeconds={audioClockShowS}
+          showDurationS={activeShow.durationShowUs / 1e6}
+          locked={show.phase !== 'idle'}
+        />
+      </>}
       {editorMsg && !editMode && <p className="editor-msg" role="status">{editorMsg}</p>}
       {view === 'review' && !replayActive && <section className="recordings-page">
         <div className="recordings-intro"><ReplayIcon /><h2>{recorder.lineCount ? S.wsExports : S.wsNoRecording}</h2><p>{S.wsRecordingHint}</p>
@@ -1290,6 +1330,15 @@ export function App() {
             </>
           )}
         </div>
+      )}
+      {!replayActive && !editMode && view === 'perform' && !showPure && (audioSync.track.ref || audioSync.track.cues.length > 0) && (
+        <AudioTrackPanel
+          audio={audioSync}
+          tShowSeconds={show.tShowSeconds}
+          showDurationS={activeShow.durationShowUs / 1e6}
+          locked={show.phase !== 'idle'}
+          compact
+        />
       )}
       {!replayActive && !editMode && view === 'perform' && performView === 'radar' && (
         <RadarDispatchView
@@ -1527,10 +1576,19 @@ export function App() {
               stageZones={radarDispatch.stageZones}
             />
           </div>
+          <AudioTrackPanel
+            audio={audioSync}
+            tShowSeconds={preview.tS}
+            showDurationS={activeShow.durationShowUs / 1e6}
+            locked={show.phase !== 'idle'}
+            onSeekShowTime={(tS) => setPreview((p) => ({ ...p, tS }))}
+          />
           <ShowTimeline
             editor={editor}
             playheadTShowUs={editMode ? preview.tS * 1e6 : undefined}
             onSeek={(tUs) => setPreview((p) => ({ ...p, tS: tUs / 1e6 }))}
+            audioTrack={audioSync.track}
+            waveformPeaks={audioSync.waveformPeaks}
           />
             <div className="editor-bar local-preview"><span className="local-preview-label">{S.wsLocalPreview}</span>            {/* 仿真预演（计划书 Phase 3）:本地动画排练——不经 NT/DS/录制 */}
             {preview.playing ? (

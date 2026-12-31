@@ -27,14 +27,183 @@ export const PERIMETER_MARGIN_M = 0.3;
 /** 巡边速度上限（m/s,§10.24"安全低速",与 stageZones.DEFAULT_PERIMETER_SPEED_MPS 保持一致） */
 export const PERIMETER_MAX_SPEED_MPS = DEFAULT_PERIMETER_SPEED_MPS;
 
-/** 音频轨槽位（Phase 4 实装;现在只做引用与卡点表存储） */
+/** 音频卡点动作类别（§10.11：常规标记 / 机器人停顿 / 机构动作 / 段落切换） */
+export type AudioCueAction = 'marker' | 'hold' | 'mech' | 'segment';
+
+export const AUDIO_CUE_ACTIONS: readonly AudioCueAction[] = [
+  'marker',
+  'hold',
+  'mech',
+  'segment',
+] as const;
+
+export function isAudioCueAction(v: unknown): v is AudioCueAction {
+  return v === 'marker' || v === 'hold' || v === 'mech' || v === 'segment';
+}
+
+/** 音频轨单个卡点（atS 为相对音频文件起点的秒数；演出触发时刻 = atS + offsetS） */
+export interface AudioCue {
+  id?: string;
+  atS: number;
+  label: string;
+  /** 可选动作类别（旧文件缺省兼容为 'marker'） */
+  action?: AudioCueAction;
+  /** 可选动作参数（如机构通道/角度或段落名） */
+  payload?: string;
+}
+
+/** 音频轨配置（§10.11：真实本地音频导入、偏移、波形解码与卡点触发；空引用仍合法） */
 export interface AudioTrack {
   /** 引用(文件名/相对路径;null = 未配置——空引用合法) */
   ref: string | null;
-  /** 起始偏移（秒,相对演出时钟 0） */
+  /** 起始偏移（秒,相对演出时钟 0；正值=开演后延迟起播，负值=跳过片头） */
   offsetS: number;
+  /** 可选解码后音频总时长（秒；旧文件缺省兼容） */
+  durationS?: number;
   /** 卡点表:音频时刻(秒) → 事件标记,与 §9.2 事件标记系统同总线 */
-  cues: Array<{ atS: number; label: string }>;
+  cues: AudioCue[];
+}
+
+/** 一等支持的本地音频扩展名（§10.11：MP3/WAV/AAC/M4A/FLAC/AIFF/ALAC） */
+export const AUDIO_SUPPORTED_EXTENSIONS = [
+  '.mp3',
+  '.wav',
+  '.aac',
+  '.m4a',
+  '.flac',
+  '.aiff',
+  '.aif',
+  '.alac',
+] as const;
+
+/** 音频播放相对演出主时钟允许的最大漂移阈值（秒；超过即重同步） */
+export const AUDIO_DRIFT_RESYNC_THRESHOLD_S = 0.12;
+
+export function isSupportedAudioFilename(name: string): boolean {
+  const lower = name.trim().toLowerCase();
+  if (!lower) return false;
+  return AUDIO_SUPPORTED_EXTENSIONS.some((ext) => lower.endsWith(ext));
+}
+
+/** 卡点映射到演出主时钟的触发时刻（秒） */
+export function cueShowTimeS(cue: Pick<AudioCue, 'atS'>, offsetS: number): number {
+  return Number((cue.atS + offsetS).toFixed(6));
+}
+
+/**
+ * 给定演出主时钟（μs）与偏移（s），计算音频播放器应处于的目标位置（秒）与是否处于有效播放区间。
+ * 演出时钟永远是 master，音频播放是 follower：
+ *  - target < 0：尚未到达 offsetS 起播时刻（inRange=false，保持在 0s 暂停待播）
+ *  - target >= durationS：已播完音轨（inRange=false，停在末尾）
+ */
+export function audioTargetTimeS(
+  tShowUs: number,
+  offsetS: number,
+  durationS?: number,
+): { timeS: number; inRange: boolean } {
+  if (!Number.isFinite(tShowUs) || !Number.isFinite(offsetS)) {
+    return { timeS: 0, inRange: false };
+  }
+  const rawS = tShowUs / 1e6 - offsetS;
+  if (rawS < 0) {
+    return { timeS: 0, inRange: false };
+  }
+  if (durationS !== undefined && Number.isFinite(durationS) && durationS > 0) {
+    if (rawS >= durationS) {
+      return { timeS: durationS, inRange: false };
+    }
+  }
+  return { timeS: rawS, inRange: true };
+}
+
+/** 判断音频当前播放位置与主时钟目标位置漂移是否超过重同步阈值 */
+export function shouldResyncAudio(
+  actualAudioS: number,
+  targetAudioS: number,
+  thresholdS = AUDIO_DRIFT_RESYNC_THRESHOLD_S,
+): boolean {
+  if (!Number.isFinite(actualAudioS) || !Number.isFinite(targetAudioS)) return true;
+  return Math.abs(actualAudioS - targetAudioS) > Math.max(0.02, thresholdS);
+}
+
+/**
+ * 将解码后的单声道/混音 PCM 浮点样本归一化下采样为固定桶数峰值数组 [0, 1]（确定性，供时间轴波形渲染）。
+ */
+export function computeWaveformPeaks(
+  samples: ArrayLike<number>,
+  buckets = 160,
+): number[] {
+  const n = samples.length;
+  const count = Math.max(1, Math.min(512, Math.floor(buckets)));
+  if (n === 0) return new Array(count).fill(0);
+  const raw = new Array<number>(count).fill(0);
+  let maxPeak = 0;
+  for (let b = 0; b < count; b++) {
+    const start = Math.floor((b * n) / count);
+    const end = Math.max(start + 1, Math.floor(((b + 1) * n) / count));
+    let peak = 0;
+    for (let i = start; i < end && i < n; i++) {
+      const v = Math.abs(samples[i] ?? 0);
+      if (Number.isFinite(v) && v > peak) peak = v;
+    }
+    raw[b] = peak;
+    if (peak > maxPeak) maxPeak = peak;
+  }
+  if (maxPeak <= 1e-9) return raw;
+  return raw.map((p) => Number((p / maxPeak).toFixed(4)));
+}
+
+/**
+ * 收集演出时钟从 prevShowS 推进到 nextShowS 区间内触发的音频卡点（按演出触发时刻升序）。
+ * 区间规则：(prevShowS, nextShowS]，首帧 prevShowS < 0 时包含 t=0 处卡点；时间倒退/静止返回空数组。
+ */
+export function collectTriggeredCues(
+  cues: readonly AudioCue[],
+  prevShowS: number,
+  nextShowS: number,
+  offsetS: number,
+): AudioCue[] {
+  if (!Number.isFinite(prevShowS) || !Number.isFinite(nextShowS) || !Number.isFinite(offsetS)) {
+    return [];
+  }
+  if (nextShowS < prevShowS) return [];
+  const hits: Array<{ cue: AudioCue; showS: number }> = [];
+  for (const cue of cues) {
+    if (!Number.isFinite(cue.atS)) continue;
+    const showS = cueShowTimeS(cue, offsetS);
+    if (showS > prevShowS && showS <= nextShowS) {
+      hits.push({ cue, showS });
+    }
+  }
+  hits.sort((a, b) => a.showS - b.showS);
+  return hits.map((h) => h.cue);
+}
+
+/** 不可变新增或更新音频卡点（按 atS 升序排列） */
+export function upsertAudioCue(track: AudioTrack, cue: AudioCue): AudioTrack {
+  const atS = Number.isFinite(cue.atS) && cue.atS >= 0 ? Number(cue.atS.toFixed(3)) : 0;
+  const label = cue.label.trim() || `Cue ${atS.toFixed(2)}s`;
+  const id = cue.id?.trim() || `cue-${Math.round(atS * 1000)}-${track.cues.length + 1}`;
+  const clean: AudioCue = {
+    id,
+    atS,
+    label,
+    action: isAudioCueAction(cue.action) ? cue.action : 'marker',
+    ...(typeof cue.payload === 'string' && cue.payload.trim() ? { payload: cue.payload.trim() } : {}),
+  };
+  const nextCues = track.cues.filter((c) => !(c.id && c.id === id));
+  nextCues.push(clean);
+  nextCues.sort((a, b) => a.atS - b.atS);
+  return { ...track, cues: nextCues };
+}
+
+/** 不可变删除音频卡点（支持按 id 或索引删除） */
+export function removeAudioCue(track: AudioTrack, indexOrId: number | string): AudioTrack {
+  const nextCues =
+    typeof indexOrId === 'number'
+      ? track.cues.filter((_, idx) => idx !== indexOrId)
+      : track.cues.filter((c) => c.id !== indexOrId);
+  return { ...track, cues: nextCues };
 }
 
 /** 视频轨槽位（回放参考轨;Phase 4 实装） */
@@ -198,18 +367,35 @@ function isValidShowLike(v: unknown): v is Show {
   return true;
 }
 
-function normalizeAudioTrack(raw: unknown): AudioTrack {
+export function normalizeAudioTrack(raw: unknown): AudioTrack {
   if (!raw || typeof raw !== 'object') return emptyAudioTrack();
   const a = raw as Partial<AudioTrack>;
-  return {
-    ref: typeof a.ref === 'string' ? a.ref : null,
-    offsetS: typeof a.offsetS === 'number' && Number.isFinite(a.offsetS) ? a.offsetS : 0,
-    cues: Array.isArray(a.cues)
-      ? a.cues.filter(
-          (c): c is { atS: number; label: string } =>
-            Boolean(c) && typeof c.atS === 'number' && Number.isFinite(c.atS) && typeof c.label === 'string',
+  const cues: AudioCue[] = Array.isArray(a.cues)
+    ? a.cues
+        .filter(
+          (c): c is AudioCue =>
+            Boolean(c) &&
+            typeof c.atS === 'number' &&
+            Number.isFinite(c.atS) &&
+            c.atS >= 0 &&
+            typeof c.label === 'string',
         )
-      : [],
+        .map((c, idx) => ({
+          id: typeof c.id === 'string' && c.id.trim() ? c.id.trim() : `cue-${idx + 1}`,
+          atS: Number(c.atS.toFixed(3)),
+          label: c.label,
+          ...(isAudioCueAction(c.action) ? { action: c.action } : {}),
+          ...(typeof c.payload === 'string' && c.payload.trim() ? { payload: c.payload.trim() } : {}),
+        }))
+        .sort((x, y) => x.atS - y.atS)
+    : [];
+  return {
+    ref: typeof a.ref === 'string' && a.ref.trim() ? a.ref : null,
+    offsetS: typeof a.offsetS === 'number' && Number.isFinite(a.offsetS) ? a.offsetS : 0,
+    ...(typeof a.durationS === 'number' && Number.isFinite(a.durationS) && a.durationS > 0
+      ? { durationS: a.durationS }
+      : {}),
+    cues,
   };
 }
 

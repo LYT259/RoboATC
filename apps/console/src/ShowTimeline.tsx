@@ -9,6 +9,7 @@
  * 取代单机视角的 TimelineBar（其交互语义已并入本组件选中行）。
  */
 import { useRef, useState } from 'react';
+import { cueShowTimeS, type AudioTrack } from '@roboatc/field-model';
 import { useI18n } from './i18n';
 import type { PathEditor } from './usePathEditor';
 
@@ -18,13 +19,23 @@ import type { PathEditor } from './usePathEditor';
 const ROW_H = 2.6;
 const ROW_GAP = 1.2;
 const BAR_Y = ROW_H / 2; // 行内基线
+const AUDIO_ROW_H = 4.2;
 const TIME_AXIS_H = 3;
 
-export function ShowTimeline({ editor, playheadTShowUs, onSeek }: {
+export function ShowTimeline({
+  editor,
+  playheadTShowUs,
+  onSeek,
+  audioTrack,
+  waveformPeaks,
+}: {
   editor: PathEditor;
   playheadTShowUs?: number;
   /** 点击轨道空白处回调（演出时钟 μs;仿真预演跳转用） */
   onSeek?: (tShowUs: number) => void;
+  /** 可选音频轨（§10.11：在公共时间轴底部叠绘波形与卡点大头针） */
+  audioTrack?: AudioTrack;
+  waveformPeaks?: number[];
 }): JSX.Element | null {
   const { S } = useI18n();
   const paths = editor.show.paths;
@@ -32,10 +43,14 @@ export function ShowTimeline({ editor, playheadTShowUs, onSeek }: {
   const [drag, setDrag] = useState<{ robot: number; idx: number } | null>(null);
 
   if (paths.length === 0) return null;
+  const hasAudioRow =
+    Boolean(audioTrack && (audioTrack.ref || audioTrack.cues.length > 0)) ||
+    Boolean(waveformPeaks && waveformPeaks.length > 0);
   // 公共时间刻度:全场最长路径（多机对齐的基准）
   const durationUs = Math.max(...paths.map((p) => p.waypoints[p.waypoints.length - 1]?.tShowUs ?? 1), 1);
   const W = 100;
-  const totalH = paths.length * (ROW_H + ROW_GAP) + TIME_AXIS_H;
+  const audioTop = paths.length * (ROW_H + ROW_GAP);
+  const totalH = audioTop + (hasAudioRow ? AUDIO_ROW_H + ROW_GAP : 0) + TIME_AXIS_H;
   const xOf = (tUs: number): number => (tUs / durationUs) * W;
 
   /**
@@ -150,6 +165,59 @@ export function ShowTimeline({ editor, playheadTShowUs, onSeek }: {
             </g>
           );
         })}
+        {/* 可选音频轨波形与卡点（§10.11：与多机路径共用同一演出主时钟刻度） */}
+        {hasAudioRow && audioTrack && (
+          <g
+            className="show-timeline-audio-row"
+            onPointerDown={(e) => {
+              if (onSeek) onSeek(Math.round(toFrac(e.clientX) * durationUs));
+            }}
+          >
+            <rect
+              x={0}
+              y={audioTop}
+              width={W}
+              height={AUDIO_ROW_H}
+              className="timeline-audio-bg"
+            />
+            <text x={1.2} y={audioTop + AUDIO_ROW_H / 2 + 0.5} className="timeline-label timeline-audio-label">
+              ♪
+            </text>
+            {waveformPeaks && waveformPeaks.length > 0 && (() => {
+              const audioDurUs = (audioTrack.durationS ?? durationUs / 1e6) * 1e6;
+              const startX = xOf(Math.max(0, audioTrack.offsetS * 1e6));
+              const endX = xOf(Math.min(durationUs, audioTrack.offsetS * 1e6 + audioDurUs));
+              const span = Math.max(0.5, endX - startX);
+              const bw = span / waveformPeaks.length;
+              return waveformPeaks.map((p, idx) => {
+                const h = Math.max(0.25, p * (AUDIO_ROW_H - 0.8));
+                return (
+                  <rect
+                    key={idx}
+                    x={startX + idx * bw}
+                    y={audioTop + (AUDIO_ROW_H - h) / 2}
+                    width={Math.max(0.15, bw * 0.72)}
+                    height={h}
+                    className="timeline-audio-peak"
+                  />
+                );
+              });
+            })()}
+            {audioTrack.cues.map((c, idx) => {
+              const showUs = cueShowTimeS(c, audioTrack.offsetS) * 1e6;
+              if (showUs < 0 || showUs > durationUs) return null;
+              const cx = xOf(showUs);
+              return (
+                <g key={c.id ?? idx} className="timeline-audio-cue">
+                  <line x1={cx} x2={cx} y1={0} y2={audioTop + AUDIO_ROW_H} />
+                  <circle cx={cx} cy={audioTop + 0.9} r={0.55}>
+                    <title>{`${c.label} @ ${(showUs / 1e6).toFixed(2)}s`}</title>
+                  </circle>
+                </g>
+              );
+            })}
+          </g>
+        )}
         {/* 预演走针（仿真预演时显示当前演出时刻） */}
         {playheadTShowUs != null && (
           <line
