@@ -63,11 +63,20 @@ export function preloadStage3D(): Promise<boolean> {
 }
 
 const WRAP_STYLE: CSSProperties = {
+  flex: '1 1 auto',
+  display: 'flex',
+  flexDirection: 'column',
   alignItems: 'center',
   justifyContent: 'center',
+  position: 'relative',
+  width: '100%',
+  minHeight: 'max(260px, calc(100vh - 240px))',
+  height: 'max(260px, calc(100vh - 240px))',
   padding: 24,
+  boxSizing: 'border-box',
   background: 'var(--bg)',
   color: 'var(--text-dim)',
+  overflow: 'hidden',
 };
 
 const CARD_STYLE: CSSProperties = {
@@ -134,7 +143,7 @@ export function Stage3DLoadingFallback({
 }): JSX.Element {
   return (
     <div
-      className="stage3d-wrap stage3d-lazy-fallback"
+      className="stage3d-lazy-fallback"
       data-testid="stage3d-lazy-fallback"
       data-theme-mode={dark ? 'dark' : 'light'}
       role="status"
@@ -184,7 +193,7 @@ class Stage3DLazyBoundary extends Component<BoundaryProps, BoundaryState> {
     if (this.state.errorMessage !== null) {
       return (
         <div
-          className="stage3d-wrap stage3d-lazy-error"
+          className="stage3d-lazy-error"
           data-testid="stage3d-lazy-error"
           data-theme-mode={this.props.dark ? 'dark' : 'light'}
           role="alert"

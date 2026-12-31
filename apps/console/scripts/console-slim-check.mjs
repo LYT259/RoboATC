@@ -1,19 +1,20 @@
 /**
- * console-slim-check —— 路线 4（Wave 1）静态契约 + Vite 分包与 3D 懒加载实测校验脚本。
+ * console-slim-check —— 路线 4（Wave 2）静态契约 + 真实生产构建 3D 异步分包实测校验脚本。
  *
  * 验证内容（零磁盘残留，不生成临时 `.bundle.mjs`）：
  *  1. `Stage3DLazy.tsx` 静态契约：无顶层静态运行时 `Stage3D`/`three`/`@react-three/fiber` 依赖、
- *     仅经 `React.lazy(() => import('./Stage3D')...)` + `Suspense` 包装、纯 CSS token 占位无硬编码色值；
- *  2. `appSections/` 模块静态契约与无悬空引用：校验全部相对导入存在、零循环回指 `App.tsx`、
- *     保留原 DOM 结构 / className / `data-testid` / 安全门禁 / Wave 2 扩展槽位；
- *  3. 真实 Vite 生产构建分包校验（内存 `write: false`）：
- *     - `three`（含 `three/examples/jsm`）、`r3f-vendor`、`opencc`、`react-vendor`、`i18n-locales` 独立成包；
- *     - 入口主 chunk 较优化前基线（1,191.87 kB）显著瘦身（< 750 kB，且无 `three`/`@react-three/fiber` 混入）；
- *     - 全 chunk 依赖图零循环导入；`index.html` 引用资产零悬空；
- *  4. 真实 Vite `Stage3DLazy` 懒加载验证（内存虚拟入口 `write: false`）：
- *     - 证明接入 `Stage3DLazy` 后，`Stage3D` / `stage3dOverlays` / `three` / `r3f-vendor` 完整拆入动态异步 chunk，
- *       首屏入口静态 `imports` 零包含 `three` 与 `r3f-vendor`；
- *  5. 同时编译打包 `appSections/index.ts`（内存 `write: false`），确认零悬空依赖与零构建错误。
+ *     仅经 `React.lazy(() => import('./Stage3D')...)` + `Suspense` 包装、纯中性灰 CSS token 无硬编码色值；
+ *  2. `App.tsx` 与 `appSections/` 静态契约与无悬空引用：
+ *     - `App.tsx` 已切至 `Stage3DLazy` 与 `appSections/*`，零静态运行时导入 `Stage3D`；
+ *     - `appSections/*` 全部相对导入存在、零循环回指 `App.tsx`、保留原 DOM / 安全门禁 / Wave 2 插槽；
+ *  3. 真实 Vite 生产构建分包与 3D 首屏剥离实测校验（内存 `write: false`）：
+ *     - `Stage3D` 独立拆为非入口动态 chunk，且 `three`（含 `examples/jsm`）、`r3f-vendor`、`opencc`、
+ *       `react-vendor`、`i18n-locales` 独立成包；
+ *     - 入口主 chunk 传递静态依赖图零包含 `Stage3D` / `three` / `r3f-vendor`；
+ *     - 生产 `index.html` 不对 `Stage3D` / `three` / `r3f-vendor` 发 `modulepreload`；
+ *     - 入口主 chunk 经 `dynamicImports` 按需拉取 `Stage3D` 异步块及其依赖的 `three` + `r3f-vendor`（> 800 kB 剥离首屏）；
+ *     - 入口主 chunk 体积较 `beta@9673622` 基线（1,268.89 kB）显著瘦身（< 750 kB，0 告警）；
+ *     - 全 chunk 依赖图零循环导入；`index.html` 引用资产零悬空。
  *
  * 运行：node apps/console/scripts/console-slim-check.mjs
  */
@@ -28,7 +29,7 @@ const SRC_DIR = join(CONSOLE_DIR, 'src');
 const SECTIONS_DIR = join(SRC_DIR, 'appSections');
 const VITE_CONFIG_FILE = join(CONSOLE_DIR, 'vite.config.ts');
 
-const BASELINE_ENTRY_KB = 1191.87;
+const BASELINE_ENTRY_KB = 1268.89;
 
 let pass = 0;
 let fail = 0;
@@ -42,7 +43,7 @@ function check(name, cond, detail = '') {
   }
 }
 
-/** 提取相对静态导入路径（排除 `import type` / `export type`） */
+/** 提取相对静态与动态导入路径（排除 `import type` / `export type`） */
 function extractRelativeImports(source) {
   const specs = [];
   const re = /(?:^|\n)\s*(?:import|export)\s+(?!type\b)[\s\S]*?\sfrom\s+['"](\.[^'"]+)['"]/g;
@@ -71,7 +72,7 @@ function resolveTsRelative(fromFile, spec) {
   return candidates.find((p) => existsSync(p)) ?? null;
 }
 
-/** 计算从入口 chunk 出发静态可达的全部 chunk 及其聚合 dynamicImports */
+/** 计算从指定 chunk 出发静态可达的全部 chunk 及其聚合 dynamicImports */
 function collectReachable(chunks, entryFileName) {
   const byFile = new Map(chunks.map((c) => [c.fileName, c]));
   const staticSet = new Set();
@@ -100,7 +101,7 @@ const utf8Kb = (chunk) => (chunk ? Buffer.byteLength(chunk.code, 'utf8') / 1000 
 /** 检测 Rollup chunk 静态 imports 图是否存在环 */
 function findChunkCycles(chunks) {
   const byFile = new Map(chunks.map((c) => [c.fileName, c]));
-  const state = new Map(); // 0=unvisited, 1=visiting, 2=done
+  const state = new Map();
   const cycles = [];
   const stack = [];
 
@@ -131,9 +132,11 @@ function findChunkCycles(chunks) {
 console.log('== 1. Stage3DLazy.tsx 静态契约检查 ==');
 const lazyPath = join(SRC_DIR, 'Stage3DLazy.tsx');
 const stage3dPath = join(SRC_DIR, 'Stage3D.tsx');
+const appPath = join(SRC_DIR, 'App.tsx');
 check('Stage3DLazy.tsx 文件存在', existsSync(lazyPath));
 const lazySrc = readFileSync(lazyPath, 'utf8');
 const stage3dSrc = readFileSync(stage3dPath, 'utf8');
+const appSrc = readFileSync(appPath, 'utf8');
 
 const staticRuntimeStage3dImport = /(?:^|\n)\s*import\s+(?!type\b)[^;]*from\s+['"]\.\/Stage3D(?:\.tsx)?['"]/.test(lazySrc);
 const staticThreeImport = /(?:^|\n)\s*import\s+(?!type\b)[^;]*from\s+['"](?:three|@react-three\/fiber)[^'"]*['"]/.test(lazySrc);
@@ -155,6 +158,20 @@ check('占位样式复用中性灰 CSS token 且无硬编码 hex 色值', hasNeu
 check('透明透传 props 且导出类型与预加载方法', lazySrc.includes('{...stage3dProps}') && lazySrc.includes('export type {') && lazySrc.includes('export function preloadStage3D'));
 check('Stage3D.tsx 未反向依赖 Stage3DLazy', stage3dHasNoBackRef);
 
+const appHasStaticStage3d = /(?:^|\n)\s*import\s+(?!type\b)[^;]*from\s+['"]\.\/Stage3D(?:\.tsx)?['"]/.test(appSrc);
+check('App.tsx 已切至 Stage3DLazy 且零静态导入 ./Stage3D', !appHasStaticStage3d && appSrc.includes("from './Stage3DLazy'") && appSrc.includes('<Stage3DLazy'));
+check(
+  'App.tsx 已接入全部 appSections 切片并保留 RadioFlasherPanel',
+  appSrc.includes("from './appSections'") &&
+    appSrc.includes('<ProjectSetupSection') &&
+    appSrc.includes('<EditorInspectorSection') &&
+    appSrc.includes('<PreflightChecksSection') &&
+    appSrc.includes('<RecordingsOverviewSection') &&
+    appSrc.includes('<ReplayBarSection') &&
+    appSrc.includes('<ReplayTransportControls') &&
+    appSrc.includes('<RadioFlasherPanel'),
+);
+
 console.log('\n== 2. appSections/ 静态契约与无悬空引用检查 ==');
 const sectionFiles = [
   'index.ts',
@@ -171,9 +188,9 @@ for (const f of sectionFiles) {
   if (okExists) sectionContents.set(f, readFileSync(full, 'utf8'));
 }
 
-let danglingImports = [];
-let circularToApp = [];
-let directStage3dImport = [];
+const danglingImports = [];
+const circularToApp = [];
+const directStage3dImport = [];
 for (const [f, src] of sectionContents) {
   const full = join(SECTIONS_DIR, f);
   for (const spec of extractRelativeImports(src)) {
@@ -236,7 +253,7 @@ check(
     rpSrc.includes('extraExportsSlot'),
 );
 
-console.log('\n== 3. Vite 生产构建分包与依赖图实测校验 ==');
+console.log('\n== 3. Vite 真实生产构建 3D 异步分包与依赖图实测校验 ==');
 const prodRes = await build({
   configFile: VITE_CONFIG_FILE,
   root: CONSOLE_DIR,
@@ -248,6 +265,9 @@ const prodChunks = prodOutput.filter((o) => o.type === 'chunk');
 const prodAssets = prodOutput.filter((o) => o.type === 'asset');
 
 const entryChunk = prodChunks.find((c) => c.isEntry);
+const stage3dChunk = prodChunks.find((c) =>
+  Object.keys(c.modules).some((m) => m.endsWith('/Stage3D.tsx')),
+);
 const threeChunk = prodChunks.find((c) => c.name === 'three');
 const r3fChunk = prodChunks.find((c) => c.name === 'r3f-vendor');
 const reactChunk = prodChunks.find((c) => c.name === 'react-vendor');
@@ -255,6 +275,7 @@ const openccChunk = prodChunks.find((c) => c.name === 'opencc');
 const localesChunk = prodChunks.find((c) => c.name === 'i18n-locales');
 
 check('生产入口 chunk 存在', Boolean(entryChunk), entryChunk?.fileName);
+check('Stage3D 拆为独立非入口动态 chunk', Boolean(stage3dChunk) && !stage3dChunk.isEntry, `${stage3dChunk?.fileName} (${viteKb(stage3dChunk).toFixed(2)} kB)`);
 check('three 独立 vendor chunk 存在', Boolean(threeChunk), `${threeChunk?.fileName} (${viteKb(threeChunk).toFixed(2)} kB)`);
 check('r3f-vendor 独立 chunk 存在', Boolean(r3fChunk), `${r3fChunk?.fileName} (${viteKb(r3fChunk).toFixed(2)} kB)`);
 check('react-vendor 独立 chunk 存在', Boolean(reactChunk), `${reactChunk?.fileName} (${viteKb(reactChunk).toFixed(2)} kB)`);
@@ -274,16 +295,51 @@ check(
   r3fModules.some((m) => m.includes('@react-three/fiber')) && r3fModules.some((m) => m.includes('react-reconciler')),
 );
 check(
-  '入口 chunk 零包含 node_modules/three 与 @react-three/fiber',
-  !entryModules.some((m) => m.includes('/node_modules/three/') || m.includes('/node_modules/@react-three/')),
+  '入口 chunk 零包含 Stage3D / stage3dOverlays / three / @react-three/fiber',
+  !entryModules.some(
+    (m) =>
+      m.endsWith('/Stage3D.tsx') ||
+      m.endsWith('/stage3dOverlays.ts') ||
+      m.includes('/node_modules/three/') ||
+      m.includes('/node_modules/@react-three/'),
+  ),
+);
+
+const entryReach = entryChunk ? collectReachable(prodChunks, entryChunk.fileName) : { staticSet: new Set(), dynamicSet: new Set() };
+const stage3dReach = stage3dChunk ? collectReachable(prodChunks, stage3dChunk.fileName) : { staticSet: new Set(), dynamicSet: new Set() };
+
+check(
+  '首屏入口传递静态依赖图完全剥离 Stage3D / three / r3f-vendor',
+  Boolean(entryChunk) &&
+    !entryReach.staticSet.has(stage3dChunk?.fileName) &&
+    !entryReach.staticSet.has(threeChunk?.fileName) &&
+    !entryReach.staticSet.has(r3fChunk?.fileName),
+  `staticGraph=${JSON.stringify([...entryReach.staticSet])}`,
+);
+check(
+  '首屏入口经 dynamicImports 按需加载 Stage3D 异步块并拉取 three + r3f-vendor',
+  Boolean(
+    stage3dChunk &&
+      entryReach.dynamicSet.has(stage3dChunk.fileName) &&
+      stage3dReach.staticSet.has(threeChunk?.fileName) &&
+      stage3dReach.staticSet.has(r3fChunk?.fileName),
+  ),
+  `stage3dDynamic=${stage3dChunk?.fileName}`,
+);
+
+const deferred3dKb = viteKb(stage3dChunk) + viteKb(threeChunk) + viteKb(r3fChunk);
+check(
+  '首屏异步剥离的 3D 载荷 > 850 kB',
+  deferred3dKb > 850,
+  `Stage3D ${viteKb(stage3dChunk).toFixed(1)} kB + three ${viteKb(threeChunk).toFixed(1)} kB + r3f ${viteKb(r3fChunk).toFixed(1)} kB = ${deferred3dKb.toFixed(1)} kB`,
 );
 
 const entryKb = viteKb(entryChunk);
 const dropPct = ((BASELINE_ENTRY_KB - entryKb) / BASELINE_ENTRY_KB) * 100;
 check(
   '入口主 chunk 体积显著下降且低于 750 kB 警戒线',
-  entryKb > 0 && entryKb < 750 && dropPct >= 35,
-  `${entryKb.toFixed(2)} kB (UTF-8 ${utf8Kb(entryChunk).toFixed(2)} kB) vs 基线 ${BASELINE_ENTRY_KB.toFixed(2)} kB (-${dropPct.toFixed(1)}%)`,
+  entryKb > 0 && entryKb < 750 && dropPct >= 40,
+  `${entryKb.toFixed(2)} kB (UTF-8 ${utf8Kb(entryChunk).toFixed(2)} kB) vs 9673622 基线 ${BASELINE_ENTRY_KB.toFixed(2)} kB (-${dropPct.toFixed(1)}%)`,
 );
 
 const cycles = findChunkCycles(prodChunks);
@@ -296,97 +352,14 @@ const htmlRefs = [...indexHtml.matchAll(/(?:src|href)="\/(assets\/[^"]+)"/g)].ma
 const missingHtmlRefs = htmlRefs.filter((r) => !emittedFiles.has(r));
 check('index.html 引用的全部资产均已产出（无悬空引用）', htmlRefs.length > 0 && missingHtmlRefs.length === 0, `${htmlRefs.length} refs`);
 
-console.log('\n== 4. Stage3DLazy + appSections 虚拟入口真实懒拆验证 ==');
-const VIRTUAL_ENTRY_ID = '\0virtual:console-slim-entry.tsx';
-const lazyBuildRes = await build({
-  configFile: VITE_CONFIG_FILE,
-  root: CONSOLE_DIR,
-  logLevel: 'silent',
-  plugins: [
-    {
-      name: 'virtual-console-slim-probe',
-      resolveId(id) {
-        if (id === VIRTUAL_ENTRY_ID) return VIRTUAL_ENTRY_ID;
-        return null;
-      },
-      load(id) {
-        if (id !== VIRTUAL_ENTRY_ID) return null;
-        return `
-          import { Stage3DLazy, preloadStage3D } from ${JSON.stringify(join(SRC_DIR, 'Stage3DLazy.tsx'))};
-          import {
-            ProjectSetupSection,
-            EditorInspectorSection,
-            PreflightChecksSection,
-            RecordingsOverviewSection,
-            ReplayBarSection,
-            ReplayTransportControls,
-          } from ${JSON.stringify(join(SECTIONS_DIR, 'index.ts'))};
-          export {
-            Stage3DLazy,
-            preloadStage3D,
-            ProjectSetupSection,
-            EditorInspectorSection,
-            PreflightChecksSection,
-            RecordingsOverviewSection,
-            ReplayBarSection,
-            ReplayTransportControls,
-          };
-        `;
-      },
-    },
-  ],
-  build: {
-    write: false,
-    rollupOptions: {
-      input: VIRTUAL_ENTRY_ID,
-      preserveEntrySignatures: 'strict',
-    },
-  },
-});
-
-const lazyOutput = (Array.isArray(lazyBuildRes) ? lazyBuildRes[0] : lazyBuildRes).output;
-const lazyChunks = lazyOutput.filter((o) => o.type === 'chunk');
-const lazyEntry = lazyChunks.find((c) => c.isEntry);
-const lazyStage3dChunk = lazyChunks.find((c) =>
-  Object.keys(c.modules).some((m) => m.endsWith('/Stage3D.tsx')),
-);
-const lazyThreeChunk = lazyChunks.find((c) => c.name === 'three');
-const lazyR3fChunk = lazyChunks.find((c) => c.name === 'r3f-vendor');
-
-const lazyReach = lazyEntry ? collectReachable(lazyChunks, lazyEntry.fileName) : { staticSet: new Set(), dynamicSet: new Set() };
-const stage3dReach = lazyStage3dChunk
-  ? collectReachable(lazyChunks, lazyStage3dChunk.fileName)
-  : { staticSet: new Set(), dynamicSet: new Set() };
-
-check('虚拟入口成功编译 Stage3DLazy + 全部 appSections', Boolean(lazyEntry));
-check('Stage3D 拆为独立非入口动态 chunk', Boolean(lazyStage3dChunk) && !lazyStage3dChunk.isEntry, lazyStage3dChunk?.fileName);
-check(
-  '虚拟入口传递静态依赖图不含 three / r3f-vendor / Stage3D',
-  Boolean(lazyEntry) &&
-    !lazyReach.staticSet.has(lazyThreeChunk?.fileName) &&
-    !lazyReach.staticSet.has(lazyR3fChunk?.fileName) &&
-    !lazyReach.staticSet.has(lazyStage3dChunk?.fileName),
-  `staticGraph=${JSON.stringify([...lazyReach.staticSet])}`,
+const htmlPreloads3d = htmlRefs.filter(
+  (r) => r === stage3dChunk?.fileName || r === threeChunk?.fileName || r === r3fChunk?.fileName,
 );
 check(
-  '虚拟入口 dynamicImports 指向 Stage3D 异步 chunk，且由该动态块按需拉取 three + r3f-vendor',
-  Boolean(
-    lazyStage3dChunk &&
-      lazyReach.dynamicSet.has(lazyStage3dChunk.fileName) &&
-      stage3dReach.staticSet.has(lazyThreeChunk?.fileName) &&
-      stage3dReach.staticSet.has(lazyR3fChunk?.fileName),
-  ),
-  `dynamicImports=${JSON.stringify([...lazyReach.dynamicSet])}`,
+  'index.html 首屏不预加载 Stage3D / three / r3f-vendor',
+  htmlPreloads3d.length === 0,
+  htmlPreloads3d.length === 0 ? `preloads=${JSON.stringify(htmlRefs)}` : `unexpected=${JSON.stringify(htmlPreloads3d)}`,
 );
-
-const deferred3dKb = viteKb(lazyStage3dChunk) + viteKb(lazyThreeChunk) + viteKb(lazyR3fChunk);
-check(
-  'Wave 2 接入后可从首屏剥离的 3D 异步载荷 > 800 kB',
-  deferred3dKb > 800,
-  `Stage3D ${viteKb(lazyStage3dChunk).toFixed(1)} kB + three ${viteKb(lazyThreeChunk).toFixed(1)} kB + r3f ${viteKb(lazyR3fChunk).toFixed(1)} kB = ${deferred3dKb.toFixed(1)} kB`,
-);
-const lazyCycles = findChunkCycles(lazyChunks);
-check('Stage3DLazy + appSections 虚拟构建零循环 chunk', lazyCycles.length === 0, lazyCycles.join(' | '));
 
 console.log(`\n结果: ${pass} 通过 / ${fail} 失败`);
 process.exit(fail > 0 ? 1 : 0);

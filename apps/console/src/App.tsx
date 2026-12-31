@@ -1,4 +1,4 @@
-import { WorkspaceSidebar, ProjectOverview, type WorkspacePage } from './Workspace';
+import { WorkspaceSidebar, type WorkspacePage } from './Workspace';
 import { fieldDisplayName } from './fieldName';
 import { toChoreoTraj, toPathPlannerPath, toGhostAuto } from './pathExport';
 import { AiPanel } from './AiPanel';
@@ -30,12 +30,21 @@ import { usePathEditor } from './usePathEditor';
 import { EditorCanvas } from './EditorCanvas';
 import { ShowTimeline } from './ShowTimeline';
 import {
-  Stage3D,
+  Stage3DLazy,
+  preloadStage3D,
   type CameraPreset,
   type Robot3DData,
   type Robot3DStatusLike,
   type Stage3DPerimeterOverlayInput,
-} from './Stage3D';
+} from './Stage3DLazy';
+import {
+  ProjectSetupSection,
+  EditorInspectorSection,
+  PreflightChecksSection,
+  RecordingsOverviewSection,
+  ReplayBarSection,
+  ReplayTransportControls,
+} from './appSections';
 import { useMech } from './useMech';
 import { useDiskFree } from './useDiskFree';
 import { poseOnPathAt, minSeparationFromPositions } from '@roboatc/field-model';
@@ -43,8 +52,7 @@ import { useI18n } from './i18n';
 import type { Strings } from './ui-strings';
 import { Preferences } from './Preferences';
 import { FieldMapDialog } from './FieldMapDialog';
-import { PreflightPanel, buildPreflight, TelemetryTable, TopicBrowser } from './PreflightPanel';
-import { PerimeterCheckPanel } from './PerimeterCheckPanel';
+import { buildPreflight } from './PreflightPanel';
 import { usePerimeterVerification } from './usePerimeterVerification';
 import { FirstRunGuide, shouldShowFirstRun } from './FirstRunGuide';
 import { FieldBackdrop, FieldGrid } from './FieldBackdrop';
@@ -70,7 +78,6 @@ import {
   type PostShowReportContext,
 } from './diagnostics';
 import { useUpdateChannel } from './updateChannel';
-import { ReplayIcon } from './NavIcons';
 import { RadarDispatchView } from './RadarDispatchView';
 import { useRadarDispatch } from './useRadarDispatch';
 import { readLanBootstrapParams } from './useLanMonitor';
@@ -78,7 +85,7 @@ import { useAudioSync } from './useAudioSync';
 import { AudioTrackPanel } from './AudioTrackPanel';
 import { useVideoSync } from './useVideoSync';
 import { VideoTrackPanel, videoPanelStringsFromI18n } from './VideoTrackPanel';
-import { ExternalImportPanel, externalImportStringsFromI18n } from './ExternalImportPanel';
+import { externalImportStringsFromI18n } from './ExternalImportPanel';
 import { RadioFlasherPanel } from './RadioFlasherPanel';
 import { loadRadioProfiles, type SavedRadioRecord } from './radioProfile';
 // exportSave 按需动态导入(浏览器模式永不加载 Tauri 插件)
@@ -232,7 +239,6 @@ export function App() {
   const replay = useReplay();
   const backends = useBackends();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const compareInputRef = useRef<HTMLInputElement | null>(null);
   const telemetry = useTelemetry();
   const mech = useMech();
   // 活动机队与连接目标（§机器管理 2026-08-27:默认 1 台、上限 9、初始 0 在线）
@@ -1200,9 +1206,6 @@ export function App() {
         return !worst || d > worst.m ? { robot: r.robot, m: d } : worst;
       }, null)
     : null;
-  const selectedPathWp = editMode
-    ? editorPaths.get(editor.selectedRobot)?.waypoints[editor.selectedWaypoint ?? 0] ?? null
-    : null;
   const atStartCount = robots.filter((r) => {
     if (!r.pose) return false;
     const path = editorPaths.get(r.robot);
@@ -1711,131 +1714,74 @@ export function App() {
             }}
           />
 
-      {view === 'project' && !editMode && !replayActive && <>
-        <ProjectOverview
-          fieldName={fieldDisplayName(S, fieldMap.map)} size={`${w.toFixed(1)} × ${d.toFixed(1)} m`}
-          robotCount={activeRobots.length} liveCount={liveCount} pathCount={activeShow.paths.length}
-          duration={activeShow.durationShowUs / 1e6} audio={audioSync.track.ref ?? ''} video={videoSync.track.ref ?? ''}
-          locked={show.phase !== 'idle'} onAudio={audioSync.setRefText} onVideo={videoSync.setRefText}
-          onMap={() => setMapDlgOpen(true)} onOpen={() => handleMenuFile('file-open')}
-          onSave={() => handleMenuFile('file-save-bundle')} onNavigate={navigate} />
-        <section
-          className="showcase-template-panel"
-          data-testid="showcase-template-card"
-          aria-label={S.wsShowcaseTitle}
-          style={{ maxWidth: 1160, margin: '18px auto 0', padding: '16px 20px' }}
-        >
-          <div className="showcase-template-head">
-            <div className="showcase-template-title">
-              <h3>{S.wsShowcaseTitle}</h3>
-            </div>
-            <button
-              type="button"
-              className="show-start"
-              data-testid="load-showcase-btn"
-              disabled={show.phase !== 'idle'}
-              title={S.wsShowcaseTip}
-              onClick={handleLoadShowcaseShow}
-            >
-              {S.wsShowcaseLoad}
-            </button>
-          </div>
-          <p className="section-note">{S.wsShowcaseHint}</p>
-        </section>
-        <AudioTrackPanel
-          audio={audioSync}
-          tShowSeconds={audioClockShowS}
-          showDurationS={activeShow.durationShowUs / 1e6}
-          locked={show.phase !== 'idle'}
-        />
-        <VideoTrackPanel
-          video={videoSync}
-          tShowSeconds={audioClockShowS}
-          locked={show.phase !== 'idle'}
-          strings={videoPanelStrings}
-        />
-        <ExternalImportPanel
+      {view === 'project' && !editMode && !replayActive && (
+        <ProjectSetupSection
+          S={S}
+          fieldName={fieldDisplayName(S, fieldMap.map)}
+          sizeText={`${w.toFixed(1)} × ${d.toFixed(1)} m`}
+          robotCount={activeRobots.length}
+          liveCount={liveCount}
           show={activeShow}
           availableTeams={activeRobots}
           footprintsByRobot={footprintsByRobot}
           stage={fieldMap.map.sizeM}
           stageZones={radarDispatch.stageZones}
+          audioSync={audioSync}
+          videoSync={videoSync}
+          videoPanelStrings={videoPanelStrings}
+          externalImportStrings={externalImportStrings}
+          tShowSeconds={audioClockShowS}
           locked={show.phase !== 'idle'}
-          strings={externalImportStrings}
-          onApplyImport={handleApplyExternalImport}
+          onOpenMapDialog={() => setMapDlgOpen(true)}
+          onOpenShowFile={() => handleMenuFile('file-open')}
+          onSaveBundle={() => handleMenuFile('file-save-bundle')}
+          onNavigate={navigate}
+          onLoadShowcaseShow={handleLoadShowcaseShow}
+          onApplyExternalImport={handleApplyExternalImport}
         />
-      </>}
+      )}
       {editorMsg && !editMode && <p className="editor-msg" role="status">{editorMsg}</p>}
-      {view === 'review' && !replayActive && <section className="recordings-page">
-        <div className="recordings-intro"><ReplayIcon /><h2>{recorder.lineCount ? S.wsExports : S.wsNoRecording}</h2><p>{S.wsRecordingHint}</p>
-          <button className="show-start" disabled={show.phase !== 'idle'} onClick={() => void openReplayFile()}>{S.replayLog}</button>
-        </div><div className="recording-exports">            {recorder.lineCount > 0 && !recorder.recording && (
-              <>
-                <button onClick={() => { const t = recorder.exportText(); if (t) downloadJsonl(t); }}>
-                  {S.exportLog}
-                </button>
-                <button
-                  onClick={() => { const t = recorder.exportText(); if (t) downloadCsv(t); }}
-                  title={S.tCsvTip}
-                >
-                  {S.exportCsv}
-                </button>
-              </>
-            )}
-            {!recorder.recording && (
-              <>
-                <button
-                  onClick={() => {
-                    const t = recorder.peekText() ?? '';
-                    downloadShowReport(t, recorder.lineCount, {
-                      links: buildDiagLinks(),
-                      alarms: buildDiagAlarms(),
-                      userNote: diagNote,
-                      ...buildPostShowExtensions(),
-                    });
-                  }}
-                  title={S.tReportTip}
-                >
-                  {S.exportReport}
-                </button>
-                <button onClick={() => { setDiagOpen(true); setDiagMsg(null); }} title={S.dgTip}>
-                  {S.dgButton}
-                </button>
-              </>
-            )}
-            {recorder.lineCount > 0 && !recorder.recording && (
-              <>
-                <button
-                  onClick={async () => {
-                    const t = recorder.exportText();
-                    if (!t) return;
-                    const blob = jsonlToWpilog(t);
-                    if (!blob) return;
-                    if (isTauriShell()) {
-                      const { saveBytes } = await import('./exportSave');
-                      const name = `showlog-${timestampForFilename()}.wpilog`;
-                      const okSaved = await saveBytes(new Uint8Array(await blob.arrayBuffer()), name, 'application/octet-stream');
-                      if (okSaved) setSavedWpilog(name);
-                    } else {
-                      downloadWpilog(t);
-                    }
-                  }}
-                  title={S.tWpilogHint}
-                >
-                  {S.exportWpilog}
-                </button>
-                {savedWpilog && isTauriShell() && (
-                  <button
-                    title={S.tOpenAsTip}
-                    onClick={() => void import('./exportSave').then((m) => m.openWithSystem(savedWpilog))}
-                  >
-                    {S.tOpenAs}
-                  </button>
-                )}
-              </>
-            )}</div>
-        {replay.parseError && <p className="stat-bad" role="alert">{S.hintParseFail(replay.parseError)}</p>}
-      </section>}
+      {view === 'review' && !replayActive && (
+        <RecordingsOverviewSection
+          S={S}
+          lineCount={recorder.lineCount}
+          recording={recorder.recording}
+          showRunning={show.phase !== 'idle'}
+          parseError={replay.parseError}
+          savedWpilog={savedWpilog}
+          isTauri={isTauriShell()}
+          onOpenReplayFile={() => void openReplayFile()}
+          onExportJsonl={() => { const t = recorder.exportText(); if (t) downloadJsonl(t); }}
+          onExportCsv={() => { const t = recorder.exportText(); if (t) downloadCsv(t); }}
+          onExportReport={() => {
+            const t = recorder.peekText() ?? '';
+            downloadShowReport(t, recorder.lineCount, {
+              links: buildDiagLinks(),
+              alarms: buildDiagAlarms(),
+              userNote: diagNote,
+              ...buildPostShowExtensions(),
+            });
+          }}
+          onOpenDiagnostics={() => { setDiagOpen(true); setDiagMsg(null); }}
+          onExportWpilog={() => {
+            void (async () => {
+              const t = recorder.exportText();
+              if (!t) return;
+              const blob = jsonlToWpilog(t);
+              if (!blob) return;
+              if (isTauriShell()) {
+                const { saveBytes } = await import('./exportSave');
+                const name = `showlog-${timestampForFilename()}.wpilog`;
+                const okSaved = await saveBytes(new Uint8Array(await blob.arrayBuffer()), name, 'application/octet-stream');
+                if (okSaved) setSavedWpilog(name);
+              } else {
+                downloadWpilog(t);
+              }
+            })();
+          }}
+          onOpenSavedWpilog={(path) => void import('./exportSave').then((m) => m.openWithSystem(path))}
+        />
+      )}
       {/* 规划 vs 实际偏差（§9.2 PP Telemetry 摘要形态:演出中实时最大偏差）——纯净页隐藏 */}
       {show.phase !== 'idle' && !replayActive && !showPure && maxDevM !== null && (
         <p className="hint dev-hint">
@@ -1851,7 +1797,8 @@ export function App() {
       )}
 
       {preflightOpen && !editMode && !replayActive && (
-        <PreflightPanel
+        <PreflightChecksSection
+          S={S}
           perimeterReady={perimeterReady}
           checks={buildPreflight({
             S,
@@ -1872,61 +1819,26 @@ export function App() {
             perimeterSummary: perimeter.summary,
             activeTeams: activeRobots,
           })}
-        />
-      )}
-      {preflightOpen && !editMode && !replayActive && (
-        <PerimeterCheckPanel
           perimeter={perimeter}
           readonlyMode={readonlyLanStation || radarDispatch.readonlyMode}
+          ladder={ladder}
+          showRunning={show.phase !== 'idle'}
+          dryTest={dryTest}
+          globalEstopLatched={globalEstopLatched}
+          liveCount={liveCount}
+          robots={robots}
+          dsMap={multiDs.robots}
+          onRequestLadderUp={(next) => setLadderConfirm(next)}
+          onLadderDown={() => changeLadder('P1', 'down')}
+          onStartRehearse={startRehearse}
+          onGoHome={() => {
+            if (dryTest || globalEstopLatched) return;
+            show.setSpeed(0.25);
+            multiDs.send({ type: 'enableAll' });
+            show.start();
+          }}
         />
       )}
-      {preflightOpen && !editMode && !replayActive && (
-        <div className="ladder-bar">
-          <span className={`ladder-badge ladder-${ladder}`}>
-            {S.ladTitle} {ladder} · {Math.round(LADDER_SCALE[ladder] * 100)}%
-          </span>
-          {ladder !== 'P3' && (
-            <button
-              disabled={show.phase !== 'idle'}
-              title={show.phase !== 'idle' ? S.ladLockedRunning : undefined}
-              onClick={() => setLadderConfirm(ladder === 'P1' ? 'P2' : 'P3')}
-            >
-              {ladder === 'P1' ? S.ladUpP2 : S.ladUpP3}
-            </button>
-          )}
-          {ladder !== 'P1' && (
-            <button
-              disabled={show.phase !== 'idle'}
-              title={show.phase !== 'idle' ? S.ladLockedRunning : undefined}
-              onClick={() => changeLadder('P1', 'down')}
-            >
-              {S.ladDown}
-            </button>
-          )}
-        </div>
-      )}
-
-      {preflightOpen && !editMode && !replayActive && <>
-        <section className="rehearsal-panel"><div><h2>{S.wsRehearse}</h2><p className="section-note">{S.wsRehearseHint}</p></div>
-          <button disabled={show.phase !== 'idle' || dryTest || globalEstopLatched} title={dryTest ? S.dryReason : S.rhDeployTip} onClick={startRehearse}>{S.rhDeploy}</button>
-            {/* 一键回位（§10.6-1）:arm 各机当前路径,时钟以 0.15× 低速走——机器人缓速回起点 */}
-            <button
-              title={S.goHomeTip}
-              disabled={show.phase !== 'idle' || liveCount === 0 || dryTest || globalEstopLatched}
-              onClick={() => {
-                if (dryTest || globalEstopLatched) return;
-                show.setSpeed(0.25);
-                multiDs.send({ type: 'enableAll' });
-                show.start();
-              }}
-            >
-              {S.goHome}
-            </button>
-        </section>
-        <details className="diagnostic-details"><summary>{S.wsDiagnostics}</summary>
-          <TelemetryTable robots={robots} dsMap={multiDs.robots} /><TopicBrowser robots={robots} />
-        </details>
-      </>}
 
       {/* canvas-bar + 画布 + 图表只属演出视图（§1d:机器视图不再夹着画布）;纯净页只留画布 */}
       {(view === 'perform' || replayActive) && !editMode && !showPure && (
@@ -1951,6 +1863,8 @@ export function App() {
             <button
               className={(replayActive ? view3D : performView === '3d') ? 'on' : ''}
               aria-pressed={replayActive ? view3D : performView === '3d'}
+              onPointerEnter={() => { void preloadStage3D(); }}
+              onFocus={() => { void preloadStage3D(); }}
               onClick={() => { setView3D(true); if (!replayActive) setPerformView('3d'); }}
             >
               {S.view3D}
@@ -2043,7 +1957,7 @@ export function App() {
           data-stage3d-halos={replayActive ? 0 : stage3DRobotStatuses.size}
           data-stage3d-estop-halos={replayActive ? 0 : stage3DEstopHaloCount}
         >
-          <Stage3D
+          <Stage3DLazy
             map={fieldMap.map}
             dark={themeDark}
             cameraPreset={camPreset}
@@ -2156,61 +2070,8 @@ export function App() {
       </section>
       )}
 
-      {replayActive ? (
-        <div className="replay-bar">
-            <div className="replay-stats">
-              <span className={replayData.stats.minSeparationM < 1.05 ? 'stat-bad' : 'stat-ok'}>
-                {S.replayMinSep(replayData.stats.minSeparationM)}
-              </span>
-              <span>{S.replayAtTime(replayData.stats.minSeparationAtMs)}</span>
-              {replayData.stats.separationBreaches.length > 0 && (
-                <span className="stat-bad">{S.replayBreaches(replayData.stats.separationBreaches.length)}</span>
-              )}
-              {replay.compare && (
-                <span className={replay.compare.stats.minSeparationM < 1.05 ? 'stat-bad' : 'stat-ok'}>
-                  {S.rpCompareSep(replay.compare.stats.minSeparationM)}
-                </span>
-              )}
-            </div>
-            <span className="replay-time">
-              {S.replayTime(replay.cursorMs, replayData.durationMs, replay.tShowAtCursor)}
-            </span>
-            <input
-              type="range"
-              min={0}
-              max={Math.max(replayData.durationMs, 1)}
-              step={50}
-              value={replay.cursorMs}
-              onChange={(e) => replay.seek(Number(e.target.value))}
-              style={{ width: '60%' }}
-            />
-            {/* 间距超阈值时段（红色标记条,叠加在进度条上） */}
-            <span className="replay-breaches">
-              {replayData.stats.separationBreaches.map(([start, end], i) => (
-                <span
-                  key={i}
-                  className="breach-mark"
-                  style={{
-                    left: `${(start * 1000 / replayData.durationMs) * 100}%`,
-                    width: `${Math.max(0.5, ((end - start) * 1000 / replayData.durationMs) * 100)}%`,
-                  }}
-                  title={S.replayBreachRange(start, end)}
-                />
-              ))}
-            </span>
-            {replay.notes && replay.notes.length > 0 && (
-              <span className="replay-notes" title={replay.notes.map((n) => `${(n.tShowUs / 1e6).toFixed(1)}s ${n.text}`).join('\n')}>
-                📝 {replay.notes.length}
-              </span>
-            )}
-            <span className="replay-events">
-              {replayData.events.map((ev, i) => (
-                <span key={i} className="event-mark" title={ev.event}>
-                  {{ start: '▶', stop: '■', hold: '⏸', resume: '⏵', ended: '✓' }[ev.event] ?? ev.event[0]}
-                </span>
-              ))}
-            </span>
-          </div>
+      {replayData ? (
+        <ReplayBarSection S={S} replayData={replayData} replay={replay} />
       ) : null}
 
       {editMode && !replayActive ? (
@@ -2285,159 +2146,39 @@ export function App() {
 </div>
             <p className="editor-guidance">{S.edHint} · {S.wsLocalHint}</p>
           </div>
-          <aside className="editor-inspector" aria-label={S.wsInspector}>
-            <h2>{S.wsInspector}</h2>
-            <p className="inspector-selection">{S.rvRobots} {editor.selectedRobot}</p>
-          {/* 航点事件编辑（§9.2:选中航点到达时触发——炮塔/停顿） */}
-          {editor.selectedWaypoint !== null && (
-            <div className="wp-event-editor">
-              <span className="prefs-hint">{S.evLabel} #{editor.selectedWaypoint}</span>
-              <select
-                value={selectedPathWp?.event?.kind ?? 'none'}
-                onChange={(e) => {
-                  const v = e.target.value;
-                  editor.setWaypointEvent(editor.selectedRobot, editor.selectedWaypoint ?? 0,
-                    v === 'turret' ? { kind: 'turret', angleRad: 0 } : v === 'pause' ? { kind: 'pause', durationS: 1 } : null);
-                }}
-              >
-                <option value="none">{S.evNone}</option>
-                <option value="turret">{S.evTurret}</option>
-                <option value="pause">{S.evPause}</option>
-              </select>
-              {selectedPathWp?.event?.kind === 'turret' && (
-                <label>
-                  {S.evTurretAngle}
-                  <input
-                    type="number" min={-180} max={180} step={5}
-                    defaultValue={Math.round((selectedPathWp.event.angleRad * 180) / Math.PI)}
-                    onChange={(e) => editor.setWaypointEvent(editor.selectedRobot, editor.selectedWaypoint ?? 0,
-                      { kind: 'turret', angleRad: (Number(e.target.value) * Math.PI) / 180 })}
-                  />
-                </label>
-              )}
-              {selectedPathWp?.event?.kind === 'pause' && (
-                <label>
-                  {S.evPauseDur}
-                  <input
-                    type="number" min={0.1} max={30} step={0.5}
-                    defaultValue={selectedPathWp.event.durationS}
-                    onChange={(e) => editor.setWaypointEvent(editor.selectedRobot, editor.selectedWaypoint ?? 0,
-                      { kind: 'pause', durationS: Number(e.target.value) })}
-                  />
-                </label>
-              )}
-            </div>
-          )}
-            <section className="inspector-group"><h3>{S.wsFormation}</h3>            {/* 路径平滑（usePathEditor"Phase 3 后续"项）:折角→样条曲线,锚点时刻不动 */}
-            <button title={S.edSmoothTip} onClick={() => editor.smoothAll()}>
-              {S.edSmooth}
-            </button>
-            <span className="vsep" />
-            {/* 场地选择（§1c/§3e:历年真实场地/导入新地图——入口并入编辑器,rail 场地已撤） */}
-            <button title={S.fmTitle} onClick={() => setMapDlgOpen(true)}>
-              {S.rvMap}
-            </button>
-            {/* 队形模板库（计划书 Phase 3）：一键生成整场安全编排,可撤销继续微调 */}
-            <label className="formation-dur" title={S.edFormDur}>
-              {S.edFormDur}
-              <input
-                type="number"
-                min={10}
-                max={120}
-                step={5}
-                value={formDuration}
-                onChange={(e) => setFormDuration(Number(e.target.value) || 60)}
-              />
-            </label>
-            <select
-              className="formation-select"
-              title={activeRobots.length > 7 ? S.edFormMax7 : S.edFormation}
-              value=""
-              disabled={activeRobots.length > 7}
-              onChange={(e) => {
-                const kind = e.target.value;
-                if (kind) editor.applyFormation(kind as Parameters<typeof editor.applyFormation>[0], formDuration);
-                e.target.value = '';
-              }}
-            >
-              <option value="" disabled>{S.edFormation}：{S.edFormPick}</option>
-              <option value="wave">{S.edFormWave}</option>
-              <option value="line">{S.edFormLine}</option>
-              <option value="circle">{S.edFormCircle}</option>
-              <option value="vee">{S.edFormVee}</option>
-              <option value="fan">{S.edFormFan}</option>
-            </select>
-            {editor.violations.length > 0 ? (
-              <span className="editor-violation">
-                {S.edViolation(editor.violations.length, Math.min(...editor.violations.map(v => v.minSepM)))}
-              </span>
-            ) : (
-              <span className="editor-ok">{S.edNoViolation}</span>
-            )}
-            <span className="vsep" />
-
-</section>
-            <details className="inspector-group"><summary>{S.wsStage}</summary>            {/* 静态障碍（§9.3 舞台布景:点击画布放置/移除,碰撞联动） */}
-            <button
-              className={obstacleMode ? 'active' : ''}
-              title={S.obModeTip}
-              onClick={() => setObstacleMode((v) => !v)}
-            >
-              {S.obMode}
-            </button>
-            <button
-              onClick={() => {
-                setPerformView('radar');
-                setZoneEditOpen(true);
-                navigate('perform');
-              }}
-            >
-              {S.atcEditZonesShortcut}
-            </button>
-            {editor.obstacleViolations.length > 0 && (
-              <span className="editor-violation">
-                {S.obClearance(editor.obstacleViolations[0]!.clearanceM)} ×{editor.obstacleViolations.length}
-              </span>
-            )}
-</details>
-            <details className="inspector-group"><summary>{S.wsEditTools}</summary>            <div className="inspector-export"><button onClick={() => handleMenuFile('file-import-json')}>{S.wsOpen}</button>
-              <button onClick={() => handleMenuFile('file-export-json')}>{S.edExportJson}</button>
-              <button onClick={() => handleMenuFile('file-export-choreo')}>Choreo</button>
-              <button onClick={() => handleMenuFile('file-export-pp')}>PathPlanner</button>
-              <button onClick={() => handleMenuFile('file-export-ghost')}>Ghost</button>
-            </div>
-              <button onClick={() => editor.loadDemo()}>{S.edResetDemo}</button>
-            </details>
-            <section className="inspector-group"><h3>{S.wsMedia}</h3><p className="section-note">{S.wsMediaHint}</p><button onClick={() => navigate('project')}>{S.wsProject} ›</button></section>
-            <div className="inspector-aux-panels">
-              <AudioTrackPanel
-                audio={audioSync}
-                tShowSeconds={preview.tS}
-                showDurationS={activeShow.durationShowUs / 1e6}
-                locked={show.phase !== 'idle'}
-                onSeekShowTime={(tS) => setPreview((p) => ({ ...p, tS }))}
-              />
-              <VideoTrackPanel
-                video={videoSync}
-                tShowSeconds={preview.tS}
-                locked={show.phase !== 'idle'}
-                strings={videoPanelStrings}
-              />
-              <ExternalImportPanel
-                show={activeShow}
-                availableTeams={activeRobots}
-                footprintsByRobot={footprintsByRobot}
-                stage={fieldMap.map.sizeM}
-                stageZones={radarDispatch.stageZones}
-                locked={show.phase !== 'idle'}
-                strings={externalImportStrings}
-                onApplyImport={handleApplyExternalImport}
-              />
-            </div>
-            {fourIssues.length > 0 && <p className="section-note warn-text" title={fourIssues.join('; ')}>{S.pfFourMissing(fourIssues.length)}</p>}
-            {editorMsg && <p className="editor-msg" role="status">{editorMsg}</p>}
-            <button className="inspector-next" onClick={() => navigate('checks')}>{S.wsToChecks} ›</button>
-          </aside>
+          <EditorInspectorSection
+            S={S}
+            editor={editor}
+            activeShow={activeShow}
+            activeRobots={activeRobots}
+            formDuration={formDuration}
+            onFormDurationChange={setFormDuration}
+            obstacleMode={obstacleMode}
+            onToggleObstacleMode={() => setObstacleMode((v) => !v)}
+            onOpenMapDialog={() => setMapDlgOpen(true)}
+            onEditZonesShortcut={() => {
+              setPerformView('radar');
+              setZoneEditOpen(true);
+              navigate('perform');
+            }}
+            onOpenJsonFile={() => handleMenuFile('file-import-json')}
+            onExportJson={() => handleMenuFile('file-export-json')}
+            onExportPath={exportSelectedPath}
+            onNavigate={navigate}
+            audioSync={audioSync}
+            videoSync={videoSync}
+            videoPanelStrings={videoPanelStrings}
+            externalImportStrings={externalImportStrings}
+            previewTimeS={preview.tS}
+            onSeekShowTime={(tS) => setPreview((p) => ({ ...p, tS }))}
+            footprintsByRobot={footprintsByRobot}
+            stage={fieldMap.map.sizeM}
+            stageZones={radarDispatch.stageZones}
+            locked={show.phase !== 'idle'}
+            onApplyExternalImport={handleApplyExternalImport}
+            fourIssues={fourIssues}
+            editorMsg={editorMsg}
+          />
         </section>
       ) : null}
 
@@ -2695,39 +2436,7 @@ export function App() {
           </label>
         )}
         {replayActive ? (
-          <>
-            <button onClick={() => replay.setPlaying(!replay.playing)}>{replay.playing ? S.pauseReplay : S.playReplay}</button>
-            <button title={S.rpStepBack} onClick={() => replay.stepBy(-100)}>⏮</button>
-            <button title={S.rpStepFwd} onClick={() => replay.stepBy(100)}>⏭</button>
-            <span className="replay-speed" role="group" aria-label={S.rpSpeed}>
-              {[0.5, 1, 2, 4].map((s) => (
-                <button
-                  key={s}
-                  className={replay.speed === s ? 'active' : ''}
-                  onClick={() => replay.setSpeed(s as 0.5 | 1 | 2 | 4)}
-                >
-                  {s}×
-                </button>
-              ))}
-            </span>
-            {replay.compare ? (
-              <button title={S.rpCompareClear} onClick={() => replay.clearCompare()}>⇄ {S.rpCompareOn}</button>
-            ) : (
-              <button title={S.rpCompare} onClick={() => compareInputRef.current?.click()}>⇄ {S.rpCompare}</button>
-            )}
-            <input
-              ref={compareInputRef}
-              type="file"
-              accept=".jsonl,.txt,application/jsonl,text/plain"
-              style={{ display: 'none' }}
-              onChange={async (e) => {
-                const f = e.target.files?.[0];
-                if (f) replay.loadCompareText(await f.text());
-                e.target.value = '';
-              }}
-            />
-            <button onClick={() => replay.close()}>{S.exitReplay}</button>
-          </>
+          <ReplayTransportControls S={S} replay={replay} />
         ) : (
           <>
             {show.phase === 'idle' ? (!editMode && (view === 'perform' || view === 'checks') ? (
