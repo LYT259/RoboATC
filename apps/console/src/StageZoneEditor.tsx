@@ -18,6 +18,7 @@ export type ZoneDrawTool = 'select' | 'rect' | 'polygon';
 
 export interface StageZoneEditorProps {
   config: StageZoneConfig;
+  stageSize: { widthM: number; depthM: number };
   errors: string[];
   activeTool: ZoneDrawTool;
   drawKind: StageZoneKind;
@@ -38,6 +39,7 @@ export interface StageZoneEditorProps {
 
 export function StageZoneEditor({
   config,
+  stageSize,
   errors,
   activeTool,
   drawKind,
@@ -297,7 +299,7 @@ export function StageZoneEditor({
           onChange={async (e) => {
             const f = e.target.files?.[0];
             if (!f) return;
-            const res = parseStageZoneConfigJson(await f.text());
+            const res = parseStageZoneConfigJson(await f.text(), stageSize);
             if ('error' in res) {
               setImportMsg({ ok: false, text: S.fmBadJson(res.error) });
             } else {

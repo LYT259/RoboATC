@@ -552,6 +552,16 @@ export const HE: Strings = {
   atcEstopClearCancel: 'בטל איפוס',
   atcEstopReadonlyClear: 'רק העמדה הראשית רשאית לשחרר עצירת חירום כללית לאחר וידוא בטיחות.',
   atcEditZonesShortcut: 'ערוך 4 אזורי במה',
+  atcLanBarTitle: 'מרכז ניטור LAN 5900',
+  atcLanUrlPh: 'ws://127.0.0.1:5900',
+  atcLanTokenPh: 'אסימון צימוד',
+  atcLanConnect: 'התחבר ל-5900',
+  atcLanDisconnect: 'נתק מ-5900',
+  atcLanStatusConnected: (rtt: string) => `5900 מחובר · ${rtt}`,
+  atcLanStatusConnecting: 'מתחבר ל-5900…',
+  atcLanStatusRejected: 'אסימון 5900 נדחה',
+  atcLanStatusOffline: '5900 מנותק',
+  atcPerimErrTitle: 'אימות מסלול היקפי נחסם:',
 
   // 错误边界（ErrorBoundary——类组件,经 getCurrentStrings() 读取）
   ebTitle: '⚠ שגיאת רינדור של הממשק',

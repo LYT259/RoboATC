@@ -9,8 +9,12 @@
  */
 import { Nt4Client, type Nt4Status } from './nt4-client.ts';
 import {
+  dispatchTopics,
   MECH_CHANNELS,
   ntTopics,
+  parseRobotDispatchReport,
+  type RobotDispatchCommand,
+  type RobotDispatchReport,
   type RobotHardware,
   type MechChannel,
   type MechComponentPose,
@@ -19,6 +23,7 @@ import {
   type RobotId,
   type ShowClockSample,
   type ShowCommand,
+  type StageZoneConfig,
 } from '@roboatc/show-protocol';
 
 export interface RobotConnection {
@@ -40,12 +45,18 @@ export interface RobotConnection {
   onComponentPoses(cb: (poses: MechComponentPose[]) => void): () => void;
   /** 订阅硬件画像（§10.15:rioModel/rioImage） */
   onHardware(cb: (hw: RobotHardware) => void): () => void;
+  /** 订阅机器人运行时调度与让行上报（§10.26：/roboatc/<N>/yieldState） */
+  onDispatchReport(cb: (report: RobotDispatchReport) => void): () => void;
   onStatus(cb: (status: Nt4Status) => void): () => void;
   sendCommand(cmd: ShowCommand): void;
+  /** 下发单机让行/先行/续行/换任务调度指令（§10.26：/roboatc/<N>/dispatchDirective） */
+  sendDispatchCommand(cmd: RobotDispatchCommand): void;
   /** 广播演出时钟样本（发布到该机器人的 /roboatc/clock） */
   publishClock(sample: ShowClockSample): void;
   /** 首使能安全阶梯限幅系数广播（§10.21;机器人端未收到默认 5%） */
   publishLadder(scale: number): void;
+  /** 下发舞台四区多边形与限速/禁入规则（§10.26：/roboatc/stage/zones） */
+  publishStageZones(zones: StageZoneConfig): void;
 }
 
 export interface NtLink {
@@ -65,6 +76,7 @@ class RobotConnectionImpl implements RobotConnection {
   private readonly mechs = new Set<(s: { channel: MechChannel; value: number }) => void>();
   private readonly compPoses = new Set<(p: MechComponentPose[]) => void>();
   private readonly hardwares = new Set<(hw: RobotHardware) => void>();
+  private readonly dispatchReports = new Set<(r: RobotDispatchReport) => void>();
   private readonly statuses = new Set<(s: Nt4Status) => void>();
 
   readonly robot: RobotId;
@@ -140,6 +152,11 @@ class RobotConnectionImpl implements RobotConnection {
     return () => this.hardwares.delete(cb);
   }
 
+  onDispatchReport(cb: (report: RobotDispatchReport) => void): () => void {
+    this.dispatchReports.add(cb);
+    return () => this.dispatchReports.delete(cb);
+  }
+
   onStatus(cb: (status: Nt4Status) => void): () => void {
     this.statuses.add(cb);
     return () => this.statuses.delete(cb);
@@ -149,12 +166,20 @@ class RobotConnectionImpl implements RobotConnection {
     this.client.publishJson(ntTopics.command(this.robot), JSON.stringify(cmd));
   }
 
+  sendDispatchCommand(cmd: RobotDispatchCommand): void {
+    this.client.publishJson(dispatchTopics.robotDispatchCmd(this.robot), JSON.stringify(cmd));
+  }
+
   publishClock(sample: ShowClockSample): void {
     this.client.publishJson(ntTopics.clock, JSON.stringify(sample));
   }
 
   publishLadder(scale: number): void {
     this.client.publishNumber(ntTopics.ladder, scale);
+  }
+
+  publishStageZones(zones: StageZoneConfig): void {
+    this.client.publishJson(ntTopics.stageZones, JSON.stringify(zones));
   }
 
   private dispatch(topicName: string, tsUs: number, value: unknown): void {
@@ -216,6 +241,12 @@ class RobotConnectionImpl implements RobotConnection {
         });
       } catch {
         // 非 JSON 的 health 值直接忽略
+      }
+    } else if (topicName === dispatchTopics.robotDispatchState(this.robot)) {
+      if (typeof value !== 'string' || value.length === 0 || this.dispatchReports.size === 0) return;
+      const parsed = parseRobotDispatchReport(value);
+      if (parsed.ok) {
+        for (const cb of this.dispatchReports) cb(parsed.value);
       }
     }
   }

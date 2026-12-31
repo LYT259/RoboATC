@@ -110,8 +110,13 @@ if (!skipGui) {
     waitHttp('http://localhost:5173/', 15_000);
     spawnSync('sleep 6', { shell: true }); // sim/ds 端口就绪余量
     let allOk = true;
-    for (const s of ['i18n-gui-smoke', 'fieldmap-smoke', 'editor-undo-smoke', 'formation-smoke', 'editor-preview-smoke', 'rehearse-smoke', 'heading-smoke', 'time-drag-smoke', 'preflight-smoke', 'firstrun-smoke', 'sim-realism-smoke', 'showbundle-smoke', 'batch1-smoke', 'batch2-smoke', 'batch3-smoke', 'v14-smoke', 'v16-smoke', 'v17-smoke', 'export-replay-roundtrip', 'drytest-smoke', 'ladder-smoke', 'diag-smoke', 'fourelements-smoke', 'robots-custom-smoke']) {
-      const r = spawnSync(`node scripts/${s}.mjs`, { shell: true, cwd: CONSOLE, encoding: 'utf8' });
+    for (const s of ['i18n-gui-smoke', 'fieldmap-smoke', 'editor-undo-smoke', 'formation-smoke', 'editor-preview-smoke', 'rehearse-smoke', 'heading-smoke', 'time-drag-smoke', 'preflight-smoke', 'firstrun-smoke', 'sim-realism-smoke', 'showbundle-smoke', 'batch1-smoke', 'batch2-smoke', 'batch3-smoke', 'v14-smoke', 'v16-smoke', 'v17-smoke', 'export-replay-roundtrip', 'drytest-smoke', 'ladder-smoke', 'diag-smoke', 'fourelements-smoke', 'robots-custom-smoke', 'e2e-four-modules-smoke']) {
+      const r = spawnSync(`node scripts/${s}.mjs`, {
+        shell: true,
+        cwd: CONSOLE,
+        encoding: 'utf8',
+        env: { ...process.env, E2E_URL: 'http://localhost:5173' },
+      });
       const out = (r.stdout + r.stderr).trimEnd().split('\n');
       const summary = out.find((l) => /结果:/.test(l)) ?? out.slice(-1)[0] ?? '(无输出)';
       console.log(`  ${r.status === 0 ? '✓' : '✗'} ${s}: ${summary}`);

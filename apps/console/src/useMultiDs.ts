@@ -1,11 +1,125 @@
 /**
  * useMultiDs —— console 与 multi-DS 进程（ws://127.0.0.1:5899）的连接层。
- * 每 500ms 发 uiPing 维持"UI 在线"；收 10Hz 状态广播；断线自动重连。
- * （ADR-0002 安全链：UI 崩溃/断连 → multi-DS 宽限期后自动全停。）
+ * 每 500ms 发 uiPing 维持"UI 在线"；收 10Hz 状态广播与 hubSnapshot；断线自动重连。
+ * （ADR-0002 / §10.10 / §10.26 安全链：UI 崩溃/断连 → multi-DS 宽限期后自动全停。）
+ *
+ * 当窗口作为只读监看机位（director / backstage）接入 5900 局域网中枢时，传入 `enabled: false`
+ * 避免本机只读窗口争抢 5899 单主控槽位。
  */
-import { useEffect, useRef, useState } from 'react';
-import { MULTI_DS_CONTROL_PORT, type MultiDsControl, type MultiDsRobotStatus } from '@roboatc/show-protocol';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  MULTI_DS_CONTROL_PORT,
+  type ConflictPrediction,
+  type DispatchConflictState,
+  type LadderLevel,
+  type LanAlertCode,
+  type LanShowPhase,
+  type LanTerminalPermissions,
+  type LanTerminalRole,
+  type MultiDsRobotStatus,
+  type PerimeterVerificationSummary,
+  type PoseSample,
+  type RobotHealth,
+  type RobotId,
+  type RobotYieldState,
+  type StageZoneConfig,
+  type StageZoneKind,
+} from '@roboatc/show-protocol';
 import { subscribeTicks } from './tick-source';
+
+export interface MultiDsProgressUpdate {
+  showId?: string | null;
+  showName?: string | null;
+  phase?: Exclude<LanShowPhase, 'estopped'>;
+  segmentIndex?: number;
+  segmentCount?: number;
+  segmentName?: string | null;
+  showTimeSec?: number;
+  durationSec?: number | null;
+  overallProgress?: number;
+  speedScale?: number;
+  ladderLevel?: LadderLevel;
+  dryTestLocked?: boolean;
+  stageZones?: StageZoneConfig | null;
+  activeConflicts?: ConflictPrediction[];
+  activeDispatches?: DispatchConflictState[];
+  perimeterSummary?: PerimeterVerificationSummary | null;
+}
+
+export interface MultiDsRobotTaskUpdate {
+  team: RobotId;
+  showState?: 'idle' | 'armed' | 'running' | 'held' | 'stopped' | 'unknown';
+  currentTaskId?: string | null;
+  currentTask?: string | null;
+  taskStatus?: 'idle' | 'running' | 'paused' | 'waiting_yield' | 'completed' | 'stopped' | 'fault';
+  taskProgress?: number;
+  zone?: StageZoneKind | null;
+  ntConnected?: boolean;
+  pose?: PoseSample | null;
+  health?: RobotHealth | null;
+  yieldState?: RobotYieldState | null;
+  fault?: string | null;
+}
+
+export interface MultiDsHubTerminal {
+  terminalId: string;
+  role: LanTerminalRole;
+  label: string;
+  channel: 'local' | 'lan';
+  remoteAddress: string;
+  connectedAtMs: number;
+  lastHeartbeatMs: number;
+  lastHeartbeatAtMs: number;
+  rttMs: number | null;
+  permissions: LanTerminalPermissions;
+}
+
+export interface MultiDsHubAlert {
+  id: string;
+  code: string;
+  lanCode: LanAlertCode;
+  severity: 'info' | 'warning' | 'critical';
+  message: string;
+  team?: RobotId;
+  terminalId?: string;
+  role?: LanTerminalRole;
+  createdAtMs: number;
+  updatedAtMs: number;
+  active: boolean;
+  source: 'hub' | 'master';
+}
+
+export interface MultiDsHubEstopAudit {
+  seq: number;
+  requestId: string;
+  atMs: number;
+  triggeredAtMs: number;
+  terminalId: string;
+  role: LanTerminalRole;
+  label: string;
+  reason: string | null;
+}
+
+export interface MultiDsHubSnapshot {
+  serverTimeMs: number;
+  backendId: string;
+  platform: 'roborio' | 'systemcore' | 'mixed';
+  terminals: MultiDsHubTerminal[];
+  alerts: MultiDsHubAlert[];
+  safety: {
+    globalEstopActive: boolean;
+    estopLatchedTeams: RobotId[];
+    autoResumeBlocked: boolean;
+    estopTriggerCount: number;
+    lastEstopBy: MultiDsHubEstopAudit | null;
+    masterConnected: boolean;
+    masterTerminalId: string | null;
+    masterGraceExpired: boolean;
+    graceMs: number;
+    singleStopEnabled: boolean;
+    singleStoppedTeams: RobotId[];
+  };
+}
 
 export type MultiDsCommand =
   | { type: 'enable'; team: number }
@@ -14,46 +128,77 @@ export type MultiDsCommand =
   | { type: 'clearEstop'; team: number }
   | { type: 'enableAll' }
   | { type: 'disableAll' }
-  | { type: 'estopAll' };
+  | { type: 'estopAll'; reason?: string }
+  | { type: 'clearEstopAll'; confirmed: true }
+  | { type: 'stopRobot'; team: number; reason?: string }
+  | { type: 'clearSingleStop'; team: number; confirmed: true }
+  | { type: 'publishProgress'; progress?: MultiDsProgressUpdate; robots?: MultiDsRobotTaskUpdate[] }
+  | { type: 'subscribe' }
+  | { type: 'uiPing' };
 
 export interface MultiDsState {
   connected: boolean;
   robots: Map<number, MultiDsRobotStatus>;
+  hubSnapshot: MultiDsHubSnapshot | null;
 }
 
-export function useMultiDs(): MultiDsState & { send: (cmd: MultiDsCommand) => void } {
+export function useMultiDs(opts?: {
+  enabled?: boolean;
+  port?: number;
+}): MultiDsState & { send: (cmd: MultiDsCommand) => void } {
+  const enabled = opts?.enabled ?? true;
+  const port = opts?.port ?? MULTI_DS_CONTROL_PORT;
   const [connected, setConnected] = useState(false);
   const [robots, setRobots] = useState<Map<number, MultiDsRobotStatus>>(new Map());
+  const [hubSnapshot, setHubSnapshot] = useState<MultiDsHubSnapshot | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
-  /** CONNECTING 期间发出的命令缓存（急停绝不能因重连窗口被静默丢弃），onopen 时补发 */
+  /** CONNECTING 期间发出的停向命令缓存（急停绝不能因重连窗口被静默丢弃），onopen 时补发 */
   const pendingRef = useRef<MultiDsCommand[]>([]);
 
   useEffect(() => {
+    if (!enabled) {
+      setConnected(false);
+      setRobots(new Map());
+      setHubSnapshot(null);
+      wsRef.current?.close();
+      wsRef.current = null;
+      return;
+    }
+
     let stopped = false;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let unsubPing: (() => void) | null = null;
 
     const connect = (): void => {
       if (stopped) return;
-      const ws = new WebSocket(`ws://127.0.0.1:${MULTI_DS_CONTROL_PORT}`);
+      const ws = new WebSocket(`ws://127.0.0.1:${port}`);
       wsRef.current = ws;
 
       ws.onopen = () => {
         if (wsRef.current !== ws) return; // StrictMode/Fast Refresh 的旧 socket 迟到事件
         setConnected(true);
-        const send = (m: MultiDsControl): void => ws.send(JSON.stringify(m));
-        send({ type: 'uiPing' });
-        for (const cmd of pendingRef.current.splice(0)) send(cmd);
+        const sendRaw = (m: MultiDsCommand): void => {
+          if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m));
+        };
+        sendRaw({ type: 'uiPing' });
+        sendRaw({ type: 'subscribe' });
+        for (const cmd of pendingRef.current.splice(0)) sendRaw(cmd);
         // uiPing 走 Worker 节拍（每 5 拍 = 500ms）：后台标签不再因节流误触发宽限期全停
-        unsubPing = subscribeTicks(5, () => send({ type: 'uiPing' }));
+        unsubPing = subscribeTicks(5, () => sendRaw({ type: 'uiPing' }));
       };
       ws.onmessage = (ev: MessageEvent) => {
         if (wsRef.current !== ws) return;
         if (typeof ev.data !== 'string') return;
         try {
-          const msg = JSON.parse(ev.data) as { type?: string; robots?: MultiDsRobotStatus[] };
+          const msg = JSON.parse(ev.data) as {
+            type?: string;
+            robots?: MultiDsRobotStatus[];
+            snapshot?: MultiDsHubSnapshot;
+          };
           if (msg.type === 'status' && Array.isArray(msg.robots)) {
             setRobots(new Map(msg.robots.map((r) => [r.team, r])));
+          } else if (msg.type === 'hubSnapshot' && msg.snapshot && typeof msg.snapshot === 'object') {
+            setHubSnapshot(msg.snapshot);
           }
         } catch {
           // 忽略坏帧
@@ -63,6 +208,7 @@ export function useMultiDs(): MultiDsState & { send: (cmd: MultiDsCommand) => vo
         if (wsRef.current !== ws) return;
         setConnected(false);
         setRobots(new Map()); // 断连后清空快照，避免显示过期的"运动中"
+        setHubSnapshot(null);
         unsubPing?.();
         unsubPing = null;
         wsRef.current = null;
@@ -78,9 +224,9 @@ export function useMultiDs(): MultiDsState & { send: (cmd: MultiDsCommand) => vo
       unsubPing?.();
       wsRef.current?.close();
     };
-  }, []);
+  }, [enabled, port]);
 
-  const send = (cmd: MultiDsCommand): void => {
+  const send = useCallback((cmd: MultiDsCommand): void => {
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify(cmd));
@@ -88,14 +234,21 @@ export function useMultiDs(): MultiDsState & { send: (cmd: MultiDsCommand) => vo
     }
     // 未连接（含重连窗口）：只有停向命令值得缓存补发；使能类缓存补发会造成
     // "multi-DS 晚启动 → 已装填的机器人无人操作突然开动"的反安全延迟自启动，直接丢弃
-    const stopDirected = cmd.type.startsWith('estop') || cmd.type.startsWith('disable') || cmd.type === 'clearEstop';
+    const stopDirected =
+      cmd.type === 'estop' ||
+      cmd.type === 'estopAll' ||
+      cmd.type === 'disable' ||
+      cmd.type === 'disableAll' ||
+      cmd.type === 'clearEstop' ||
+      cmd.type === 'clearEstopAll' ||
+      cmd.type === 'stopRobot';
     if (!stopDirected) return;
     pendingRef.current = pendingRef.current.filter(
       (c) => c.type !== cmd.type || ('team' in c && 'team' in cmd && c.team !== cmd.team),
     );
     pendingRef.current.push(cmd);
     if (pendingRef.current.length > 32) pendingRef.current.shift();
-  };
+  }, []);
 
-  return { connected, robots, send };
+  return { connected, robots, hubSnapshot, send };
 }

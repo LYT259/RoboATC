@@ -1134,3 +1134,53 @@ svg.radar-stage.zone-tool-polygon {
     animation: none !important;
   }
 }
+
+/* ---- 5900 局域网多机位连接条与巡边错误提示 ---- */
+.atc-lan-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-panel);
+  font-size: 12px;
+}
+
+.atc-lan-input {
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+.atc-lan-input.url {
+  width: 210px;
+}
+
+.atc-lan-input.token {
+  width: 145px;
+}
+
+.atc-lan-btn {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 11.5px;
+}
+
+.atc-lan-err {
+  color: var(--bad);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.atc-perim-error {
+  border-color: var(--bad-border);
+  background: var(--bad-soft);
+  color: var(--bad);
+}
