@@ -1,0 +1,13 @@
+{
+  "description": "Team 8810 Stage 1 bench test over Ethernet / OM5P LAN (10.88.10.5 -> 10.88.10.2)",
+  "robots": [
+    {
+      "team": 8810,
+      "localAddress": "10.88.10.5",
+      "robotAddress": "10.88.10.2",
+      "controlPort": 1110,
+      "robotPort": 1110,
+      "statusPort": 1150
+    }
+  ]
+}
