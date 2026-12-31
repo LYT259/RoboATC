@@ -5,7 +5,7 @@
  *  1. 严格单任务互斥（一次物理只连一台 Radio，杜绝并发抢网卡/刷坏设备）；
  *  2. 统一管理有线口临时 IP 别名挂载与 `finally` 自动清理；
  *  3. 自动脱敏所有日志消息中的管理员/Wi-Fi 密码；
- *  4. 驱动 4 款 Radio 的分步进度、取消信号与实时 SSE 推送。
+ *  4. 驱动 5 类 Radio（OM5P / VH-109 / WCP V2 全球版 / WCP V2 中国区版 / Cudy TR1200）的分步进度、取消信号与实时 SSE 推送。
  */
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -45,7 +45,7 @@ function buildInitialSteps(model: RadioModelId, op: RadioOperation): JobStep[] {
 }
 
 function collectSecrets(req: RadioFlashRequest): Array<string | undefined> {
-  if (req.model === 'vh109' || req.model === 'wcp-v2') {
+  if (req.model === 'vh109' || req.model === 'wcp-v2' || req.model === 'wcp-v2-cn') {
     return [req.wpaKey6, req.wpaKey24];
   }
   if (req.model === 'cudy-tr1200') {
@@ -63,7 +63,7 @@ function desiredAliasIpsFor(req: RadioFlashRequest): string[] {
     return [];
   }
   const subnet = teamToSubnet(req.teamNumber);
-  if (req.model === 'vh109' || req.model === 'wcp-v2') {
+  if (req.model === 'vh109' || req.model === 'wcp-v2' || req.model === 'wcp-v2-cn') {
     return ['192.168.69.2', subnet.hostAliasIp];
   }
   if (req.model === 'cudy-tr1200') {
@@ -222,7 +222,7 @@ export class RadioJobRunner extends EventEmitter {
         rebootTimeoutMs: this.opts.rebootTimeoutMs,
       };
 
-      if (req.model === 'vh109' || req.model === 'wcp-v2') {
+      if (req.model === 'vh109' || req.model === 'wcp-v2' || req.model === 'wcp-v2-cn') {
         const res = await runVividFlashJob(req, ctx);
         job.verifiedReachable = res.verifiedReachable;
         job.appliedRadioModelLabel = res.appliedRadioModelLabel;

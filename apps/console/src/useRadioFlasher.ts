@@ -33,11 +33,16 @@ export interface NetworkInterfaceItem {
   up: boolean;
 }
 
+export type Om5pSubModel = 'OM5P-AN' | 'OM5P-AC' | 'OM5P-AC-v2';
+export type VividPrimaryBand = '6GHz' | '5GHz';
+
 export interface DetectedRadio {
   model: RadioModelId;
   host: string;
   confidence: 'verified' | 'heuristic';
   hardwareLabel: string;
+  region?: 'CN' | 'GLOBAL';
+  om5pSubModel?: Om5pSubModel;
   firmwareVersion?: string;
   currentTeam?: number;
   currentMode?: string;
@@ -53,7 +58,7 @@ export interface FirmwareInspectResult {
   sha256: string;
   expectedSha256Match: boolean | null;
   detectedModel: RadioModelId | null;
-  detectedSubModel?: 'OM5P-AN' | 'OM5P-AC' | null;
+  detectedSubModel?: Om5pSubModel | null;
   modelCompatible: boolean;
   warnings: string[];
   errors: string[];
@@ -282,7 +287,7 @@ export function useRadioFlasher(opts: {
   const inspectFirmware = useCallback(
     async (params: {
       targetModel: RadioModelId;
-      targetOm5pSubModel?: 'OM5P-AN' | 'OM5P-AC';
+      targetOm5pSubModel?: Om5pSubModel;
       filePath?: string;
       fileName?: string;
       fileBase64?: string;
@@ -364,12 +369,12 @@ export function useRadioFlasher(opts: {
   }, []);
 
   const selectMockModel = useCallback(
-    async (model: RadioModelId, cudyRequireDhcpBounce = false) => {
+    async (model: RadioModelId, cudyRequireDhcpBounce = false, om5pSubModel?: Om5pSubModel) => {
       try {
         const r = await fetch(`${baseUrl.current}/api/mock/select`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ model, cudyRequireDhcpBounce }),
+          body: JSON.stringify({ model, cudyRequireDhcpBounce, om5pSubModel }),
         });
         if (r.ok) {
           await pollHealth();

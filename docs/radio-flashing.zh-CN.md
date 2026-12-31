@@ -6,13 +6,14 @@ RoboATC 在左侧工具栏与每台机器人卡片中内置了单台 **Radio 一
 
 > **安全联锁**：只要演出正在准备/运行，或机队中任意机器人处于使能态，所有刷写与固件升级按钮都会被硬性锁定。
 
-## 支持的四款 Radio
+## 支持的五类 Radio（含全部白色 OM5P 子型号与 WCP V2 双区域版）
 
 | 机型 | 标识 | 默认管理地址 | 一键配网能力 | 固件升级能力 |
 |---|---|---|---|---|
-| **OpenMesh OM5P**（白色老款 `OM5P-AN` / `OM5P-AC`） | `om5p` | `192.168.1.1` / `10.TE.AM.1` | 干净自研 OpenWrt UCI 自动配置（2.4G AP / 5G AP / Bridge、4 Mbps 限速） | 已刷 OpenWrt 在线 `.bin` 升级（带 AN/AC 防呆）；裸机 Bootloader 支持调用本机外部 `ap51-flash`（绝不内置 GPL 源码） |
-| **Vivid-Hosting VH-109**（黑色新款 Wi-Fi 6E V1/V1.5） | `vh109` | `192.168.69.1` / `radio.local` | 官方 HTTP REST API 一键写队号、模式与 WPA3/WPA 密码 | `.img.enc` 上传 + 自动 SHA-256 核验 + **V1/V2 硬件指纹硬防呆** |
-| **WCP Robot Radio V2**（`WCP-2212`，宽压/全千兆/PoE） | `wcp-v2` | `192.168.69.1` / `radio.local` | 官方 Vivid-Hosting REST API + V2 硬件识别 | `.img.enc` 上传 + 自动 SHA-256 核验 + **V1/V2 硬件指纹硬防呆** |
+| **OpenMesh OM5P**（白色老款：`OM5P-AN` 单射频 802.11n / `OM5P-AC v1` 双射频 802.11ac / `OM5P-AC v2` 签名 U-Boot） | `om5p` | `192.168.1.1` / `10.TE.AM.1` | 干净自研 OpenWrt UCI 自动配置（2.4G AP / 5G AP / Bridge、4 Mbps 限速，精准区分 `radio0` 单射频与 `radio0/radio1` 双射频） | 已刷 OpenWrt 在线 `.bin` 升级（三向 `AN / AC v1 / AC v2` 硬防呆）；裸机 Bootloader 支持调用本机外部 `ap51-flash`（绝不内置 GPL 源码） |
+| **Vivid-Hosting VH-109**（黑色新款 Wi-Fi 6E V1/V1.5） | `vh109` | `192.168.69.1` / `radio.local` | 官方 HTTP REST API 一键写队号、模式与 6 GHz WPA3 / 2.4 GHz 密码 | `.img.enc` 上传 + 自动 SHA-256 核验 + **三向硬件指纹硬防呆** |
+| **WCP Robot Radio V2 全球版**（`WCP-2212`，非中国区） | `wcp-v2` | `192.168.69.1` / `radio.local` | 官方 Vivid-Hosting REST API，支持 `6 GHz` / `5 GHz` + 可选 `2.4 GHz`、宽压千兆 PoE | `.img.enc` 上传 + 自动 SHA-256 核验 + **三向硬件指纹硬防呆** |
+| **WCP Robot Radio V2 中国区版**（`WCP-2806`，中国区合规） | `wcp-v2-cn` | `192.168.69.1` / `radio.local` | 官方 Vivid-Hosting REST API，默认锁定 **5 GHz**（合法非 DFS 信道 `36–48`、`149–165`）+ `2.4 GHz` 并禁用 6 GHz；赴海外赛区（如 FIRST Championship）提供官方临时解锁 6 GHz 开关 | `.img.enc` 上传 + 自动 SHA-256 核验 + **硬拦 WCP-2212 全球版专属与 VH-109 固件**（兼容 WCP-2806 专属及通用 V2 固件） |
 | **Cudy AC1200**（橙红色便携路由，型号 `TR1200`） | `cudy-tr1200` | `192.168.10.1` → `10.TE.AM.1` | 自动 LuCI 流水线：管理员密码、Wireless Router、关自动更新、WAN DHCP、5G SSID（`组别-队号`）、LAN `10.TE.AM.1`、按 `00:80:2F` 自动识别 roboRIO 绑定 `10.TE.AM.2`、不生效自动重开 DHCP | 本地 `.bin` 固件上传 + SHA-256 |
 
 ## 队号 → 网段规则（兼容 1–5 位队号）
@@ -45,6 +46,6 @@ RoboATC 在左侧工具栏与每台机器人卡片中内置了单台 **Radio 一
 ## 本地开发与无真机模拟
 
 ```bash
-npm run radio:mock   # 启动 127.0.0.1:5898 + 内置四款 Radio 协议模拟器
+npm run radio:mock   # 启动 127.0.0.1:5898 + 内置五类 Radio 协议模拟器
 npm run radio        # 启动 127.0.0.1:5898 真机模式
 ```

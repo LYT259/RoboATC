@@ -27,7 +27,7 @@ import type {
   RadioFlashRequest,
   RadioModelId,
 } from './types.ts';
-import { RADIO_CATALOG, VIVID_6GHZ_CHANNELS } from './types.ts';
+import { RADIO_CATALOG, VIVID_5GHZ_CHANNELS, VIVID_6GHZ_CHANNELS } from './types.ts';
 
 export interface RadioServerOptions {
   port?: number;
@@ -44,7 +44,7 @@ export interface RadioServerHandle {
   close(): Promise<void>;
 }
 
-const VALID_MODELS: readonly RadioModelId[] = ['om5p', 'vh109', 'wcp-v2', 'cudy-tr1200'];
+const VALID_MODELS: readonly RadioModelId[] = ['om5p', 'vh109', 'wcp-v2', 'wcp-v2-cn', 'cudy-tr1200'];
 
 function isLocalOrigin(origin: string | undefined): boolean {
   if (!origin) return true;
@@ -158,6 +158,7 @@ export async function startRadioFlasherServer(
         sendJson(200, {
           models: RADIO_CATALOG,
           vividChannels: VIVID_6GHZ_CHANNELS,
+          vivid5GhzChannels: VIVID_5GHZ_CHANNELS,
           niRoboRioOuis: NI_ROBORIO_OUIS,
         });
         return;
@@ -224,7 +225,9 @@ export async function startRadioFlasherServer(
           filePath,
           targetModel,
           targetOm5pSubModel:
-            body.targetOm5pSubModel === 'OM5P-AN' || body.targetOm5pSubModel === 'OM5P-AC'
+            body.targetOm5pSubModel === 'OM5P-AN' ||
+            body.targetOm5pSubModel === 'OM5P-AC' ||
+            body.targetOm5pSubModel === 'OM5P-AC-v2'
               ? (body.targetOm5pSubModel as Om5pSubModel)
               : undefined,
           expectedSha256: typeof body.expectedSha256 === 'string' ? body.expectedSha256 : undefined,
@@ -356,6 +359,13 @@ export async function startRadioFlasherServer(
           return;
         }
         mockRadio.setActiveModel(model);
+        if (
+          body.om5pSubModel === 'OM5P-AN' ||
+          body.om5pSubModel === 'OM5P-AC' ||
+          body.om5pSubModel === 'OM5P-AC-v2'
+        ) {
+          mockRadio.state.om5pSubModel = body.om5pSubModel;
+        }
         if (typeof body.cudyRequireDhcpBounce === 'boolean') {
           mockRadio.state.cudyRequireDhcpBounce = body.cudyRequireDhcpBounce;
           mockRadio.state.cudyDhcpBounceCount = 0;
@@ -363,6 +373,7 @@ export async function startRadioFlasherServer(
         sendJson(200, {
           ok: true,
           activeMockModel: mockRadio.state.activeModel,
+          om5pSubModel: mockRadio.state.om5pSubModel,
           mockTargetUrl: mockRadio.url,
         });
         return;

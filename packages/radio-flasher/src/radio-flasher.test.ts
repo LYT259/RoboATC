@@ -89,19 +89,25 @@ describe('@roboatc/radio-flasher — pure math, guards & netAlias safety', () =>
     assert.equal(isRoboRioDevice('AA:BB:CC:11:22:33', 'roboRIO-8810-FRC'), true);
   });
 
-  it('firmware pre-check enforces SHA-256, extension, and strict V1/V2 & OM5P-AN/AC mismatch rejection', async () => {
+  it('firmware pre-check enforces SHA-256, extension, and strict V1/V2-Global/V2-CN & OM5P-AN/AC/AC-v2 mismatch rejection', async () => {
     const dir = mkdtempSync(join(os.tmpdir(), 'roboatc-rf-test-'));
     try {
       const vh109Path = join(dir, 'VH-109_2.0.1.img.enc');
       const wcpV2Path = join(dir, 'WCP-2212_Radio_V2_2.1.0.img.enc');
+      const wcpV2CnPath = join(dir, 'WCP-2806_Radio_V2_CN_2.1.0.img.enc');
+      const wcpV2UnifiedPath = join(dir, 'Radio_V2_2.3.0.img.enc');
       const om5pAcPath = join(dir, 'openwrt-om5p-ac-frc.bin');
+      const om5pAcV2Path = join(dir, 'openwrt-om5p-ac-v2-frc.bin');
       const emptyPath = join(dir, 'VH-109_empty.img.enc');
       const payload = Buffer.from('mock-encrypted-firmware-image-2026');
       const sha = createHash('sha256').update(payload).digest('hex');
 
       writeFileSync(vh109Path, payload);
       writeFileSync(wcpV2Path, payload);
+      writeFileSync(wcpV2CnPath, payload);
+      writeFileSync(wcpV2UnifiedPath, payload);
       writeFileSync(om5pAcPath, payload);
+      writeFileSync(om5pAcV2Path, payload);
       writeFileSync(emptyPath, Buffer.alloc(0));
 
       const okVh = await inspectFirmwareFile({
@@ -113,7 +119,7 @@ describe('@roboatc/radio-flasher — pure math, guards & netAlias safety', () =>
       assert.equal(okVh.expectedSha256Match, true);
       assert.equal(okVh.errors.length, 0);
 
-      // 硬拦：把 VH-109 V1 镜像选给 WCP V2
+      // 硬拦：把 VH-109 V1 镜像选给 WCP V2 全球版或中国区版
       const v1OnV2 = await inspectFirmwareFile({
         filePath: vh109Path,
         targetModel: 'wcp-v2',
@@ -122,6 +128,13 @@ describe('@roboatc/radio-flasher — pure math, guards & netAlias safety', () =>
       assert.equal(v1OnV2.modelCompatible, false);
       assert.ok(v1OnV2.errors.some((e) => e.includes('固件型号不匹配')));
 
+      const v1OnV2Cn = await inspectFirmwareFile({
+        filePath: vh109Path,
+        targetModel: 'wcp-v2-cn',
+      });
+      assert.equal(v1OnV2Cn.modelCompatible, false);
+      assert.ok(v1OnV2Cn.errors.some((e) => e.includes('固件型号不匹配')));
+
       // 硬拦：把 WCP V2 镜像选给 VH-109
       const v2OnV1 = await inspectFirmwareFile({
         filePath: wcpV2Path,
@@ -129,6 +142,30 @@ describe('@roboatc/radio-flasher — pure math, guards & netAlias safety', () =>
       });
       assert.equal(v2OnV1.modelCompatible, false);
       assert.ok(v2OnV1.errors.some((e) => e.includes('固件型号不匹配')));
+
+      // 硬拦：WCP-2212 全球版专属固件选给 WCP-2806 中国区版（以及反向）
+      const globalOnCn = await inspectFirmwareFile({
+        filePath: wcpV2Path,
+        targetModel: 'wcp-v2-cn',
+      });
+      assert.equal(globalOnCn.modelCompatible, false);
+      assert.ok(globalOnCn.errors.some((e) => e.includes('固件型号不匹配')));
+
+      const cnOnGlobal = await inspectFirmwareFile({
+        filePath: wcpV2CnPath,
+        targetModel: 'wcp-v2',
+      });
+      assert.equal(cnOnGlobal.modelCompatible, false);
+      assert.ok(cnOnGlobal.errors.some((e) => e.includes('固件型号不匹配')));
+
+      // 允许：通用合并版 V2 固件兼容 WCP-2212 与 WCP-2806，但硬拦 VH-109
+      const uniOnGlobal = await inspectFirmwareFile({ filePath: wcpV2UnifiedPath, targetModel: 'wcp-v2' });
+      assert.equal(uniOnGlobal.modelCompatible, true);
+      const uniOnCn = await inspectFirmwareFile({ filePath: wcpV2UnifiedPath, targetModel: 'wcp-v2-cn' });
+      assert.equal(uniOnCn.modelCompatible, true);
+      assert.ok(uniOnCn.warnings.some((w) => w.includes('WCP-2806')));
+      const uniOnVh = await inspectFirmwareFile({ filePath: wcpV2UnifiedPath, targetModel: 'vh109' });
+      assert.equal(uniOnVh.modelCompatible, false);
 
       // 硬拦：SHA-256 篡改
       const badSha = await inspectFirmwareFile({
@@ -139,7 +176,7 @@ describe('@roboatc/radio-flasher — pure math, guards & netAlias safety', () =>
       assert.equal(badSha.expectedSha256Match, false);
       assert.ok(badSha.errors.some((e) => e.includes('SHA-256 校验不匹配')));
 
-      // 硬拦：OM5P-AC 镜像选给 OM5P-AN
+      // 硬拦：OM5P 三子型号互相防呆（OM5P-AN vs OM5P-AC v1 vs OM5P-AC v2）
       const acOnAn = await inspectFirmwareFile({
         filePath: om5pAcPath,
         targetModel: 'om5p',
@@ -147,6 +184,30 @@ describe('@roboatc/radio-flasher — pure math, guards & netAlias safety', () =>
       });
       assert.equal(acOnAn.modelCompatible, false);
       assert.ok(acOnAn.errors.some((e) => e.includes('OM5P 子型号不匹配')));
+
+      const acV1OnAcV2 = await inspectFirmwareFile({
+        filePath: om5pAcPath,
+        targetModel: 'om5p',
+        targetOm5pSubModel: 'OM5P-AC-v2',
+      });
+      assert.equal(acV1OnAcV2.modelCompatible, false);
+      assert.ok(acV1OnAcV2.errors.some((e) => e.includes('OM5P 子型号不匹配')));
+
+      const acV2OnAcV1 = await inspectFirmwareFile({
+        filePath: om5pAcV2Path,
+        targetModel: 'om5p',
+        targetOm5pSubModel: 'OM5P-AC',
+      });
+      assert.equal(acV2OnAcV1.modelCompatible, false);
+      assert.ok(acV2OnAcV1.errors.some((e) => e.includes('OM5P 子型号不匹配')));
+
+      const acV2Ok = await inspectFirmwareFile({
+        filePath: om5pAcV2Path,
+        targetModel: 'om5p',
+        targetOm5pSubModel: 'OM5P-AC-v2',
+      });
+      assert.equal(acV2Ok.modelCompatible, true);
+      assert.equal(acV2Ok.detectedSubModel, 'OM5P-AC-v2');
 
       // 硬拦：0 字节文件
       const empty = await inspectFirmwareFile({ filePath: emptyPath, targetModel: 'vh109' });
@@ -202,7 +263,7 @@ describe('@roboatc/radio-flasher — pure math, guards & netAlias safety', () =>
     const clean = redactSecrets('key=SuperSecret99 admin=10231023', ['SuperSecret99', '10231023']);
     assert.equal(clean, 'key=*** admin=***');
 
-    const uci = generateOm5pUciScript({
+    const uciAc = generateOm5pUciScript({
       model: 'om5p',
       operation: 'configure',
       teamNumber: 8810,
@@ -211,15 +272,41 @@ describe('@roboatc/radio-flasher — pure math, guards & netAlias safety', () =>
       wpaKey: 'Team8810Pass',
       bandwidthLimit4Mbps: true,
     });
-    assert.equal(uci.radioIp, '10.88.10.1');
-    assert.equal(uci.ssid, '8810');
-    assert.ok(uci.commands.some((c) => c.includes("network.lan.ipaddr='10.88.10.1'")));
-    assert.ok(uci.commands.some((c) => c.includes("device='radio1'")));
-    assert.ok(uci.commands.some((c) => c.includes("qos.wan.upload='4096'")));
+    assert.equal(uciAc.radioIp, '10.88.10.1');
+    assert.equal(uciAc.ssid, '8810');
+    assert.ok(uciAc.commands.some((c) => c.includes("network.lan.ipaddr='10.88.10.1'")));
+    assert.ok(uciAc.commands.some((c) => c.includes("device='radio1'")));
+    assert.ok(uciAc.commands.some((c) => c.includes("qos.wan.upload='4096'")));
+
+    // OM5P-AN 为单射频芯片（仅 radio0 + hwmode='11a'），不可生成 radio1
+    const uciAn = generateOm5pUciScript({
+      model: 'om5p',
+      operation: 'configure',
+      teamNumber: 8810,
+      subModel: 'OM5P-AN',
+      om5pMode: 'ap5',
+      wpaKey: 'Team8810Pass',
+      bandwidthLimit4Mbps: true,
+    });
+    assert.ok(uciAn.commands.some((c) => c.includes("device='radio0'")));
+    assert.ok(uciAn.commands.some((c) => c.includes("wireless.radio0.hwmode='11a'")));
+    assert.equal(uciAn.commands.some((c) => c.includes('radio1')), false);
+
+    // OM5P-AC-v2 为双射频芯片，5 GHz 走 radio1
+    const uciAcV2 = generateOm5pUciScript({
+      model: 'om5p',
+      operation: 'configure',
+      teamNumber: 8810,
+      subModel: 'OM5P-AC-v2',
+      om5pMode: 'ap5',
+      wpaKey: 'Team8810Pass',
+      bandwidthLimit4Mbps: true,
+    });
+    assert.ok(uciAcV2.commands.some((c) => c.includes("device='radio1'")));
   });
 });
 
-describe('@roboatc/radio-flasher — end-to-end 4-radio mock pipeline & HTTP/SSE API', () => {
+describe('@roboatc/radio-flasher — end-to-end 5-variant mock pipeline & HTTP/SSE API', () => {
   let mockRadio: MockRadioServerHandle;
   let fwDir: string;
 
@@ -337,6 +424,90 @@ describe('@roboatc/radio-flasher — end-to-end 4-radio mock pipeline & HTTP/SSE
     assert.equal(apDone.computedSubnet.radioIp, '10.122.88.1');
   });
 
+  it('2b) WCP Robot Radio V2 China (WCP-2806): detects CN SKU, defaults to 5 GHz, blocks locked 6 GHz, supports overseas unlock & CN firmware guard', async () => {
+    mockRadio.setActiveModel('wcp-v2-cn');
+    const detected = await detectConnectedRadio({ targetHost: mockRadio.url });
+    assert.ok(detected);
+    assert.equal(detected.model, 'wcp-v2-cn');
+    assert.equal(detected.region, 'CN');
+
+    const runner = new RadioJobRunner({ pollIntervalMs: 20, rebootTimeoutMs: 3000 });
+
+    // 1) 未勾选海外临时解锁时请求 6 GHz → 必须触发中国区法规硬拦
+    const blocked6g = runner.startJob({
+      model: 'wcp-v2-cn',
+      operation: 'configure',
+      teamNumber: 8810,
+      targetHost: mockRadio.url,
+      vividMode: 'TEAM_ROBOT_RADIO',
+      vividBand: '6GHz',
+      wpaKey6: 'ChinaKey2026',
+    });
+    const blocked6gDone = await waitJobDone(runner, blocked6g.id);
+    assert.equal(blocked6gDone.state, 'failed');
+    assert.ok(blocked6gDone.error?.includes('中国区法规拦截'));
+
+    // 2) 合法中国区 5 GHz AP 模式（信道 149）→ 成功
+    const cn5gAp = runner.startJob({
+      model: 'wcp-v2-cn',
+      operation: 'configure',
+      teamNumber: 8810,
+      targetHost: mockRadio.url,
+      vividMode: 'TEAM_ACCESS_POINT',
+      vividBand: '5GHz',
+      wpaKey6: 'China5GKey26',
+      channel: 149,
+    });
+    const cn5gApDone = await waitJobDone(runner, cn5gAp.id);
+    assert.equal(cn5gApDone.state, 'succeeded');
+    assert.equal(mockRadio.state.vividBand, '5GHz');
+    assert.equal(mockRadio.state.vividChannel, 149);
+
+    // 3) 赴海外赛区（如 FIRST Championship）显式勾选 cnTempUnlock6Ghz 后允许 6 GHz
+    const overseasJob = runner.startJob({
+      model: 'wcp-v2-cn',
+      operation: 'configure',
+      teamNumber: 8810,
+      targetHost: mockRadio.url,
+      vividMode: 'TEAM_ROBOT_RADIO',
+      vividBand: '6GHz',
+      cnTempUnlock6Ghz: true,
+      wpaKey6: 'Worlds6G2026',
+    });
+    const overseasDone = await waitJobDone(runner, overseasJob.id);
+    assert.equal(overseasDone.state, 'succeeded');
+    assert.equal(mockRadio.state.vividBand, '6GHz');
+
+    // 4) 把 WCP-2212 全球版固件刷给 WCP-2806 → 硬拦；刷 WCP-2806 专属或通用 V2 固件 → 成功
+    const globalFw = join(fwDir, 'WCP-2212_Global_2.3.0.img.enc');
+    writeFileSync(globalFw, Buffer.from('wcp-2212-global-only'));
+    const badFwJob = runner.startJob({
+      model: 'wcp-v2-cn',
+      operation: 'firmware',
+      teamNumber: 8810,
+      targetHost: mockRadio.url,
+      firmwarePath: globalFw,
+    });
+    const badFwDone = await waitJobDone(runner, badFwJob.id);
+    assert.equal(badFwDone.state, 'failed');
+    assert.ok(badFwDone.error?.includes('固件型号不匹配'));
+
+    const cnFw = join(fwDir, 'WCP-2806_CN_2.3.1.img.enc');
+    const cnBytes = Buffer.from('wcp-2806-cn-encrypted-image');
+    writeFileSync(cnFw, cnBytes);
+    const okFwJob = runner.startJob({
+      model: 'wcp-v2-cn',
+      operation: 'firmware',
+      teamNumber: 8810,
+      targetHost: mockRadio.url,
+      firmwarePath: cnFw,
+      expectedSha256: createHash('sha256').update(cnBytes).digest('hex'),
+    });
+    const okFwDone = await waitJobDone(runner, okFwJob.id);
+    assert.equal(okFwDone.state, 'succeeded');
+    assert.ok(mockRadio.state.vividFirmware.includes('WCP-2806_CN_2.3.1.img.enc'));
+  });
+
   it('3) Cudy AC1200 (TR1200): 4-digit & 5-digit auto LuCI pipeline, NI 00:80:2F MAC binding, auto DHCP bounce recovery, and .bin flash', async () => {
     mockRadio.setActiveModel('cudy-tr1200');
     mockRadio.state.cudyAdminPassword = 'admin';
@@ -441,6 +612,38 @@ describe('@roboatc/radio-flasher — end-to-end 4-radio mock pipeline & HTTP/SSE
     const fwDone = await waitJobDone(runner, fwJob.id);
     assert.equal(fwDone.state, 'succeeded');
     assert.ok(mockRadio.state.om5pFirmwareVersion.includes('openwrt-om5p-ac-2026.bin'));
+
+    // OM5P-AC v2（签名 U-Boot）在线子型号硬拦 + 正确配置与升级
+    mockRadio.state.om5pSubModel = 'OM5P-AC-v2';
+    const detV2 = await detectConnectedRadio({ targetHost: mockRadio.url });
+    assert.equal(detV2?.om5pSubModel, 'OM5P-AC-v2');
+
+    // 在线设备是 OM5P-AC-v2，用户误选 OM5P-AC v1 刷写 → 必须在线硬拦
+    const badV1OnV2 = runner.startJob({
+      model: 'om5p',
+      operation: 'firmware',
+      teamNumber: 8810,
+      subModel: 'OM5P-AC',
+      targetHost: mockRadio.url,
+      firmwarePath: om5pFw,
+    });
+    const badV1OnV2Done = await waitJobDone(runner, badV1OnV2.id);
+    assert.equal(badV1OnV2Done.state, 'failed');
+    assert.ok(badV1OnV2Done.error?.includes('硬性防呆拦截'));
+
+    const om5pAcV2Fw = join(fwDir, 'openwrt-om5p-ac-v2-2026.bin');
+    writeFileSync(om5pAcV2Fw, Buffer.from('om5p-ac-v2-signed-image'));
+    const okV2FwJob = runner.startJob({
+      model: 'om5p',
+      operation: 'firmware',
+      teamNumber: 8810,
+      subModel: 'OM5P-AC-v2',
+      targetHost: mockRadio.url,
+      firmwarePath: om5pAcV2Fw,
+    });
+    const okV2FwDone = await waitJobDone(runner, okV2FwJob.id);
+    assert.equal(okV2FwDone.state, 'succeeded');
+    assert.ok(mockRadio.state.om5pFirmwareVersion.includes('openwrt-om5p-ac-v2-2026.bin'));
   });
 
   it('5) HTTP/SSE control server enforces localhost-only CORS, inspects firmware, switches mock models & streams job SSE', async () => {

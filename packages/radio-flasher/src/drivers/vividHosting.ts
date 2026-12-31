@@ -24,7 +24,7 @@ import type {
   DetectedRadioInfo,
   VividFlashRequest,
 } from '../types.ts';
-import { VIVID_6GHZ_CHANNELS } from '../types.ts';
+import { VIVID_5GHZ_CHANNELS, VIVID_6GHZ_CHANNELS } from '../types.ts';
 
 export interface DriverContext {
   signal: AbortSignal;
@@ -41,9 +41,10 @@ export interface DriverContext {
   rebootTimeoutMs?: number;
 }
 
-/** 从 Vivid-Hosting /status JSON 判断是 VH-109 V1/V1.5 还是 WCP Robot Radio V2 (WCP-2212) */
+/** 从 Vivid-Hosting /status JSON 判断是 VH-109 V1/V1.5、WCP V2 全球版 (WCP-2212) 还是中国区版 (WCP-2806) */
 export function classifyVividHardware(raw: Record<string, unknown>): {
-  model: 'vh109' | 'wcp-v2';
+  model: 'vh109' | 'wcp-v2' | 'wcp-v2-cn';
+  region: 'CN' | 'GLOBAL';
   hardwareLabel: string;
   firmwareVersion?: string;
   currentTeam?: number;
@@ -60,14 +61,25 @@ export function classifyVividHardware(raw: Record<string, unknown>): {
     raw.product,
     raw.board,
     raw.device,
+    raw.sku,
   ]
+    .filter((v): v is string => typeof v === 'string' && v.length > 0)
+    .join(' ');
+
+  const regionStr = [raw.region, raw.regulatoryDomain, raw.country, raw.countryCode]
     .filter((v): v is string => typeof v === 'string' && v.length > 0)
     .join(' ');
 
   const fwStr = [raw.version, raw.firmwareVersion, raw.firmware, raw.swVersion]
     .find((v): v is string => typeof v === 'string' && v.length > 0);
 
+  const isCnExplicit =
+    /wcp[-_ ]?2806|\bcn\b|china/i.test(`${hwStr} ${regionStr}`) ||
+    raw.sixGhzEnabled === false ||
+    raw.sixGhzDisabled === true;
+
   const isV2 =
+    isCnExplicit ||
     /wcp[-_ ]?2212|radio[-_ ]?v2|vh[-_ ]?109[-_ ]?v2|vivid[-_ ]?v2|\bv2(\.\d+)?\b/i.test(hwStr);
 
   const teamRaw = raw.teamNumber ?? raw.team;
@@ -87,11 +99,32 @@ export function classifyVividHardware(raw: Record<string, unknown>): {
 
   const ssid = typeof raw.ssid === 'string' ? raw.ssid : undefined;
 
+  if (isV2 && isCnExplicit) {
+    return {
+      model: 'wcp-v2-cn',
+      region: 'CN',
+      hardwareLabel: `WCP Robot Radio V2 China (${hwStr || 'WCP-2806'})`,
+      firmwareVersion: fwStr,
+      currentTeam,
+      currentMode,
+      ssid,
+    };
+  }
+  if (isV2) {
+    return {
+      model: 'wcp-v2',
+      region: 'GLOBAL',
+      hardwareLabel: `WCP Robot Radio V2 Global (${hwStr || 'WCP-2212'})`,
+      firmwareVersion: fwStr,
+      currentTeam,
+      currentMode,
+      ssid,
+    };
+  }
   return {
-    model: isV2 ? 'wcp-v2' : 'vh109',
-    hardwareLabel: isV2
-      ? `WCP Robot Radio V2 (${hwStr || 'WCP-2212'})`
-      : `Vivid-Hosting VH-109 (${hwStr || 'V1/V1.5'})`,
+    model: 'vh109',
+    region: 'GLOBAL',
+    hardwareLabel: `Vivid-Hosting VH-109 (${hwStr || 'V1/V1.5'})`,
     firmwareVersion: fwStr,
     currentTeam,
     currentMode,
@@ -129,6 +162,7 @@ export async function probeVividHost(
     const info = classifyVividHardware(obj);
     return {
       model: info.model,
+      region: info.region,
       host: base,
       confidence: 'verified',
       hardwareLabel: info.hardwareLabel,
@@ -184,8 +218,15 @@ export async function runVividFlashJob(
   const subnet = teamToSubnet(req.teamNumber);
   const candidates = buildVividCandidates(req, subnet.radioIp);
 
+  const modelTitle =
+    req.model === 'wcp-v2-cn'
+      ? 'WCP V2 中国区版 (WCP-2806)'
+      : req.model === 'wcp-v2'
+        ? 'WCP V2 全球版 (WCP-2212)'
+        : 'VH-109';
+
   // ---- Step 1: 探测设备 ----
-  ctx.stepStart('probe', `正在探测 ${req.model === 'wcp-v2' ? 'WCP V2' : 'VH-109'} 管理接口…`);
+  ctx.stepStart('probe', `正在探测 ${modelTitle} 管理接口…`);
   ctx.setProgress(20);
   let detected: DetectedRadioInfo | null = null;
   for (const cand of candidates) {
@@ -222,10 +263,10 @@ export async function runVividFlashJob(
     }
   }
 
-  // 硬件型号与所选卡片不一致提示（刷固件时升级为硬拦！）
+  // 硬件型号与所选卡片不一致提示（刷固件时升级为硬拦；WCP-2806 CN 与全球版也严格核对！）
   const hasExplicitHwField = Boolean(
     detected.rawStatus &&
-      ['hardware', 'hardwareVersion', 'hardwareRevision', 'model', 'radioModel', 'variant', 'product'].some(
+      ['hardware', 'hardwareVersion', 'hardwareRevision', 'model', 'radioModel', 'variant', 'product', 'sku', 'region'].some(
         (k) => typeof detected.rawStatus![k] === 'string' && String(detected.rawStatus![k]).length > 0,
       ),
   );
@@ -233,12 +274,12 @@ export async function runVividFlashJob(
     if (req.operation === 'firmware') {
       ctx.stepError('probe', `在线硬件为 ${detected.model}，与当前所选 ${req.model} 冲突！`);
       throw new Error(
-        `硬性防呆拦截：检测到连接的实际设备为 ${detected.hardwareLabel}（${detected.model}），与当前选择的 ${req.model} 不符，已中止固件刷写以防变砖！`,
+        `硬性防呆拦截：检测到连接的实际设备为 ${detected.hardwareLabel}（${detected.model}），与当前选择的 ${req.model} 不符，已中止固件刷写以防变砖或破坏区域合规锁！`,
       );
     }
     ctx.stepWarn(
       'probe',
-      `检测到实际设备为 ${detected.hardwareLabel}（与所选卡片 ${req.model} 不同），因两者共用 REST 配置协议将继续写入`,
+      `检测到实际设备为 ${detected.hardwareLabel}（与所选卡片 ${req.model} 不同），将继续写入但请确认频段合规`,
     );
     ctx.log('warn', `实际设备识别为 ${detected.hardwareLabel}，继续按 Vivid-Hosting REST API 写入配置`);
   } else {
@@ -359,19 +400,42 @@ export async function runVividFlashJob(
 
   // ---- Branch B: 一键配网（POST /configuration）----
   const mode = req.vividMode ?? 'TEAM_ROBOT_RADIO';
+  const effectiveBand =
+    req.model === 'vh109'
+      ? '6GHz'
+      : req.model === 'wcp-v2-cn'
+        ? req.cnTempUnlock6Ghz && req.vividBand === '6GHz'
+          ? '6GHz'
+          : '5GHz'
+        : (req.vividBand ?? '6GHz');
+
+  if (req.model === 'wcp-v2-cn' && req.vividBand === '6GHz' && !req.cnTempUnlock6Ghz) {
+    ctx.stepError('apply', 'WCP-2806 中国区版默认禁用 6 GHz，请使用 5 GHz 或在海外赛事临时解锁后勾选确认');
+    throw new Error(
+      '中国区法规拦截：WCP-2806 默认禁用 6 GHz 频段，请切换为 5 GHz；仅当赴海外 6 GHz 许可赛区（如 FIRST Championship）并完成官方临时解锁后方可勾选 6 GHz 选项。',
+    );
+  }
+
   const payload: Record<string, unknown> = {
     mode,
     teamNumber: req.teamNumber,
   };
+  if (req.model === 'wcp-v2' || req.model === 'wcp-v2-cn') {
+    payload.band = effectiveBand;
+    if (req.model === 'wcp-v2-cn') {
+      payload.region = 'CN';
+    }
+  }
 
   if (mode !== 'NO_BRIDGE') {
-    const wpa6 = (req.wpaKey6 ?? '').trim();
-    const err6 = validateWpaKey(wpa6, { minLen: 8, maxLen: 16, label: '6 GHz WPA3 密码' });
-    if (err6) {
-      ctx.stepError('apply', err6);
-      throw new Error(err6);
+    const wpaMain = (req.wpaKey6 ?? '').trim();
+    const keyLabel = effectiveBand === '5GHz' ? '5 GHz WPA3 密码' : '6 GHz WPA3 密码';
+    const errMain = validateWpaKey(wpaMain, { minLen: 8, maxLen: 16, label: keyLabel });
+    if (errMain) {
+      ctx.stepError('apply', errMain);
+      throw new Error(errMain);
     }
-    payload.wpaKey6 = wpa6;
+    payload.wpaKey6 = wpaMain;
   }
 
   if (mode === 'TEAM_ROBOT_RADIO' && req.enable24Ghz && req.wpaKey24?.trim()) {
@@ -385,16 +449,20 @@ export async function runVividFlashJob(
   }
 
   if (mode === 'TEAM_ACCESS_POINT') {
-    const ch = req.channel ?? 5;
-    if (!VIVID_6GHZ_CHANNELS.includes(ch)) {
-      ctx.stepError('apply', `不支持的 6 GHz 信道：${ch}`);
-      throw new Error(`6 GHz AP 信道须为官方 PSC 信道之一：${VIVID_6GHZ_CHANNELS.join(', ')}`);
+    const allowedChannels = effectiveBand === '5GHz' ? VIVID_5GHZ_CHANNELS : VIVID_6GHZ_CHANNELS;
+    const defaultChannel = effectiveBand === '5GHz' ? 149 : 5;
+    const ch = req.channel ?? defaultChannel;
+    if (!allowedChannels.includes(ch)) {
+      ctx.stepError('apply', `不支持的 ${effectiveBand} 信道：${ch}`);
+      throw new Error(
+        `${effectiveBand} AP 信道须为合规信道之一：${allowedChannels.join(', ')}`,
+      );
     }
     payload.channel = ch;
     ctx.log('warn', '合规提示：TEAM_ACCESS_POINT 仅限室内供电使用，不得由比赛机器人电池供电运行 AP 模式');
   }
 
-  ctx.stepStart('apply', `正在向 ${detected.host}/configuration 写入队号 ${req.teamNumber} (${mode})…`);
+  ctx.stepStart('apply', `正在向 ${detected.host}/configuration 写入队号 ${req.teamNumber} (${mode} · ${effectiveBand})…`);
   ctx.setProgress(55);
 
   const postRes = await httpRequest(`${detected.host}/configuration`, {
