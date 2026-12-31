@@ -22,11 +22,19 @@ export interface DsSnapshot {
   state: DsControlState;
   linked: boolean;
   batteryVolts: number;
+  /** 距离最近一次收到有效状态包的毫秒数（未连/断开时为 null） */
+  lastStatusAgeMs?: number | null;
+  /** 机器人端最近状态包是否仍回报 estop=true（含 clearEstop 等待回声确认期） */
+  robotEstopEcho?: boolean;
 }
 
 /** 状态变化事件（后端在链路/使能/急停变化时推送,主循环据此刷新状态表） */
 export interface DsStatusSnapshot extends DsSnapshot {
   team: number;
+  /** 链路是否因超时/抖动触发 fail-closed 降级 */
+  linkTimedOut?: boolean;
+  /** 断链前是否处于使能态 */
+  wasEnabledBeforeDrop?: boolean;
 }
 
 /** 后端无关的 DS 控制语义（对 multi-DS 主循环暴露的全部能力） */
