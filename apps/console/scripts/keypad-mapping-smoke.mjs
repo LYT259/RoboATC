@@ -124,6 +124,18 @@ try {
   ok('新自定义键 KeyK 立即触发单机停止', (await page.locator('.atc-robot-key.single-stopped').count()) === 1);
   await page.keyboard.press('KeyR');
 
+  // ---- 6b. 改键捕获态下按下全场急停键 F12：必须立即取消改键并触发全场急停（Issue #21） ----
+  await stopRow.locator('.kp-rebind-btn').click();
+  await page.locator('.kp-capture-banner').waitFor();
+  await page.keyboard.press('F12');
+  await page.locator('.atc-global-estop-dock.latched').waitFor({ timeout: 3000 });
+  ok('改键捕获态按下 F12 立即退出改键并锁存全场急停（绝不吞键）',
+    (await page.locator('.kp-capture-banner').count()) === 0 &&
+    (await page.locator('.atc-global-estop-dock.latched').count()) === 1);
+  await page.locator('.atc-estop-clear-req').click();
+  await page.locator('.atc-estop-latch-panel button.show-start').click();
+  await page.waitForTimeout(150);
+
   // ---- 7. 选中单机 R02 时按 F12 全场急停：必须急停全队而非单机 ----
   await page.keyboard.press('F12');
   await page.locator('.atc-global-estop-dock.latched').waitFor({ timeout: 3000 });

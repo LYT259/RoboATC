@@ -16,7 +16,9 @@ import {
   rebindKeypadAction,
   resolveKeypadActionToCommand,
   shouldHandlePhysicalKeyEvent,
+  shouldTriggerEstopDuringRebind,
 } from '../src/keypadMapping.ts';
+import { isLanHeartbeatTimedOut } from '../src/useLanMonitor.ts';
 
 let pass = 0;
 let fail = 0;
@@ -195,6 +197,21 @@ ok('WebHID 环境探测与键帽格式化输出清晰可读',
   isWebHidSupported({ hid: { requestDevice: () => Promise.resolve([]) } }) &&
   formatKeyCodeLabel('NumpadAdd') === 'Num +' &&
   formatKeyCodeLabel('KeyK') === 'K');
+
+// 7. Issue #21 & #22 安全守卫回归
+ok('改键捕获态按下当前全场急停键（F12/Numpad0）或 Space 立即放行急停绝不吞键（Issue #21）',
+  shouldTriggerEstopDuringRebind('stop_single_robot', 'F12', DEFAULT_KEYPAD_BINDINGS) &&
+  shouldTriggerEstopDuringRebind('stop_single_robot', 'Numpad0', DEFAULT_KEYPAD_BINDINGS) &&
+  shouldTriggerEstopDuringRebind('priority_a', 'Space', DEFAULT_KEYPAD_BINDINGS) &&
+  shouldTriggerEstopDuringRebind('global_estop', 'Space', DEFAULT_KEYPAD_BINDINGS) &&
+  !shouldTriggerEstopDuringRebind('stop_single_robot', 'KeyK', DEFAULT_KEYPAD_BINDINGS) &&
+  !shouldTriggerEstopDuringRebind('global_estop', 'F11', DEFAULT_KEYPAD_BINDINGS));
+
+ok('5900 局域网客户端心跳超时守卫精确判定静默断联（Issue #22）',
+  !isLanHeartbeatTimedOut(1000, 2400, 1500) &&
+  !isLanHeartbeatTimedOut(1000, 2500, 1500) &&
+  isLanHeartbeatTimedOut(1000, 2501, 1500) &&
+  !isLanHeartbeatTimedOut(Number.NaN, 5000, 1500));
 
 console.log(`\n结果: ${pass} 通过 / ${fail} 失败`);
 process.exit(fail > 0 ? 1 : 0);
