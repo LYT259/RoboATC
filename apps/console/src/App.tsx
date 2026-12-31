@@ -1468,6 +1468,15 @@ export function App() {
     return () => clearInterval(timer);
   }, [preflightOpen, syncDiagnosticsNow]);
 
+  useEffect(() => {
+    if (selectedLinkRobot !== null && !activeRobots.includes(selectedLinkRobot)) {
+      setSelectedLinkRobot(null);
+    }
+  }, [activeRobots, selectedLinkRobot]);
+
+  const effectiveSelectedLinkRobot =
+    selectedLinkRobot !== null && activeRobots.includes(selectedLinkRobot) ? selectedLinkRobot : null;
+
   const handleResetLinkQuality = useCallback(() => {
     const agg = linkAggRef.current;
     if (!agg) return;
@@ -2131,9 +2140,10 @@ export function App() {
               <Suspense fallback={null}>
                 <LinkQualityPanelLazy
                   summary={diagSnapshot.linkSummary}
-                  selectedRobot={selectedLinkRobot}
+                  selectedRobot={effectiveSelectedLinkRobot}
                   onSelectRobot={setSelectedLinkRobot}
                   onReset={handleResetLinkQuality}
+                  i18n={S}
                 />
               </Suspense>
             </div>
@@ -2144,7 +2154,7 @@ export function App() {
                 <div className="tb-pinned-chart-wrap" data-testid="tb-pinned-chart">
                   <div className="tb-pinned-chart-bar">
                     <span className="tb-pinned-chart-title">
-                      置顶 Topic 实时曲线（{pinnedChartSeries.length}）
+                      {S.tbPinnedChartTitle(pinnedChartSeries.length)}
                     </span>
                     <div className="tb-pinned-chart-chips">
                       {pinnedChartTopics.map((tp) => (
@@ -2161,10 +2171,10 @@ export function App() {
                     </div>
                   </div>
                   <MechanismChart
-                    title="NT4 Topic 实时曲线"
+                    title={S.tbPinnedChartHeading}
                     series={pinnedChartSeries}
                     windowMs={60_000}
-                    noDataHint="等待更多数值样本（需 ≥2 点）…"
+                    noDataHint={S.tbPinnedChartWaiting}
                   />
                 </div>
               )}
@@ -2176,6 +2186,7 @@ export function App() {
                   pinnedChartTopics={pinnedChartSet}
                   onPinToChart={handlePinToChart}
                   nowMs={diagSnapshot.nowMs}
+                  i18n={S}
                 />
               </Suspense>
               <TopicBrowser robots={robots} />

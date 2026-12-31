@@ -218,8 +218,23 @@ try {
     try { await browser.close(); } catch { /* ignore */ }
   }
   if (viteProc && viteProc.pid) {
+    const waitExit = new Promise((resolveExit) => {
+      if (viteProc.exitCode !== null || viteProc.killed) {
+        resolveExit();
+        return;
+      }
+      const timer = setTimeout(() => {
+        try { process.kill(-viteProc.pid, 'SIGKILL'); } catch { /* ignore */ }
+        resolveExit();
+      }, 2_000);
+      viteProc.once('exit', () => {
+        clearTimeout(timer);
+        resolveExit();
+      });
+    });
     try { process.kill(-viteProc.pid, 'SIGTERM'); } catch { /* ignore */ }
     try { viteProc.kill('SIGTERM'); } catch { /* ignore */ }
+    await waitExit;
   }
 }
 

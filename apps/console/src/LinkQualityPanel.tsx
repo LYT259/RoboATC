@@ -12,6 +12,7 @@
 import { useMemo, useState } from 'react';
 import type { RobotId } from '@roboatc/show-protocol';
 import { Sparkline } from './Sparkline';
+import type { Strings } from './ui-strings';
 import type {
   FleetLinkSummary,
   LinkAlertCode,
@@ -213,12 +214,148 @@ export const DEFAULT_LINK_QUALITY_STRINGS: LinkQualityStrings = {
   minutesAgo: (min, sec) => `${min}m${String(sec).padStart(2, '0')}s 前`,
 };
 
+export function linkQualityStringsFromI18n(s: Strings): LinkQualityStrings {
+  return {
+    title: s.lqTitle,
+    subtitle: s.lqSubtitle,
+    resetBtn: s.lqResetBtn,
+    gradeHealthy: s.lqGradeHealthy,
+    gradeDegraded: s.lqGradeDegraded,
+    gradeCritical: s.lqGradeCritical,
+    kpiFleetHealth: s.lqKpiFleetHealth,
+    kpiFleetP95Rtt: s.lqKpiFleetP95Rtt,
+    kpiFleetLoss: s.lqKpiFleetLoss,
+    kpiFleetThroughput: s.lqKpiFleetThroughput,
+    kpiRecentDisconnects: s.lqKpiRecentDisconnects,
+    noRobotsHint: s.lqNoRobotsHint,
+    alertsTitle: s.lqAlertsTitle,
+    alertsAllClear: s.lqAlertsAllClear,
+    badgeNtOn: s.lqBadgeNtOn,
+    badgeNtOff: s.lqBadgeNtOff,
+    badgeNtIdle: s.lqBadgeNtIdle,
+    badgeDsOn: s.lqBadgeDsOn,
+    badgeDsOff: s.lqBadgeDsOff,
+    badgeDsEstop: s.lqBadgeDsEstop,
+    badgeDsUnknown: s.lqBadgeDsUnknown,
+    badgeClockOn: s.lqBadgeClockOn,
+    badgeClockOff: s.lqBadgeClockOff,
+    badgePoseLive: s.lqBadgePoseLive,
+    badgePoseStale: s.lqBadgePoseStale,
+    metricRttLast: s.lqMetricRttLast,
+    metricRttMin: s.lqMetricRttMin,
+    metricRttAvg: s.lqMetricRttAvg,
+    metricRttP95: s.lqMetricRttP95,
+    metricRttMax: s.lqMetricRttMax,
+    metricJitter: s.lqMetricJitter,
+    metricLoss: s.lqMetricLoss,
+    metricThroughput: s.lqMetricThroughput,
+    metricDisconnects: s.lqMetricDisconnects,
+    chartRttLabel: s.lqChartRttLabel,
+    chartJitterLabel: s.lqChartJitterLabel,
+    chartWaiting: s.lqChartWaiting,
+    eventsTitle: s.lqEventsTitle,
+    eventsEmpty: s.lqEventsEmpty,
+    filterAllRobots: s.lqFilterAllRobots,
+    filterAllChannels: s.lqFilterAllChannels,
+    filterAllSeverities: s.lqFilterAllSeverities,
+    filterCritOnly: s.lqFilterCritOnly,
+    filterWarnUp: s.lqFilterWarnUp,
+    channelNt4: s.lqChannelNt4,
+    channelDs: s.lqChannelDs,
+    channelClock: s.lqChannelClock,
+    channelPose: s.lqChannelPose,
+    channelSafety: s.lqChannelSafety,
+    eventKindLabel: (kind) => {
+      switch (kind) {
+        case 'nt_connected':
+          return s.lqEvNtConnected;
+        case 'nt_disconnected':
+          return s.lqEvNtDisconnected;
+        case 'ds_linked':
+          return s.lqEvDsLinked;
+        case 'ds_lost':
+          return s.lqEvDsLost;
+        case 'clock_linked':
+          return s.lqEvClockLinked;
+        case 'clock_lost':
+          return s.lqEvClockLost;
+        case 'pose_live':
+          return s.lqEvPoseLive;
+        case 'pose_stale':
+          return s.lqEvPoseStale;
+        case 'estop_asserted':
+          return s.lqEvEstopAsserted;
+        case 'estop_cleared':
+          return s.lqEvEstopCleared;
+      }
+    },
+    alertTitle: (alert) => {
+      const val = alert.metricValue !== undefined ? alert.metricValue.toFixed(1) : '?';
+      const th = alert.thresholdValue !== undefined ? String(alert.thresholdValue) : '?';
+      switch (alert.code) {
+        case 'nt_disconnected':
+          return s.lqAlertNtDisconnected(alert.robot);
+        case 'ds_lost':
+          return s.lqAlertDsLost(alert.robot);
+        case 'clock_lost':
+          return s.lqAlertClockLost(alert.robot);
+        case 'estop_latched':
+          return s.lqAlertEstopLatched(alert.robot);
+        case 'pose_stale':
+          return s.lqAlertPoseStale(alert.robot);
+        case 'high_rtt':
+          return s.lqAlertHighRtt(alert.robot, val, th);
+        case 'high_jitter':
+          return s.lqAlertHighJitter(alert.robot, val, th);
+        case 'packet_loss':
+          return s.lqAlertPacketLoss(alert.robot, val, th);
+        case 'frequent_disconnects':
+          return s.lqAlertFreqDisconnects(alert.robot, alert.metricValue ?? 0);
+        case 'robot_fault':
+          return s.lqAlertRobotFault(alert.robot, alert.detail ?? '?');
+        case 'low_battery':
+          return s.lqAlertLowBattery(alert.robot, val, th);
+      }
+    },
+    alertActionHint: (code) => {
+      switch (code) {
+        case 'nt_disconnected':
+          return s.lqHintNtDisconnected;
+        case 'ds_lost':
+          return s.lqHintDsLost;
+        case 'clock_lost':
+          return s.lqHintClockLost;
+        case 'estop_latched':
+          return s.lqHintEstopLatched;
+        case 'pose_stale':
+          return s.lqHintPoseStale;
+        case 'high_rtt':
+          return s.lqHintHighRtt;
+        case 'high_jitter':
+          return s.lqHintHighJitter;
+        case 'packet_loss':
+          return s.lqHintPacketLoss;
+        case 'frequent_disconnects':
+          return s.lqHintFreqDisconnects;
+        case 'robot_fault':
+          return s.lqHintRobotFault;
+        case 'low_battery':
+          return s.lqHintLowBattery;
+      }
+    },
+    justNow: s.lqJustNow,
+    secondsAgo: s.lqSecondsAgo,
+    minutesAgo: s.lqMinutesAgo,
+  };
+}
+
 export interface LinkQualityPanelProps {
   summary: FleetLinkSummary;
   robotNames?: Record<number, string>;
   selectedRobot?: RobotId | null;
   onSelectRobot?: (robot: RobotId | null) => void;
   onReset?: () => void;
+  i18n?: Strings;
   strings?: Partial<LinkQualityStrings>;
   compact?: boolean;
   className?: string;
@@ -276,13 +413,17 @@ export function LinkQualityPanel({
   selectedRobot = null,
   onSelectRobot,
   onReset,
+  i18n,
   strings,
   compact = false,
   className = '',
 }: LinkQualityPanelProps): JSX.Element {
   const S = useMemo<LinkQualityStrings>(
-    () => ({ ...DEFAULT_LINK_QUALITY_STRINGS, ...strings }),
-    [strings],
+    () => ({
+      ...(i18n ? linkQualityStringsFromI18n(i18n) : DEFAULT_LINK_QUALITY_STRINGS),
+      ...strings,
+    }),
+    [i18n, strings],
   );
 
   const [eventRobotFilter, setEventRobotFilter] = useState<'all' | RobotId>('all');

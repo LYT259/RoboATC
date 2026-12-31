@@ -14,6 +14,7 @@ import { useCallback, useMemo, useState } from 'react';
 import type { RobotId } from '@roboatc/show-protocol';
 import { Sparkline } from './Sparkline';
 import { saveText } from './exportSave';
+import type { Strings } from './ui-strings';
 import {
   buildPinToChartPayloadFromEntry,
   buildTopicTree,
@@ -111,6 +112,48 @@ export const DEFAULT_TOPIC_BROWSER_STRINGS: TopicBrowserStrings = {
   minutesAgo: (min) => `${min}m 前`,
 };
 
+export function topicBrowserStringsFromI18n(s: Strings): TopicBrowserStrings {
+  return {
+    title: s.tbTitle,
+    countSummary: s.tbCountSummary,
+    searchPlaceholder: s.tbSearchPlaceholder,
+    clearSearch: s.tbClearSearch,
+    robotAll: s.tbRobotAll,
+    robotGlobal: s.tbRobotGlobal,
+    typeAll: s.tbTypeAll,
+    typeNumeric: s.tbTypeNumeric,
+    typeBoolean: s.tbTypeBoolean,
+    typeString: s.tbTypeString,
+    typeJson: s.tbTypeJson,
+    typeArray: s.tbTypeArray,
+    typeRaw: s.tbTypeRaw,
+    onlyWatched: s.tbOnlyWatched,
+    onlyPlottable: s.tbOnlyPlottable,
+    expandAll: s.tbExpandAll,
+    collapseAll: s.tbCollapseAll,
+    exportCsv: s.tbExportCsv,
+    exportJson: s.tbExportJson,
+    exportedCsvNotice: s.tbExportedCsvNotice,
+    exportedJsonNotice: s.tbExportedJsonNotice,
+    watchSectionTitle: s.tbWatchSectionTitle,
+    watchPin: s.tbWatchPin,
+    watchUnpin: s.tbWatchUnpin,
+    pinToChart: s.tbPinToChart,
+    pinnedToChart: s.tbPinnedToChart,
+    colTopic: s.tbColTopic,
+    colType: s.tbColType,
+    colValue: s.tbColValue,
+    colTrend: s.tbColTrend,
+    colUpdated: s.tbColUpdated,
+    colActions: s.tbColActions,
+    emptyTopics: s.tbEmptyTopics,
+    emptyFiltered: s.tbEmptyFiltered,
+    justNow: s.lqJustNow,
+    secondsAgo: s.lqSecondsAgo,
+    minutesAgo: s.tbMinutesAgo,
+  };
+}
+
 export interface TopicBrowserPanelProps {
   topics: readonly TopicEntry[];
   /** 受控置顶列表；不传时由组件内部状态托管 */
@@ -125,6 +168,7 @@ export interface TopicBrowserPanelProps {
   /** 当前参考时间戳（ms，用于计算“几秒前”） */
   nowMs?: number;
   robotNames?: Record<number, string>;
+  i18n?: Strings;
   strings?: Partial<TopicBrowserStrings>;
   compact?: boolean;
   className?: string;
@@ -157,13 +201,17 @@ export function TopicBrowserPanel({
   onExport,
   nowMs,
   robotNames,
+  i18n,
   strings,
   compact = false,
   className = '',
 }: TopicBrowserPanelProps): JSX.Element {
   const S = useMemo<TopicBrowserStrings>(
-    () => ({ ...DEFAULT_TOPIC_BROWSER_STRINGS, ...strings }),
-    [strings],
+    () => ({
+      ...(i18n ? topicBrowserStringsFromI18n(i18n) : DEFAULT_TOPIC_BROWSER_STRINGS),
+      ...strings,
+    }),
+    [i18n, strings],
   );
 
   const [query, setQuery] = useState('');
