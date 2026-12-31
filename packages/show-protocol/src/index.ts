@@ -100,6 +100,16 @@ export const ntTopics = {
   mech: (robot: RobotId, channel: string) => `/roboatc/${robot}/telemetry/${channel}`,
   /** 硬件画像（§10.15:rioModel/rioImage 机器人端自动上报） */
   hardware: (robot: RobotId) => `/roboatc/${robot}/hardware`,
+  /** 舞台四区多边形与限速/禁入规则下发（§10.26，StageZoneConfig JSON） */
+  stageZones: '/roboatc/stage/zones',
+  /** 视觉改线预测轨迹上报（§10.26，机器人 → 演控，VisionRerouteTrajectory JSON） */
+  visionRoute: (robot: RobotId) => `/roboatc/${robot}/visionRoute`,
+  /** 让行/先行/续行/换任务/单机停止下发指令（§10.26，演控 → 机器人，RobotDispatchDirective JSON） */
+  dispatchDirective: (robot: RobotId) => `/roboatc/${robot}/dispatchDirective`,
+  /** 机器人端实时让行/续行状态上报（§10.26，RobotYieldState JSON） */
+  yieldState: (robot: RobotId) => `/roboatc/${robot}/yieldState`,
+  /** 开演前动态巡边自检状态上报（§10.24，PerimeterRobotCheckReport JSON） */
+  perimeterCheck: (robot: RobotId) => `/roboatc/${robot}/perimeterCheck`,
 } as const;
 
 /** 机构组件姿态（.glb 模型组件 ↔ 数组一一对应;渲染在 3D,与 AS 通用约定） */
@@ -217,3 +227,9 @@ export interface MultiDsStatusMsg {
   type: 'status';
   robots: MultiDsRobotStatus[];
 }
+
+// §10.24 / §10.26 四并行模块共用协议类型与校验守卫（舞台四区、视觉冲突、按键板让行、局域网多机位监看与急停）
+export * from './stage-zones.ts';
+export * from './vision-conflict.ts';
+export * from './keypad-dispatch.ts';
+export * from './lan-monitor.ts';

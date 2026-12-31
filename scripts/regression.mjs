@@ -51,7 +51,9 @@ run('typecheck（全仓）', () => sh('typecheck', 'npm run typecheck', { tail: 
 // ---- 2. console 生产构建 ----
 run('console build', () => sh('build', 'npm run build', { tail: 2 }));
 
-// ---- 3. 单元检查（esbuild bundle + node）----
+// ---- 3. 单元检查（show-protocol 单测 + console esbuild 单元检查）----
+run('单元 show-protocol', () => sh('show-protocol test', 'npm test -w @roboatc/show-protocol', { tail: 6 }));
+
 const unitChecks = ['i18n-check', 'fieldmap-check', 'glb-check', 'formation-check', 'updatechannel-check'];
 for (const c of unitChecks) {
   run(`单元 ${c}`, () => {
