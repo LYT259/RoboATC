@@ -4,6 +4,9 @@
  * 坐标系与 show-protocol 一致：+x 向右、+y 向观众、原点舞台中心、米/弧度。
  */
 
+import type { StageZonesConfig } from './stageZones.ts';
+import { stageZonesValidationError } from './stageZones.ts';
+
 export interface StageConfig {
   /** 舞台宽（左右方向），米 */
   widthM: number;
@@ -60,6 +63,8 @@ export interface Show {
   paths: RobotShowPath[];
   /** 演出总时长（微秒）= max(paths 末点时刻) */
   durationShowUs: number;
+  /** 可选舞台四区配置（§10.26；旧 Show 文件缺省兼容） */
+  stageZones?: StageZonesConfig;
 }
 
 /**
@@ -250,6 +255,8 @@ export interface FieldMap {
   geofence?: StageConfig;
   /** 四周实体围栏（渲染标记:FRC 空场等——2D 画厚描边框;3D 围栏墙所有地图恒有,与此无关） */
   walls?: boolean;
+  /** 可选舞台四区配置（§10.26：表演/互动/安全/进退场；旧地图缺省兼容） */
+  stageZones?: StageZonesConfig;
 }
 
 /** 内置默认舞台模板（纯矢量,无底图无标签）——12×8m,见 DEFAULT_STAGE */
@@ -317,6 +324,8 @@ export function parseAprilTagLayout(json: string, base?: FieldMap): FieldMap {
     image: base?.image,
     tags,
     geofence: base?.geofence,
+    walls: base?.walls,
+    stageZones: base?.stageZones,
   };
 }
 
@@ -357,9 +366,13 @@ export function pixelToWorld(image: FieldMapImage, sizeM: { widthM: number; dept
 
 /** 校验 FieldMap（导入边界;返回错误文案,null = 通过） */
 export function validateFieldMap(map: FieldMap): string | null {
-  if (!map.id || !map.name) return 'id/name 不能为空';
+  if (!map || typeof map !== 'object' || !map.id || !map.name) return 'id/name 不能为空';
+  if (!map.sizeM || typeof map.sizeM.widthM !== 'number' || typeof map.sizeM.depthM !== 'number') {
+    return '场地尺寸 sizeM 缺失';
+  }
   if (!(map.sizeM.widthM > 0.5 && map.sizeM.widthM < 100)) return `场地宽 ${map.sizeM.widthM}m 不在 0.5~100m 范围`;
   if (!(map.sizeM.depthM > 0.5 && map.sizeM.depthM < 100)) return `场地深 ${map.sizeM.depthM}m 不在 0.5~100m 范围`;
+  if (!Array.isArray(map.tags)) return 'tags 必须为数组';
   const ids = new Set<number>();
   for (const t of map.tags) {
     if (ids.has(t.id)) return `标签 ID ${t.id} 重复`;
@@ -369,6 +382,10 @@ export function validateFieldMap(map: FieldMap): string | null {
     }
   }
   if (map.image && (!map.image.widthPx || !map.image.heightPx)) return '底图缺像素尺寸';
+  if (map.stageZones !== undefined) {
+    const zoneErr = stageZonesValidationError(map.stageZones, { stage: map.sizeM });
+    if (zoneErr) return `舞台四区无效：${zoneErr}`;
+  }
   return null;
 }
 
@@ -738,5 +755,9 @@ export function defaultRobotProfile(robot: number): RobotProfile {
   };
 }
 
+// §10.26 舞台四区模型、多边形合法性校验与越界/限速判定
+export * from './stageZones.ts';
+// §10.24 / §10.26 沿安全区内边界低速巡边路径生成与全车身安全校验
+export * from './perimeter.ts';
 // §10.24 演出工程文件四要素（实现在 showFile.ts,经此统一出口）
 export * from './showFile.ts';
