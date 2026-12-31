@@ -56,6 +56,7 @@ export class Nt4ServerCore {
   private readonly startNs = process.hrtime.bigint();
   private wss: WebSocketServer | null = null;
   private server: Server | null = null;
+  private pingTimer: NodeJS.Timeout | null = null;
   private readonly opts: Nt4ServerOptions;
 
   constructor(opts: Nt4ServerOptions) {
@@ -91,7 +92,7 @@ export class Nt4ServerCore {
       server.listen(this.opts.port, this.opts.host, resolve);
     });
 
-    setInterval(() => this.pingSweep(), 1000);
+    this.pingTimer = setInterval(() => this.pingSweep(), 1000);
   }
 
   /** 注册服务端固有 topic（发布者归零不删除） */
@@ -328,7 +329,34 @@ export class Nt4ServerCore {
   }
 
   close(): void {
-    this.wss?.close();
+    if (this.pingTimer) {
+      clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+    if (this.wss) {
+      for (const ws of this.wss.clients) ws.terminate();
+      this.wss.close();
+      this.wss = null;
+    }
     this.server?.close();
+    this.server = null;
+  }
+
+  async closeAsync(): Promise<void> {
+    if (this.pingTimer) {
+      clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+    if (this.wss) {
+      for (const ws of this.wss.clients) ws.terminate();
+      const wss = this.wss;
+      this.wss = null;
+      await new Promise<void>((resolve) => wss.close(() => resolve()));
+    }
+    if (this.server) {
+      const srv = this.server;
+      this.server = null;
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+    }
   }
 }

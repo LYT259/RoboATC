@@ -34,9 +34,13 @@ import {
   SWITCH_TASK_KINDS,
   VISION_REROUTE_SCHEMA_VERSION,
   VISION_TASK_KINDS,
+  buildLinearTrajectory,
   canAutoResumeAfterYield,
   createStageZoneRules,
+  dispatchTopics,
+  DispatchController,
   formatConflictPairId,
+  fromKeypadDispatchCommand,
   getDefaultLanPermissions,
   isConflictKind,
   isConflictSeverity,
@@ -56,7 +60,14 @@ import {
   normalizeConflictRobotPair,
   normalizeStageZoneKind,
   ntTopics,
+  parseKeypadAction,
+  predictPairConflict,
   simTopology,
+  toConflictPrediction,
+  toDispatchConflictState,
+  toKeypadDispatchCommand,
+  toRobotYieldState,
+  toVisionRerouteTrajectory,
   validateConflictPrediction,
   validateDispatchConflictState,
   validateKeypadDispatchCommand,
@@ -1061,5 +1072,253 @@ describe('模块 4：按键板先行指定/换任务/单机停止及让行续行
       },
     ];
     assert.equal(directives.length, 6);
+  });
+});
+
+describe('dispatch 运行时与共享协议（ntTopics / ConflictPrediction / KeypadDispatchCommand）无损对齐', () => {
+  it('dispatchTopics 直接复用 ntTopics 权威主题路径', () => {
+    assert.equal(dispatchTopics.visionRoute(9001), ntTopics.visionRoute(9001));
+    assert.equal(dispatchTopics.robotDispatchState(9001), ntTopics.yieldState(9001));
+    assert.equal(dispatchTopics.robotDispatchCmd(9001), ntTopics.dispatchDirective(9001));
+  });
+
+  it('clear_single_stop 强制要求 scope: single 与 confirmed: true', () => {
+    assert.equal(
+      parseKeypadAction({ kind: 'clear_single_stop', robot: 9001, issuedAtUs: 1000 }).ok,
+      false,
+    );
+    assert.equal(
+      parseKeypadAction({
+        kind: 'clear_single_stop',
+        robot: 9001,
+        scope: 'single',
+        confirmed: false,
+        issuedAtUs: 1000,
+      }).ok,
+      false,
+    );
+    assert.equal(
+      parseKeypadAction({
+        kind: 'clear_single_stop',
+        robot: 9001,
+        scope: 'all',
+        confirmed: true,
+        issuedAtUs: 1000,
+      }).ok,
+      false,
+    );
+    const valid = parseKeypadAction({
+      kind: 'clear_single_stop',
+      robot: 9001,
+      scope: 'single',
+      confirmed: true,
+      issuedAtUs: 1000,
+    });
+    assert.equal(valid.ok, true);
+    if (valid.ok) {
+      const cmd = toKeypadDispatchCommand(valid.value, {
+        commandId: 'cmd-clr-1',
+        source: 'soft_keypad',
+        issuedAtMs: 1000,
+      });
+      assert.ok(cmd !== null);
+      assert.deepEqual(validateKeypadDispatchCommand(cmd), []);
+    }
+  });
+
+  it('PredictedConflict / ConflictRecord / DispatchSnapshot / KeypadDispatchCommand 双向适配全部通过权威守卫', () => {
+    const trajA = buildLinearTrajectory({
+      robot: 9001,
+      source: 'visual_reroute',
+      revision: 2,
+      startAtUs: 0,
+      from: { xM: -4, yM: 0 },
+      to: { xM: 4, yM: 0 },
+      speedMps: 1.0,
+      taskId: 'yolo-pickup-9001',
+    });
+    const trajB = buildLinearTrajectory({
+      robot: 9002,
+      source: 'planned',
+      revision: 1,
+      startAtUs: 0,
+      from: { xM: 0, yM: -4 },
+      to: { xM: 0, yM: 4 },
+      speedMps: 1.0,
+      taskId: 'show-9002',
+    });
+    const predicted = predictPairConflict(
+      { robot: 9001, pathTimeUs: 0, trajectory: trajA },
+      { robot: 9002, pathTimeUs: 0, trajectory: trajB },
+      0,
+    );
+    assert.ok(predicted !== null);
+    const canonicalPred = toConflictPrediction(predicted, {
+      sourceA: trajA.source,
+      sourceB: trajB.source,
+    });
+    assert.deepEqual(validateConflictPrediction(canonicalPred), []);
+    assert.equal(canonicalPred.conflictId, 'conflict:9001-9002');
+    assert.equal(canonicalPred.kind, 'vision_vs_planned');
+
+    const ctrl = new DispatchController();
+    const taskA = {
+      taskId: 'yolo-pickup-9001',
+      taskKind: 'vision_pickup' as const,
+      phase: 'vision_rerouting' as const,
+      intakeActive: true,
+      targetBall: { xM: 4, yM: 0, confidence: 0.92, ballId: 'b1' },
+      intakeFault: null,
+      lastCancelledTaskId: null,
+      updatedAtUs: 0,
+    };
+    const taskB = {
+      taskId: 'show-9002',
+      taskKind: 'show_path' as const,
+      phase: 'following_route' as const,
+      intakeActive: false,
+      targetBall: null,
+      intakeFault: null,
+      lastCancelledTaskId: null,
+      updatedAtUs: 0,
+    };
+    const visionRoute = toVisionRerouteTrajectory(trajA, taskA);
+    assert.deepEqual(validateVisionRerouteTrajectory(visionRoute), []);
+
+    const snap0 = ctrl.step(
+      [
+        {
+          robot: 9001,
+          tShowUs: 0,
+          pose: { tShowUs: 0, xM: -4, yM: 0, headingRad: 0 },
+          pathTimeUs: 0,
+          speedMps: 1.0,
+          enabled: true,
+          estopped: false,
+          trajectory: trajA,
+          task: taskA,
+        },
+        {
+          robot: 9002,
+          tShowUs: 0,
+          pose: { tShowUs: 0, xM: 0, yM: -4, headingRad: Math.PI / 2 },
+          pathTimeUs: 0,
+          speedMps: 1.0,
+          enabled: true,
+          estopped: false,
+          trajectory: trajB,
+          task: taskB,
+        },
+      ],
+      0,
+    );
+    assert.equal(snap0.conflicts.length, 1);
+    const conflictState0 = toDispatchConflictState(snap0.conflicts[0]!);
+    assert.deepEqual(validateDispatchConflictState(conflictState0), []);
+
+    // 通过权威 KeypadDispatchCommand 指定先行车 → DispatchController 直接受理
+    const assignCmd: KeypadDispatchCommand = {
+      kind: 'assign_priority',
+      commandId: 'cmd-pri-1',
+      conflictId: canonicalPred.conflictId,
+      priorityRobot: 9001,
+      yieldingRobot: 9002,
+      source: 'stream_deck',
+      issuedAtMs: 100,
+      operatorTerminalId: 'master-1',
+    };
+    assert.equal(ctrl.applyKeypadDispatchCommand(assignCmd, 50_000).ok, true);
+    const backAction = fromKeypadDispatchCommand(assignCmd, 50_000);
+    const roundTripCmd = toKeypadDispatchCommand(backAction, {
+      commandId: 'cmd-pri-1',
+      source: 'stream_deck',
+      issuedAtMs: 100,
+    });
+    assert.ok(roundTripCmd !== null);
+    assert.deepEqual(validateKeypadDispatchCommand(roundTripCmd), []);
+
+    // 权威单机停止与显式确认解除（scope: single + confirmed: true）
+    const stopCmd: KeypadDispatchCommand = {
+      kind: 'stop_single_robot',
+      commandId: 'cmd-stop-1',
+      robot: 9002,
+      scope: 'single',
+      source: 'usb_hid',
+      issuedAtMs: 200,
+    };
+    assert.equal(ctrl.applyKeypadDispatchCommand(stopCmd, 60_000).ok, true);
+    const snapStopped = ctrl.step(
+      [
+        {
+          robot: 9001,
+          tShowUs: 60_000,
+          pose: { tShowUs: 60_000, xM: -3.9, yM: 0, headingRad: 0 },
+          pathTimeUs: 60_000,
+          speedMps: 1.0,
+          enabled: true,
+          estopped: false,
+          trajectory: trajA,
+          task: taskA,
+        },
+        {
+          robot: 9002,
+          tShowUs: 60_000,
+          pose: { tShowUs: 60_000, xM: 0, yM: -4, headingRad: Math.PI / 2 },
+          pathTimeUs: 0,
+          speedMps: 0,
+          enabled: true,
+          estopped: false,
+          trajectory: trajB,
+          task: taskB,
+        },
+      ],
+      60_000,
+    );
+    const yieldStopped = toRobotYieldState(9002, snapStopped);
+    assert.deepEqual(validateRobotYieldState(yieldStopped), []);
+    assert.equal(yieldStopped.mode, 'single_stopped');
+    assert.equal(canAutoResumeAfterYield(yieldStopped, false), false);
+
+    // 权威全场急停（含 selectedRobotIgnored）→ 急停全队且 yieldState 禁自动续行
+    const estopCmd: KeypadDispatchCommand = {
+      kind: 'global_estop',
+      commandId: 'cmd-estop-1',
+      scope: 'all',
+      selectedRobotIgnored: 9001,
+      source: 'soft_keypad',
+      issuedAtMs: 300,
+    };
+    assert.equal(ctrl.applyKeypadDispatchCommand(estopCmd, 70_000).ok, true);
+    const snapEstop = ctrl.step(
+      [
+        {
+          robot: 9001,
+          tShowUs: 70_000,
+          pose: { tShowUs: 70_000, xM: -3.9, yM: 0, headingRad: 0 },
+          pathTimeUs: 60_000,
+          speedMps: 0,
+          enabled: false,
+          estopped: true,
+          trajectory: trajA,
+          task: taskA,
+        },
+        {
+          robot: 9002,
+          tShowUs: 70_000,
+          pose: { tShowUs: 70_000, xM: 0, yM: -4, headingRad: Math.PI / 2 },
+          pathTimeUs: 0,
+          speedMps: 0,
+          enabled: false,
+          estopped: true,
+          trajectory: trajB,
+          task: taskB,
+        },
+      ],
+      70_000,
+    );
+    const yieldEstop = toRobotYieldState(9001, snapEstop);
+    assert.deepEqual(validateRobotYieldState(yieldEstop), []);
+    assert.equal(yieldEstop.mode, 'estop_latched');
+    assert.equal(canAutoResumeAfterYield(yieldEstop, true), false);
   });
 });
