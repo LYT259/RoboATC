@@ -506,6 +506,54 @@ describe('@roboatc/radio-flasher — end-to-end 4-radio mock pipeline & HTTP/SSE
       assert.equal(last.state, 'succeeded');
       assert.equal(last.verifiedRioIp, '10.10.23.2');
       assert.equal(last.verifiedRioMac, '00:80:2F:17:AC:C7');
+
+      // 未知固件文件名拦截（未勾选 allowUnknownFirmwareName）
+      const mysteryFw = join(fwDir, 'mystery_image.img.enc');
+      writeFileSync(mysteryFw, Buffer.from('unknown-radio-image'));
+      await httpRequest(`${srv.url}/api/mock/select`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: 'vh109' }),
+      });
+      const mystStart = await httpRequest(`${srv.url}/api/jobs`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: 'vh109',
+          operation: 'firmware',
+          teamNumber: 8810,
+          firmwarePath: mysteryFw,
+        }),
+      });
+      assert.equal(mystStart.status, 202);
+      const { job: mystJob } = JSON.parse(mystStart.body) as { job: RadioFlashJob };
+      const mystSse = await httpRequest(`${srv.url}/api/jobs/${mystJob.id}/events`, { timeoutMs: 8000 });
+      const mystFrames = mystSse.body
+        .split('\n\n')
+        .map((c) => c.replace(/^data:\s*/, '').trim())
+        .filter(Boolean)
+        .map((raw) => JSON.parse(raw) as RadioFlashJob);
+      const mystLast = mystFrames[mystFrames.length - 1]!;
+      assert.equal(mystLast.state, 'failed');
+      assert.ok(mystLast.error?.includes('已人工核对固件型号'));
+
+      // 验证 /api/verify 与 /api/preview
+      const prev = await httpRequest(`${srv.url}/api/preview?team=12288&group=GL2C`);
+      assert.equal(prev.status, 200);
+      const prevJson = JSON.parse(prev.body) as { subnet: { radioIp: string; rioIp: string }; cudy: { ssid5g: string } };
+      assert.equal(prevJson.subnet.radioIp, '10.122.88.1');
+      assert.equal(prevJson.subnet.rioIp, '10.122.88.2');
+      assert.equal(prevJson.cudy.ssid5g, 'GL2C-12288');
+
+      const ver = await httpRequest(`${srv.url}/api/verify`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ teamNumber: 8810 }),
+      });
+      assert.equal(ver.status, 200);
+      const verJson = JSON.parse(ver.body) as { radioReachable: boolean; rioNtReachable: boolean };
+      assert.equal(verJson.radioReachable, true);
+      assert.equal(verJson.rioNtReachable, true);
     } finally {
       await srv.close();
     }

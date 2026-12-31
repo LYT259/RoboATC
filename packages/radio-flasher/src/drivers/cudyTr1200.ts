@@ -163,10 +163,53 @@ export async function probeCudyHost(
 async function loginCudyLuci(params: {
   base: string;
   passwordsToTry: string[];
+  firstBootNewPassword?: string;
   localAddress?: string;
   signal: AbortSignal;
 }): Promise<{ ok: boolean; cookies: CookieJar; token?: string; usedPassword?: string; diag: string }> {
-  const { base, passwordsToTry, localAddress, signal } = params;
+  const { base, passwordsToTry, firstBootNewPassword, localAddress, signal } = params;
+  // 检测首次出厂设密向导页（未设密码前可能出现 new_password / setpassword 表单）
+  if (firstBootNewPassword) {
+    try {
+      const initCookies = new CookieJar();
+      const firstGet = await httpRequest(`${base}/cgi-bin/luci`, {
+        method: 'GET',
+        cookies: initCookies,
+        timeoutMs: 3500,
+        localAddress,
+        signal,
+        followRedirects: 1,
+      });
+      if (/new_password|setpassword|first_login|create.*password/i.test(firstGet.body)) {
+        const initForm = new URLSearchParams();
+        initForm.set('new_password', firstBootNewPassword);
+        initForm.set('confirm_password', firstBootNewPassword);
+        initForm.set('luci_password', firstBootNewPassword);
+        const preTok = extractLuciToken(firstGet.body);
+        if (preTok) initForm.set('token', preTok);
+        const initRes = await httpRequest(`${base}/cgi-bin/luci`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: initForm.toString(),
+          cookies: initCookies,
+          timeoutMs: 5000,
+          localAddress,
+          signal,
+        });
+        if (initCookies.has('sysauth') || (initRes.status >= 200 && initRes.status < 400 && initCookies.size() > 0)) {
+          return {
+            ok: true,
+            cookies: initCookies,
+            token: extractLuciToken(initRes.body) ?? preTok,
+            usedPassword: firstBootNewPassword,
+            diag: `first-boot init HTTP ${initRes.status}`,
+          };
+        }
+      }
+    } catch {
+      /* 退回常规登录尝试 */
+    }
+  }
   for (const pw of passwordsToTry) {
     const cookies = new CookieJar();
     // 先 GET 登录页提取首屏 token/表单特征
@@ -424,6 +467,7 @@ export async function runCudyFlashJob(
   const auth1 = await loginCudyLuci({
     base: detected.host,
     passwordsToTry,
+    firstBootNewPassword: adminPassword,
     localAddress: initLocalAddr,
     signal: ctx.signal,
   });

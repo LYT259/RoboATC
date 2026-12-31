@@ -212,6 +212,15 @@ export async function runVividFlashJob(
     'success',
     `已识别设备：${detected.hardwareLabel} @ ${detected.host}（固件 ${detected.firmwareVersion ?? '未知'}，当前模式 ${detected.currentMode ?? '未知'}）`,
   );
+  if (detected.firmwareVersion) {
+    const major = /^v?(\d+)\./i.exec(detected.firmwareVersion.trim());
+    if (major && Number(major[1]) < 2) {
+      ctx.log(
+        'warn',
+        `当前固件版本 ${detected.firmwareVersion} 低于 2.0.0，2026 赛季与完整 REST 配置能力建议在「固件升级」页升级至 v2.0.0+`,
+      );
+    }
+  }
 
   // 硬件型号与所选卡片不一致提示（刷固件时升级为硬拦！）
   const hasExplicitHwField = Boolean(
