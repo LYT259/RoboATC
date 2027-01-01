@@ -134,6 +134,19 @@ export interface DiagPostShowExtensions {
   estopAudit?: readonly DiagEstopAuditRecord[] | null;
 }
 
+/** 附入诊断包的脱敏机器人端 WPILOG 附件（结构兼容 rioLogPull.ts，零运行期交叉导入） */
+export interface DiagWpilogAttachment {
+  fileName: string;
+  bytes: Uint8Array;
+  sizeBytes: number;
+  sha256: string;
+  team: number | null;
+  source: 'bridge' | 'local-file' | string;
+  pulledAtIso: string;
+  summaryMarkdown: string;
+  replayJsonl?: string | null;
+}
+
 export interface DiagContext extends DiagPostShowExtensions {
   /** 演出日志 JSONL（当前内存录制;null=无录制） */
   showLogJsonl: string | null;
@@ -147,6 +160,8 @@ export interface DiagContext extends DiagPostShowExtensions {
   userNote: string;
   /** 应用版本（tauri/conf 同源） */
   appVersion: string;
+  /** 可选附入的机器人端 `.wpilog` 脱敏附件（§10.6） */
+  wpilogAttachments?: readonly DiagWpilogAttachment[] | null;
 }
 
 /** 独立演后复盘报告输入（兼容旧 JSONL-only 调用与完整 DiagContext） */
@@ -832,11 +847,46 @@ export function buildPostShowReportText(ctx: PostShowReportContext | DiagContext
   return lines.join('\n') + '\n';
 }
 
+const WPILOG_MAGIC_SIG = [0x57, 0x50, 0x49, 0x4c, 0x4f, 0x47] as const;
+
+function sanitizeWpilogAttachmentName(raw: string): string | null {
+  const base = sanitizeSourceLabel(raw);
+  if (!base || base.includes('..') || base.includes('/') || base.includes('\\')) return null;
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,172}\.wpilog$/.test(base)) return null;
+  return base;
+}
+
+function hasValidWpilogMagic(bytes: Uint8Array | undefined): bytes is Uint8Array {
+  if (!(bytes instanceof Uint8Array) || bytes.byteLength < 12) return false;
+  for (let i = 0; i < 6; i++) {
+    if (bytes[i] !== WPILOG_MAGIC_SIG[i]) return false;
+  }
+  return true;
+}
+
+function normalizeWpilogAttachments(
+  raw: readonly DiagWpilogAttachment[] | null | undefined,
+): Array<DiagWpilogAttachment & { safeName: string }> {
+  if (!Array.isArray(raw) || raw.length === 0) return [];
+  const seen = new Set<string>();
+  const out: Array<DiagWpilogAttachment & { safeName: string }> = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const safeName = sanitizeWpilogAttachmentName(item.fileName);
+    if (!safeName || seen.has(safeName)) continue;
+    if (!hasValidWpilogMagic(item.bytes)) continue;
+    seen.add(safeName);
+    out.push({ ...item, safeName });
+  }
+  return out;
+}
+
 /** 采集 → 文件集（白名单）;返回 [文件名, 内容][]（100% 兼容旧版 5 文件契约，并附演后复盘报告与结构化摘要） */
 export function buildDiagFiles(ctx: DiagContext): Array<[string, string]> {
   const now = new Date();
   const summary = buildPostShowSummaryJson({ ...ctx, generatedAt: now });
   const files: Array<[string, string]> = [];
+  const wpilogAtts = normalizeWpilogAttachments(ctx.wpilogAttachments);
 
   const perimBrief = summary.perimeterVerification
     ? `${summary.perimeterVerification.finalState}（全队通过:${summary.perimeterVerification.allPassed ? '是' : '否'}，最小安全净距 ${fmtMeters(summary.perimeterVerification.minSafetyClearanceM)}）`
@@ -854,7 +904,7 @@ export function buildDiagFiles(ctx: DiagContext): Array<[string, string]> {
 
   // manifest 一页速览（§10.22:时间/机型/现象速记 + 演后四项摘要）
   const macOs = macOsVersion();
-  files.push(['manifest.md', [
+  const manifestLines = [
     '# RoboATC 诊断包',
     '',
     `- 导出时间: ${now.toLocaleString()}`,
@@ -866,6 +916,9 @@ export function buildDiagFiles(ctx: DiagContext): Array<[string, string]> {
     `- 保险杠尺寸清单: ${fpBrief}`,
     `- 调度与让行统计: ${dispBrief}`,
     `- 5900 多终端急停审计: ${estopBrief}`,
+    ...(wpilogAtts.length > 0
+      ? [`- 机器人 WPILOG 附件: ${wpilogAtts.length} 份（${wpilogAtts.map((a) => a.safeName).join(', ')}）`]
+      : []),
     '',
     '## 现象速记',
     '',
@@ -879,9 +932,16 @@ export function buildDiagFiles(ctx: DiagContext): Array<[string, string]> {
     '- alarms.txt —— 最近告警',
     '- post-show-report.md —— 演后复盘报告（含巡边/保险杠/调度让行/5900急停审计）',
     '- post-show-summary.json —— 演后复盘四项扩展结构化摘要',
+    ...(wpilogAtts.length > 0
+      ? [
+          '- rio-logs/index.md —— 附入的机器人端 WPILOG 摘要与校验清单',
+          ...wpilogAtts.map((a) => `- rio-logs/${a.safeName} —— 机器人端原始 WPILOG 二进制日志`),
+        ]
+      : []),
     '',
     '> 脱敏声明:本包按 §10.22 白名单生成,不含任何密钥/凭据/本地偏好。',
-  ].join('\n')]);
+  ];
+  files.push(['manifest.md', manifestLines.join('\n')]);
 
   // 演出日志
   files.push(['show-log.jsonl', ctx.showLogJsonl ?? '（本次会话无录制）\n']);
@@ -901,6 +961,19 @@ export function buildDiagFiles(ctx: DiagContext): Array<[string, string]> {
   // 演后复盘 Markdown 报告与结构化摘要 JSON
   files.push(['post-show-report.md', buildPostShowReportMarkdown({ ...ctx, generatedAt: now })]);
   files.push(['post-show-summary.json', JSON.stringify(summary, null, 2) + '\n']);
+
+  // 可选机器人端 WPILOG 脱敏摘要与可回放 JSONL
+  if (wpilogAtts.length > 0) {
+    files.push([
+      'rio-logs/index.md',
+      ['# 机器人端 WPILOG 附件清单', '', ...wpilogAtts.map((a) => a.summaryMarkdown)].join('\n\n') + '\n',
+    ]);
+    for (const att of wpilogAtts) {
+      if (typeof att.replayJsonl === 'string' && att.replayJsonl.trim()) {
+        files.push([`rio-logs/${att.safeName.replace(/\.wpilog$/i, '.jsonl')}`, att.replayJsonl]);
+      }
+    }
+  }
 
   return files;
 }
@@ -933,15 +1006,15 @@ function crc32(bytes: Uint8Array): number {
   return (c ^ 0xffffffff) >>> 0;
 }
 
-/** 多文件 → zip 字节（store/无压缩;文件名 ASCII 化,内容 UTF-8） */
-export function buildZip(files: Array<[string, string]>): Uint8Array {
+/** 多文件 → zip 字节（store/无压缩;文件名 ASCII 化,支持 UTF-8 文本与原始二进制附件） */
+export function buildZip(files: Array<[string, string | Uint8Array]>): Uint8Array {
   const enc = new TextEncoder();
   const chunks: Uint8Array[] = [];
   const central: Uint8Array[] = [];
   let offset = 0;
-  for (const [name, text] of files) {
+  for (const [name, content] of files) {
     const nameBytes = enc.encode(name.replace(/[^\x20-\x7e]/g, '_'));
-    const data = enc.encode(text);
+    const data = typeof content === 'string' ? enc.encode(content) : content;
     const crc = crc32(data);
     const lh = new Uint8Array(30 + nameBytes.length);
     const lv = new DataView(lh.buffer);
@@ -998,12 +1071,24 @@ export function diagSanityCheck(files: Array<[string, string]>): string | null {
   return null;
 }
 
+/** 组装完整 zip 条目（白名单文本 + 校验后的二进制 WPILOG 附件） */
+export function buildDiagZipEntries(
+  ctx: DiagContext,
+  textFiles: Array<[string, string]> = buildDiagFiles(ctx),
+): Array<[string, string | Uint8Array]> {
+  const entries: Array<[string, string | Uint8Array]> = [...textFiles];
+  for (const att of normalizeWpilogAttachments(ctx.wpilogAttachments)) {
+    entries.push([`rio-logs/${att.safeName}`, att.bytes]);
+  }
+  return entries;
+}
+
 /** 导出诊断包（浏览器=下载;Tauri 壳=保存面板）;返回错误文案或 null */
 export async function exportDiagnostics(ctx: DiagContext): Promise<string | null> {
   const files = buildDiagFiles(ctx);
   const bad = diagSanityCheck(files);
   if (bad) return `脱敏检查未通过:${bad}`;
-  const zip = buildZip(files);
+  const zip = buildZip(buildDiagZipEntries(ctx, files));
   const name = `roboatc-diag-${ctx.appVersion}-${new Date().toISOString().slice(0, 10)}.zip`;
   const okSaved = await saveBytes(zip, name, 'application/zip');
   return okSaved ? null : '保存取消';

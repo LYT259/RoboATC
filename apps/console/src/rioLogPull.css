@@ -4,6 +4,12 @@
    零硬编码色值，全程使用 CSS 逻辑属性以完整支持 RTL（he-IL）。
    ============================================================ */
 
+.rlp-section-host {
+  inline-size: 100%;
+  max-inline-size: 980px;
+  margin-block-start: 14px;
+}
+
 .rlp-panel {
   border: 1px solid var(--border);
   border-radius: 10px;

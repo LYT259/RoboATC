@@ -16,6 +16,7 @@ import {
   formatByteSize,
   formatDurationMs,
   formatLogTimestamp,
+  validateBridgeUrl,
   type RioLogItem,
   type RioLogPullPhase,
   type RioTargetMode,
@@ -23,6 +24,7 @@ import {
   type WpilogReplayPayload,
 } from './rioLogPull';
 import { useRioLogPull } from './useRioLogPull';
+import type { Strings } from './ui-strings';
 import './rioLogPull.css';
 
 export interface RobotLogPullStrings {
@@ -191,19 +193,46 @@ export const ROBOT_LOG_PULL_STRINGS_EN: RobotLogPullStrings = {
 };
 
 /**
- * 从主控制台 `Strings` 对象中按约定前缀 `rioLog*` 提取文案（未定义字段平滑回落中文默认表）。
+ * 从主控制台 `Strings` 字典完整提取 `rioLog*` 多语词条（零遗漏，保证非中文语言零汉字残留）。
  */
 export function robotLogPullStringsFromI18n(
-  i18n?: Partial<Record<string, unknown>>,
+  i18n?: Partial<Strings> | Partial<Record<string, unknown>>,
 ): RobotLogPullStrings {
   if (!i18n) return ROBOT_LOG_PULL_STRINGS_ZH;
+  const dict = i18n as Record<string, unknown>;
   const pickStr = (key: string, fallback: string): string =>
-    typeof i18n[key] === 'string' && (i18n[key] as string).trim() !== ''
-      ? (i18n[key] as string)
+    typeof dict[key] === 'string' && (dict[key] as string).trim() !== ''
+      ? (dict[key] as string)
       : fallback;
   const base = ROBOT_LOG_PULL_STRINGS_ZH;
+  const pullSelectedFn =
+    typeof dict.rioLogPullSelectedBtn === 'function'
+      ? (dict.rioLogPullSelectedBtn as (count: number) => string)
+      : base.pullSelectedBtn;
+  const summaryFn =
+    typeof dict.rioLogSummaryBanner === 'function'
+      ? (pulled: number, skipped: number, invalid: number, failed: number) =>
+          (dict.rioLogSummaryBanner as (p: number, s: number, f: number) => string)(
+            pulled,
+            skipped,
+            invalid + failed,
+          )
+      : base.summaryBanner;
+  const rejectedFn =
+    typeof dict.rioLogRejectedHint === 'function'
+      ? (dict.rioLogRejectedHint as (count: number) => string)
+      : base.rejectedHint;
+  const parsedMetaFn =
+    typeof dict.rioLogParsedMeta === 'function'
+      ? (dict.rioLogParsedMeta as (v: string, e: number, p: number, d: string) => string)
+      : base.parsedMeta;
+  const historySummaryFn =
+    typeof dict.rioLogHistorySummary === 'function'
+      ? (dict.rioLogHistorySummary as (count: number) => string)
+      : base.historySummary;
+
+  const statusInvalid = pickStr('rioLogStatusInvalid', base.statusInvalid);
   return {
-    ...base,
     title: pickStr('rioLogTitle', base.title),
     subtitle: pickStr('rioLogSubtitle', base.subtitle),
     phaseIdle: pickStr('rioLogPhaseIdle', base.phaseIdle),
@@ -211,17 +240,49 @@ export function robotLogPullStringsFromI18n(
     phasePulling: pickStr('rioLogPhasePulling', base.phasePulling),
     phaseReady: pickStr('rioLogPhaseReady', base.phaseReady),
     phaseError: pickStr('rioLogPhaseError', base.phaseError),
+    bridgeOnlineSsh: pickStr('rioLogBridgeOnlineSsh', base.bridgeOnlineSsh),
+    bridgeOnlineMock: pickStr('rioLogBridgeOnlineMock', base.bridgeOnlineMock),
+    bridgeOffline: pickStr('rioLogBridgeOffline', base.bridgeOffline),
+    probeBridgeBtn: pickStr('rioLogProbeBridgeBtn', base.probeBridgeBtn),
     listBtn: pickStr('rioLogListBtn', base.listBtn),
     pullAllBtn: pickStr('rioLogPullAllBtn', base.pullAllBtn),
+    pullSelectedBtn: pullSelectedFn,
     importLocalBtn: pickStr('rioLogImportLocalBtn', base.importLocalBtn),
+    modeLabel: pickStr('rioLogModeLabel', base.modeLabel),
+    modeLan: pickStr('rioLogModeLan', base.modeLan),
+    modeUsb: pickStr('rioLogModeUsb', base.modeUsb),
+    modeCustom: pickStr('rioLogModeCustom', base.modeCustom),
+    teamLabel: pickStr('rioLogTeamLabel', base.teamLabel),
+    customHostLabel: pickStr('rioLogCustomHostLabel', base.customHostLabel),
+    customHostPh: pickStr('rioLogCustomHostPh', base.customHostPh),
+    bridgeUrlLabel: pickStr('rioLogBridgeUrlLabel', base.bridgeUrlLabel),
+    targetResolvedLabel: pickStr('rioLogTargetResolvedLabel', base.targetResolvedLabel),
+    offlineHint: pickStr('rioLogOfflineHint', base.offlineHint),
+    emptyList: pickStr('rioLogEmptyList', base.emptyList),
+    colFile: pickStr('rioLogColFile', base.colFile),
+    colSize: pickStr('rioLogColSize', base.colSize),
+    colModified: pickStr('rioLogColModified', base.colModified),
+    colStatus: pickStr('rioLogColStatus', base.colStatus),
+    colActions: pickStr('rioLogColActions', base.colActions),
+    selectAllLabel: pickStr('rioLogSelectAllLabel', base.selectAllLabel),
+    statusRemote: pickStr('rioLogStatusRemote', base.statusRemote),
+    statusPulled: pickStr('rioLogStatusPulled', base.statusPulled),
+    statusSkipped: pickStr('rioLogStatusSkipped', base.statusSkipped),
+    statusInvalid,
+    statusFailed: statusInvalid,
+    statusLocal: pickStr('rioLogStatusLocal', base.statusLocal),
+    localDirTag: pickStr('rioLogLocalDirTag', base.localDirTag),
     openReplayBtn: pickStr('rioLogOpenReplayBtn', base.openReplayBtn),
     attachDiagBtn: pickStr('rioLogAttachDiagBtn', base.attachDiagBtn),
     attachedDiagBtn: pickStr('rioLogAttachedDiagBtn', base.attachedDiagBtn),
-    statusPulled: pickStr('rioLogStatusPulled', base.statusPulled),
-    statusSkipped: pickStr('rioLogStatusSkipped', base.statusSkipped),
-    statusInvalid: pickStr('rioLogStatusInvalid', base.statusInvalid),
-    statusFailed: pickStr('rioLogStatusFailed', base.statusFailed),
-    statusLocal: pickStr('rioLogStatusLocal', base.statusLocal),
+    busyLabel: pickStr('rioLogBusyLabel', base.busyLabel),
+    summaryBanner: summaryFn,
+    rejectedHint: rejectedFn,
+    parsedMeta: parsedMetaFn,
+    historySummary: historySummaryFn,
+    historyEmpty: pickStr('rioLogHistoryEmpty', base.historyEmpty),
+    clearHistoryBtn: pickStr('rioLogClearHistoryBtn', base.clearHistoryBtn),
+    dismissErrorBtn: pickStr('rioLogDismissErrorBtn', base.dismissErrorBtn),
   };
 }
 
@@ -231,10 +292,14 @@ export interface RobotLogPullPanelProps {
   initialMode?: RioTargetMode;
   bridgeUrl?: string;
   autoProbeHealth?: boolean;
+  rememberSession?: boolean;
+  attachedDiagNames?: readonly string[];
+  attachedDiagBadge?: string | null;
+  notice?: string | null;
   fetchImpl?: typeof fetch;
   onOpenInReplay?: (payload: WpilogReplayPayload) => void;
   onAttachToDiagnostics?: (attachment: WpilogDiagnosticAttachment) => void;
-  i18n?: Partial<Record<string, unknown>>;
+  i18n?: Partial<Strings> | Partial<Record<string, unknown>>;
   strings?: Partial<RobotLogPullStrings>;
   compact?: boolean;
 }
@@ -280,6 +345,10 @@ export function RobotLogPullPanel({
   initialMode = 'lan',
   bridgeUrl = DEFAULT_RIO_LOG_BRIDGE_URL,
   autoProbeHealth = false,
+  rememberSession = false,
+  attachedDiagNames,
+  attachedDiagBadge = null,
+  notice = null,
   fetchImpl,
   onOpenInReplay,
   onAttachToDiagnostics,
@@ -302,6 +371,8 @@ export function RobotLogPullPanel({
     initialMode,
     initialBridgeUrl: bridgeUrl,
     autoProbeHealth,
+    rememberSession,
+    attachedNamesOverride: attachedDiagNames,
     fetchImpl,
     onOpenInReplay,
     onAttachToDiagnostics,
@@ -359,6 +430,11 @@ export function RobotLogPullPanel({
           >
             {bridgeBadgeText}
           </span>
+          {attachedDiagBadge && (
+            <span className="rlp-pill is-ok" data-testid="rio-log-attached-count">
+              {attachedDiagBadge}
+            </span>
+          )}
         </div>
 
         <div className="rlp-actions">
@@ -521,6 +597,12 @@ export function RobotLogPullPanel({
             {S.dismissErrorBtn}
           </button>
         </div>
+      )}
+
+      {notice && (
+        <p className="rlp-alert is-ok" aria-live="polite" data-testid="rio-log-notice">
+          {notice}
+        </p>
       )}
 
       {pull.lastPullSummary && (
@@ -702,6 +784,63 @@ export function RobotLogPullPanel({
         )}
       </details>
     </section>
+  );
+}
+
+function resolveInitialBridgeUrl(explicitUrl?: string): string {
+  if (explicitUrl) {
+    const checked = validateBridgeUrl(explicitUrl);
+    if (checked.ok) return checked.url;
+  }
+  if (typeof window !== 'undefined') {
+    const q = new URLSearchParams(window.location.search).get('rioLogBridge');
+    if (q) {
+      const checked = validateBridgeUrl(q);
+      if (checked.ok) return checked.url;
+    }
+  }
+  return DEFAULT_RIO_LOG_BRIDGE_URL;
+}
+
+export interface RobotLogPullSectionProps {
+  S: Strings;
+  initialTeam?: number;
+  knownTeams?: readonly number[];
+  bridgeUrl?: string;
+  attachedDiagNames?: readonly string[];
+  notice?: string | null;
+  onOpenInReplay?: (payload: WpilogReplayPayload) => void;
+  onAttachToDiagnostics?: (attachment: WpilogDiagnosticAttachment) => void;
+}
+
+/** Wave 2 自包含懒加载宿主：供 `App.tsx` 经 `React.lazy` 挂载至 `RecordingsOverviewSection.rioLogPullSlot` */
+export function RobotLogPullSection({
+  S,
+  initialTeam = 8810,
+  knownTeams,
+  bridgeUrl,
+  attachedDiagNames,
+  notice = null,
+  onOpenInReplay,
+  onAttachToDiagnostics,
+}: RobotLogPullSectionProps): JSX.Element {
+  const resolvedBridge = useMemo(() => resolveInitialBridgeUrl(bridgeUrl), [bridgeUrl]);
+  const attachedCount = attachedDiagNames?.length ?? 0;
+  return (
+    <div className="rlp-section-host" data-testid="rio-log-pull-section">
+      <RobotLogPullPanel
+        initialTeam={initialTeam}
+        knownTeams={knownTeams}
+        bridgeUrl={resolvedBridge}
+        rememberSession
+        attachedDiagNames={attachedDiagNames}
+        attachedDiagBadge={attachedCount > 0 ? S.rioLogAttachedCountBadge(attachedCount) : null}
+        notice={notice}
+        i18n={S}
+        onOpenInReplay={onOpenInReplay}
+        onAttachToDiagnostics={onAttachToDiagnostics}
+      />
+    </div>
   );
 }
 

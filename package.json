@@ -28,6 +28,7 @@
     "regression": "node scripts/regression.mjs",
     "rehearsal": "node scripts/show-dress-rehearsal.mjs",
     "osc-bridge": "node scripts/osc-udp-bridge.mjs",
+    "rio-logs": "node scripts/rio-log-pull.mjs",
     "aggregate": "npm run start -w @roboatc/aggregator",
     "release": "node scripts/make-release.mjs"
   },

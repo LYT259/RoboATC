@@ -39,6 +39,10 @@ export interface UseRioLogPullOptions {
   fetchImpl?: typeof fetch;
   /** 启动时是否自动探测一次本地桥接健康态（默认 false，按需触发避免控制台无谓报错） */
   autoProbeHealth?: boolean;
+  /** 跨视图切换（例如切入回放再返回）时在内存中保留当前拉取清单与历史（默认 false） */
+  rememberSession?: boolean;
+  /** 外部已附入诊断包的文件名列表（用于与宿主状态同步徽章） */
+  attachedNamesOverride?: readonly string[];
   onOpenInReplay?: (payload: WpilogReplayPayload) => void;
   onAttachToDiagnostics?: (attachment: WpilogDiagnosticAttachment) => void;
 }
@@ -98,27 +102,96 @@ function nextHistoryId(): string {
   return `rlp-${Date.now()}-${historySeq++}`;
 }
 
-export function useRioLogPull(options: UseRioLogPullOptions = {}): UseRioLogPullResult {
-  const [phase, setPhase] = useState<RioLogPullPhase>('idle');
-  const [mode, setMode] = useState<RioTargetMode>(options.initialMode ?? 'lan');
-  const [teamText, setTeamText] = useState<string>(String(options.initialTeam ?? 8810));
-  const [customHost, setCustomHost] = useState<string>(options.initialCustomHost ?? '');
-  const [bridgeUrl, setBridgeUrl] = useState<string>(
-    options.initialBridgeUrl ?? DEFAULT_RIO_LOG_BRIDGE_URL,
-  );
+interface RioLogSessionSnapshot {
+  phase: RioLogPullPhase;
+  mode: RioTargetMode;
+  teamText: string;
+  customHost: string;
+  bridgeUrl: string;
+  bridgeOnline: boolean;
+  bridgeHealth: BridgeHealthInfo | null;
+  entries: RioLogItem[];
+  history: PullHistoryEntry[];
+  attachedNames: string[];
+  rejectedCount: number;
+  lastPullSummary: PullRunSummary | null;
+}
 
-  const [bridgeOnline, setBridgeOnline] = useState<boolean>(false);
-  const [bridgeHealth, setBridgeHealth] = useState<BridgeHealthInfo | null>(null);
+let sessionSnapshot: RioLogSessionSnapshot | null = null;
+
+export function useRioLogPull(options: UseRioLogPullOptions = {}): UseRioLogPullResult {
+  const cached = options.rememberSession ? sessionSnapshot : null;
+  const initBridgeUrl =
+    options.initialBridgeUrl && options.initialBridgeUrl !== DEFAULT_RIO_LOG_BRIDGE_URL
+      ? options.initialBridgeUrl
+      : cached?.bridgeUrl ?? options.initialBridgeUrl ?? DEFAULT_RIO_LOG_BRIDGE_URL;
+
+  const [phase, setPhase] = useState<RioLogPullPhase>(() => cached?.phase ?? 'idle');
+  const [mode, setMode] = useState<RioTargetMode>(() => cached?.mode ?? options.initialMode ?? 'lan');
+  const [teamText, setTeamText] = useState<string>(
+    () => cached?.teamText ?? String(options.initialTeam ?? 8810),
+  );
+  const [customHost, setCustomHost] = useState<string>(
+    () => cached?.customHost ?? options.initialCustomHost ?? '',
+  );
+  const [bridgeUrl, setBridgeUrl] = useState<string>(initBridgeUrl);
+
+  const [bridgeOnline, setBridgeOnline] = useState<boolean>(() => cached?.bridgeOnline ?? false);
+  const [bridgeHealth, setBridgeHealth] = useState<BridgeHealthInfo | null>(
+    () => cached?.bridgeHealth ?? null,
+  );
   const [bridgeProbeError, setBridgeProbeError] = useState<string | null>(null);
 
-  const [entries, setEntries] = useState<RioLogItem[]>([]);
+  const [entries, setEntries] = useState<RioLogItem[]>(() => cached?.entries ?? []);
   const [selectedNames, setSelectedNames] = useState<string[]>([]);
-  const [history, setHistory] = useState<PullHistoryEntry[]>([]);
-  const [attachedNames, setAttachedNames] = useState<string[]>([]);
+  const [history, setHistory] = useState<PullHistoryEntry[]>(() => cached?.history ?? []);
+  const [attachedNames, setAttachedNames] = useState<string[]>(() => cached?.attachedNames ?? []);
   const [busyFile, setBusyFile] = useState<string | null>(null);
-  const [rejectedCount, setRejectedCount] = useState<number>(0);
-  const [lastPullSummary, setLastPullSummary] = useState<PullRunSummary | null>(null);
+  const [rejectedCount, setRejectedCount] = useState<number>(() => cached?.rejectedCount ?? 0);
+  const [lastPullSummary, setLastPullSummary] = useState<PullRunSummary | null>(
+    () => cached?.lastPullSummary ?? null,
+  );
   const [error, setError] = useState<string | null>(null);
+
+  const rememberSession = options.rememberSession === true;
+  useEffect(() => {
+    if (!rememberSession) return;
+    sessionSnapshot = {
+      phase: phase === 'listing' || phase === 'pulling' ? 'ready' : phase,
+      mode,
+      teamText,
+      customHost,
+      bridgeUrl,
+      bridgeOnline,
+      bridgeHealth,
+      entries,
+      history,
+      attachedNames,
+      rejectedCount,
+      lastPullSummary,
+    };
+  }, [
+    rememberSession,
+    phase,
+    mode,
+    teamText,
+    customHost,
+    bridgeUrl,
+    bridgeOnline,
+    bridgeHealth,
+    entries,
+    history,
+    attachedNames,
+    rejectedCount,
+    lastPullSummary,
+  ]);
+
+  const mergedAttachedNames = useMemo(() => {
+    if (!options.attachedNamesOverride || options.attachedNamesOverride.length === 0) {
+      return attachedNames;
+    }
+    return [...new Set([...attachedNames, ...options.attachedNamesOverride])];
+  }, [attachedNames, options.attachedNamesOverride]);
 
   const entriesRef = useRef<RioLogItem[]>(entries);
   entriesRef.current = entries;
@@ -638,7 +711,7 @@ export function useRioLogPull(options: UseRioLogPullOptions = {}): UseRioLogPull
     entries,
     selectedNames,
     history,
-    attachedNames,
+    attachedNames: mergedAttachedNames,
     busyFile,
     rejectedCount,
     lastPullSummary,
