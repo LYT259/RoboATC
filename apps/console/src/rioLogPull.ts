@@ -120,6 +120,8 @@ export interface RioLogItem {
   error: string | null;
   /** 本地直选或刚下载的文件字节（供一键载入回放 / 附入诊断包复用） */
   localBytes?: Uint8Array;
+  /** 缓存的回放 JSONL（与 localBytes 同步失效，避免重复解析） */
+  replayJsonl?: string | null;
 }
 
 export interface PullHistoryEntry {
@@ -918,14 +920,16 @@ export async function buildWpilogDiagnosticAttachment(input: {
 
   let summary = input.summary;
   let replayJsonl = input.replayJsonl ?? null;
-  if (!summary) {
+  if (!summary || (input.replayJsonl === undefined && summary.poseSampleCount > 0)) {
     const parsed = parseWpilogBytes(input.bytes, {
       defaultTeam: input.team ?? undefined,
       fileName: nc.name,
     });
     if (!parsed.ok) return { ok: false, error: parsed.error };
-    summary = parsed.summary;
-    replayJsonl = parsed.summary.poseSampleCount > 0 ? parsed.replayJsonl : null;
+    if (!summary) summary = parsed.summary;
+    if (input.replayJsonl === undefined) {
+      replayJsonl = parsed.summary.poseSampleCount > 0 ? parsed.replayJsonl : null;
+    }
   }
 
   const sha256 =
@@ -1008,6 +1012,7 @@ export async function importLocalWpilogBytes(input: {
     summary: parsed.summary,
     error: null,
     localBytes: input.bytes,
+    replayJsonl: parsed.summary.poseSampleCount > 0 ? parsed.replayJsonl : null,
   };
   const replayPayload: WpilogReplayPayload = {
     fileName: nc.name,

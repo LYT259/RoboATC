@@ -1351,6 +1351,9 @@ export async function startRioLogPullServer(options = {}) {
             res.destroy();
           }
         });
+        res.on('close', () => {
+          if (!res.writableEnded) rs.destroy();
+        });
         rs.pipe(res);
         return;
       }

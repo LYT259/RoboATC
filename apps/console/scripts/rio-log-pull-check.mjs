@@ -541,6 +541,38 @@ try {
       replayLinesValid,
   );
 
+  // 3i2. 回归验证 Issue #56：带已有 summary（未显式传 replayJsonl）调用 buildWpilogDiagnosticAttachment 仍须补齐 replayJsonl
+  const diagAttWithSummary = parsed.ok
+    ? await buildWpilogDiagnosticAttachment({
+        fileName: showLogName,
+        bytes: downloaded.bytes,
+        sha256: downloaded.sha256,
+        team: 8810,
+        source: 'bridge',
+        summary: parsed.summary,
+      })
+    : { ok: false, error: 'parse failed' };
+  const diagAttExplicitNull = parsed.ok
+    ? await buildWpilogDiagnosticAttachment({
+        fileName: showLogName,
+        bytes: downloaded.bytes,
+        sha256: downloaded.sha256,
+        team: 8810,
+        source: 'local-file',
+        summary: parsed.summary,
+        replayJsonl: null,
+      })
+    : { ok: false, error: 'parse failed' };
+  ok(
+    'Fixes #56：传入已有 summary 但未传 replayJsonl 时自动补齐回放 JSONL，显式传 null 时保持尊重',
+    diagAttWithSummary.ok &&
+      typeof diagAttWithSummary.attachment.replayJsonl === 'string' &&
+      diagAttWithSummary.attachment.replayJsonl.includes('"type":"pose"') &&
+      diagAttWithSummary.attachment.replayJsonl.includes('"xM":1.25') &&
+      diagAttExplicitNull.ok &&
+      diagAttExplicitNull.attachment.replayJsonl === null,
+  );
+
   // 3j. 本地直选兜底（桥接离线场景）+ 有界历史列表上限
   const localOk = await importLocalWpilogBytes({
     fileName: `/tmp/usb-stick/${directLogName}`,
@@ -682,9 +714,11 @@ const hasUnsafeExec =
   /(?<!\.)\bexec(?:Sync)?\s*\(|import\s*\{[^}]*\bexec(?:Sync)?\b[^}]*\}\s*from\s*['"]node:child_process['"]|shell\s*:\s*true/.test(
     scriptText,
   );
+const cleansUpStreamOnClose =
+  scriptText.includes("res.on('close'") && scriptText.includes('rs.destroy()');
 ok(
-  'scripts/rio-log-pull.mjs 仅使用 execFile(argv, { shell: false })，零 shell 字符串拼接',
-  usesExecFile && !hasUnsafeExec,
+  'scripts/rio-log-pull.mjs 仅使用 execFile(argv, { shell: false }) 且流式断连销毁 FD',
+  usesExecFile && !hasUnsafeExec && cleansUpStreamOnClose,
 );
 
 const panelText = readFileSync(new URL('../src/RobotLogPullPanel.tsx', import.meta.url), 'utf8');

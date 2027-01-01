@@ -350,6 +350,8 @@ export function useRioLogPull(options: UseRioLogPullOptions = {}): UseRioLogPull
             error: item.error ?? null,
             localBytes:
               item.status === 'pulled' || shaChanged || !ready ? undefined : existing?.localBytes,
+            replayJsonl:
+              item.status === 'pulled' || shaChanged || !ready ? undefined : existing?.replayJsonl,
           });
         }
         return [...byName.values()];
@@ -521,6 +523,7 @@ export function useRioLogPull(options: UseRioLogPullOptions = {}): UseRioLogPull
                   summary: parsed.summary,
                   sha256: loaded.sha256 ?? e.sha256,
                   localBytes: loaded.bytes,
+                  replayJsonl: parsed.summary.poseSampleCount > 0 ? parsed.replayJsonl : null,
                 }
               : e,
           ),
@@ -566,6 +569,7 @@ export function useRioLogPull(options: UseRioLogPullOptions = {}): UseRioLogPull
           team,
           source: loaded.entry.source,
           summary: loaded.entry.summary ?? undefined,
+          replayJsonl: loaded.entry.replayJsonl,
         });
         if (!built.ok) {
           setError(built.error);
@@ -581,6 +585,7 @@ export function useRioLogPull(options: UseRioLogPullOptions = {}): UseRioLogPull
                   summary: built.attachment.summary,
                   sha256: built.attachment.sha256,
                   localBytes: loaded.bytes,
+                  replayJsonl: built.attachment.replayJsonl,
                 }
               : e,
           ),
