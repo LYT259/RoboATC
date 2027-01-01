@@ -65,7 +65,7 @@ export const HOT_RELOAD_PENDING_NOTICE_ZH = '有新版待应用，请先停演�
  * 稳定内容指纹（纯 TS 标准 SHA-256，同步、确定性、零外部依赖）
  * ============================================================ */
 
-const SHA256_K = new Uint32Array([
+const SHA256_K = [
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
   0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
   0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
@@ -74,9 +74,13 @@ const SHA256_K = new Uint32Array([
   0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
   0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
   0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
-]);
+] as const;
 
-const TEXT_ENCODER = new TextEncoder();
+let cachedTextEncoder: { encode(input?: string): Uint8Array } | null = null;
+function getTextEncoder(): { encode(input?: string): Uint8Array } {
+  if (!cachedTextEncoder) cachedTextEncoder = new TextEncoder();
+  return cachedTextEncoder;
+}
 
 function rotr32(x: number, n: number): number {
   return (x >>> n) | (x << (32 - n));
@@ -84,12 +88,12 @@ function rotr32(x: number, n: number): number {
 
 /** 计算字符串的精确 UTF-8 字节长度 */
 export function utf8ByteLength(text: string): number {
-  return TEXT_ENCODER.encode(text).byteLength;
+  return getTextEncoder().encode(text).byteLength;
 }
 
 /** 纯 JS 同步标准 SHA-256（返回 64 位小写十六进制摘要） */
 export function sha256Hex(input: string | Uint8Array): string {
-  const bytes = typeof input === 'string' ? TEXT_ENCODER.encode(input) : input;
+  const bytes = typeof input === 'string' ? getTextEncoder().encode(input) : input;
   const bitLen = bytes.length * 8;
   // 填充至 64 字节（512 位）整数倍：0x80 + 零填充 + 64 位大端位长度
   const paddedLen = Math.ceil((bytes.length + 9) / 64) * 64;

@@ -648,17 +648,18 @@ const barText = readFileSync(join(CONSOLE_SRC, 'PathHotReloadBar.tsx'), 'utf8');
 const hookText = readFileSync(join(CONSOLE_SRC, 'usePathHotReload.ts'), 'utf8');
 const hasHardcodedTsxColor = /#[0-9a-fA-F]{3,8}\b|rgba?\s*\(|hsla?\s*\(/.test(barText);
 ok(
-  'PathHotReloadBar.tsx 0 硬编码色值、导出中/英默认表与懒加载宿主组件且 Wave 1 零耦合 ui-strings',
+  'PathHotReloadBar.tsx 0 硬编码色值、导出中/英默认表、10 语映射与懒加载宿主组件，且对 ui-strings 仅作 type-only 引用',
   !hasHardcodedTsxColor &&
     barText.includes('export const PATH_HOT_RELOAD_STRINGS_ZH') &&
     barText.includes('export const PATH_HOT_RELOAD_STRINGS_EN') &&
+    barText.includes('export function pathHotReloadStringsFromI18n') &&
     barText.includes('strings?: Partial<PathHotReloadBarStrings>') &&
-    barText.includes('i18n?: Partial<PathHotReloadBarStrings>') &&
+    barText.includes('i18n?: Partial<PathHotReloadBarStrings> | Strings') &&
     barText.includes('export function PathHotReloadBar') &&
     barText.includes('export function PathHotReloadSection') &&
     barText.includes('export default PathHotReloadSection') &&
     barText.includes('role="alert"') &&
-    !/ui-strings/.test(barText) &&
+    !/import\s+\{[^}]*\}\s+from\s+['"]\.\/ui-strings['"]/.test(barText) &&
     hookText.includes('export function usePathHotReload') &&
     hookText.includes('export class PathHotReloadEngine'),
 );

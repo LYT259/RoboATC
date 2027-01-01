@@ -24,6 +24,7 @@ import {
   type PathHotReloadSnapshot,
   type UsePathHotReloadOptions,
 } from './usePathHotReload';
+import type { Strings } from './ui-strings';
 import './pathHotReload.css';
 
 /* ============================================================
@@ -164,6 +165,65 @@ export const PATH_HOT_RELOAD_STRINGS_EN: PathHotReloadBarStrings = {
   fsUnsupportedHint: 'File handle polling unavailable; use Check File to reload manually',
 };
 
+/** 将主仓 10 语 Strings 映射为 PathHotReloadBarStrings（驻留懒加载分包内，零膨胀首屏主包） */
+export function pathHotReloadStringsFromI18n(S: Strings): PathHotReloadBarStrings {
+  return {
+    title: S.phrTitle,
+    watchingCount: S.phrWatchingCount,
+    watchingEmpty: S.phrWatchingEmpty,
+    pendingCount: S.phrPendingCount,
+    targetTeamLabel: S.phrTargetTeam,
+    watchFileBtn: S.phrWatchFileBtn,
+    manualCheckBtn: S.phrManualCheckBtn,
+    pollNowBtn: S.phrPollNowBtn,
+    modeManual: S.phrModeManual,
+    modeAutoIdleOnly: S.phrModeAuto,
+    gateReady: S.phrGateReady,
+    gateBlockedPrefix: S.phrGateBlockedPrefix,
+    gateBlockedNotice: S.phrGateBlockedNotice,
+    gateReasonLabels: {
+      invalid_safety_context: S.phrReasonInvalidCtx,
+      estop_latched: S.phrReasonEstop,
+      show_mode_locked: S.phrReasonShowLocked,
+      perimeter_running: S.phrReasonPerimeter,
+      show_phase_armed: S.phrReasonArmed,
+      show_phase_running: S.phrReasonRunning,
+      show_phase_held: S.phrReasonHeld,
+      show_phase_stopped: S.phrReasonStopped,
+      unknown_show_phase: S.phrReasonUnknownPhase,
+    },
+    metricWaypoints: S.phrMetricWaypoints,
+    metricDuration: S.phrMetricDuration,
+    metricDrift: S.phrMetricDrift,
+    metricMaxSpeed: S.phrMetricMaxSpeed,
+    metricInterference: S.phrMetricInterference,
+    metricZones: S.phrMetricZones,
+    zoneCompliant: S.phrZoneCompliant,
+    zoneViolation: S.phrZoneViolation,
+    newRiskTitle: S.phrNewRiskTitle,
+    newInterferenceDetail: S.phrNewInterference,
+    newZoneDetail: S.phrNewZoneDetail,
+    applyBtn: S.phrApplyBtn,
+    applyAllBtn: S.phrApplyAllBtn,
+    dismissBtn: S.phrDismissBtn,
+    rollbackBtn: S.phrRollbackBtn,
+    removeWatchBtn: S.phrRemoveWatchBtn,
+    clearErrorsBtn: S.phrClearErrorsBtn,
+    rollbackHint: S.phrRollbackHint,
+    corruptRejectedTitle: S.phrCorruptTitle,
+    corruptPreservedNote: S.phrCorruptPreserved,
+    deferredFromAutoBadge: S.phrDeferredFromAuto,
+    settingsAttachedBadge: S.phrSettingsAttached,
+    fsUnsupportedHint: S.phrFsUnsupported,
+  };
+}
+
+function isFullConsoleStrings(
+  v: Partial<PathHotReloadBarStrings> | Strings | undefined,
+): v is Strings {
+  return Boolean(v && typeof v === 'object' && 'phrTitle' in v);
+}
+
 /* ============================================================
  * 组件 Props 与渲染实现
  * ============================================================ */
@@ -177,8 +237,8 @@ export interface PathHotReloadBarProps {
   compact?: boolean;
   /** 文案覆盖（Wave 2 接入 10 语字典） */
   strings?: Partial<PathHotReloadBarStrings>;
-  /** 等价于 strings，便于外部以 i18n 属性注入 */
-  i18n?: Partial<PathHotReloadBarStrings>;
+  /** 等价于 strings，或直接传入主仓 10 语 Strings 字典对象 */
+  i18n?: Partial<PathHotReloadBarStrings> | Strings;
   onPickAndWatch?: (robot: number) => void;
   onManualFiles?: (files: FileList, robot: number) => void;
   onRemoveWatch?: (watchId: string) => void;
@@ -202,7 +262,7 @@ function formatConflictPairs(diff: HotReloadPathDiff): string {
       const t = p.earliestConflictTimeS !== null ? ` @ ${p.earliestConflictTimeS.toFixed(2)}s` : '';
       return `#${p.robotA}↔#${p.robotB}${t}`;
     })
-    .join('、');
+    .join(', ');
 }
 
 export function PathHotReloadBar({
@@ -222,13 +282,17 @@ export function PathHotReloadBar({
   onRollbackLast,
   onClearErrors,
 }: PathHotReloadBarProps): JSX.Element {
+  const resolvedI18n: Partial<PathHotReloadBarStrings> | undefined = isFullConsoleStrings(i18n)
+    ? pathHotReloadStringsFromI18n(i18n)
+    : i18n;
+
   const S: PathHotReloadBarStrings = {
     ...PATH_HOT_RELOAD_STRINGS_ZH,
-    ...i18n,
+    ...resolvedI18n,
     ...strings,
     gateReasonLabels: {
       ...PATH_HOT_RELOAD_STRINGS_ZH.gateReasonLabels,
-      ...(i18n?.gateReasonLabels ?? {}),
+      ...(resolvedI18n?.gateReasonLabels ?? {}),
       ...(strings?.gateReasonLabels ?? {}),
     },
   };
@@ -277,7 +341,11 @@ export function PathHotReloadBar({
           <span
             className={`phr-pill ${snapshot.gate.allowed ? 'is-ok' : 'is-warn'}`}
             data-testid="phr-gate-pill"
-            title={snapshot.gate.message}
+            title={
+              snapshot.gate.allowed
+                ? S.gateReady
+                : `${S.gateBlockedNotice} (${gateBlockedReasonsText})`
+            }
           >
             {snapshot.gate.allowed
               ? S.gateReady
@@ -579,7 +647,11 @@ export function PathHotReloadBar({
                       type="button"
                       className={`phr-btn ${d.hasNewRisk ? 'phr-btn-danger' : 'phr-btn-primary'}`}
                       disabled={!snapshot.gate.allowed}
-                      title={!snapshot.gate.allowed ? snapshot.gate.message : undefined}
+                      title={
+                        !snapshot.gate.allowed
+                          ? `${S.gateBlockedNotice} (${gateBlockedReasonsText})`
+                          : undefined
+                      }
                       data-testid={`phr-apply-${item.robot}`}
                       onClick={() => onApplyPending(item.id)}
                     >
@@ -600,7 +672,7 @@ export function PathHotReloadBar({
             {S.rollbackHint(
               snapshot.lastApplied.robot,
               snapshot.lastApplied.filename,
-              snapshot.lastApplied.diffSummaryLine,
+              shortFingerprint(snapshot.lastApplied.appliedFingerprint, 8),
             )}
           </span>
           {onRollbackLast && (
@@ -608,7 +680,11 @@ export function PathHotReloadBar({
               type="button"
               className="phr-btn"
               disabled={!snapshot.gate.allowed}
-              title={!snapshot.gate.allowed ? snapshot.gate.message : undefined}
+              title={
+                !snapshot.gate.allowed
+                  ? `${S.gateBlockedNotice} (${gateBlockedReasonsText})`
+                  : undefined
+              }
               data-testid="phr-rollback-btn"
               onClick={() => onRollbackLast(snapshot.lastApplied?.id)}
             >
@@ -629,7 +705,7 @@ export interface PathHotReloadSectionProps extends UsePathHotReloadOptions {
   availableTeams?: readonly number[];
   compact?: boolean;
   strings?: Partial<PathHotReloadBarStrings>;
-  i18n?: Partial<PathHotReloadBarStrings>;
+  i18n?: Partial<PathHotReloadBarStrings> | Strings;
   /** 可选向外部暴露完整 Hook API（供调试或测试钩子使用） */
   apiRef?: { current: PathHotReloadApi | null };
 }

@@ -13,6 +13,7 @@ import {
   defaultPerimeterPaths,
   poseOnPathAt,
   minSeparationFromPositions,
+  type HotReloadShowPhase,
   type ImportedExternalPath,
   type StageZoneConfig,
 } from '@roboatc/field-model';
@@ -82,6 +83,7 @@ import { externalImportStringsFromI18n } from './ExternalImportPanel';
 import { RadioFlasherPanel } from './RadioFlasherPanel';
 import { loadRadioProfiles, type SavedRadioRecord } from './radioProfile';
 import { openWithSystem, saveBytes } from './exportSave';
+import type { HotReloadApplyPayload, HotReloadRollbackPayload } from './usePathHotReload';
 
 const ReplayMediaPanelLazy = lazy(() =>
   import('./ReplayMediaBar').then((m) => ({ default: m.ReplayMediaPanel })),
@@ -91,6 +93,9 @@ const OscOutputPanelLazy = lazy(() =>
 );
 const ManagedSimSectionLazy = lazy(() =>
   import('./ManagedSimPanel').then((m) => ({ default: m.ManagedSimSection })),
+);
+const PathHotReloadSectionLazy = lazy(() =>
+  import('./PathHotReloadBar').then((m) => ({ default: m.PathHotReloadSection })),
 );
 // exportSave 按需动态导入(浏览器模式永不加载 Tauri 插件)
 
@@ -349,6 +354,57 @@ export function App() {
       setEditorMsg(S.exImportedMsg(team, imported.footprint.lengthM, imported.footprint.widthM));
     },
     [activeRobots, editor, recordImportedFootprint, S],
+  );
+
+  const handleHotReloadApply = useCallback(
+    (payload: HotReloadApplyPayload): void => {
+      const team = payload.imported.path.robot;
+      if (!activeRobots.includes(team)) {
+        if (activeRobots.length >= MAX_ROBOTS) {
+          setEditorMsg(`${S.rmMax} (#${team})`);
+          return;
+        }
+        const list = [...activeRobots, team].sort((a, b) => a - b);
+        setActiveRobots(list);
+        saveActive(list);
+      }
+      editor.importRobotPath(payload.imported.path);
+      recordImportedFootprint(payload.imported);
+      setEditorMsg(S.phrAppliedMsg(team, payload.filename));
+    },
+    [activeRobots, editor, recordImportedFootprint, S],
+  );
+
+  const handleHotReloadRollback = useCallback(
+    (payload: HotReloadRollbackPayload): void => {
+      if (payload.restoredPath) {
+        editor.importRobotPath(payload.restoredPath);
+      } else {
+        editor.loadJson(JSON.stringify(payload.nextShow));
+      }
+      if (payload.snapshot.previousFootprint) {
+        recordImportedFootprint({
+          format: 'roboatc-path',
+          formatVersion: 'rollback',
+          name: payload.snapshot.filename,
+          path: payload.restoredPath ?? { robot: payload.snapshot.robot, waypoints: [] },
+          durationS: payload.nextShow.durationShowUs / 1e6,
+          pathLengthM: 0,
+          footprint: payload.restoredFootprint,
+          bumperOffsetM: payload.restoredBumperOffsetM,
+          footprintSource: 'embedded-config',
+          holonomic: true,
+          companionSettings: null,
+          transformApplied: { offsetX: 0, offsetY: 0, rotationRad: 0 },
+          events: [],
+          splits: [],
+          sampleStats: { rawCount: 0, outputCount: 0, maxSpeedMps: 0 },
+          warnings: [],
+        });
+      }
+      setEditorMsg(S.phrRolledBackMsg(payload.snapshot.robot, payload.snapshot.filename));
+    },
+    [editor, recordImportedFootprint, S],
   );
 
   const externalImportStrings = useMemo(() => externalImportStringsFromI18n(S), [S]);
@@ -1586,6 +1642,33 @@ export function App() {
               onApplyExternalImport={handleApplyExternalImport}
               fourIssues={fourIssues}
               editorMsg={editorMsg}
+              hotReloadSlot={(
+                <Suspense fallback={null}>
+                  <PathHotReloadSectionLazy
+                    show={activeShow}
+                    availableTeams={activeRobots}
+                    footprintsByRobot={footprintsByRobot}
+                    stage={fieldMap.map.sizeM}
+                    stageZones={radarDispatch.stageZones}
+                    safety={{
+                      showPhase: (
+                        show.phase !== 'idle'
+                          ? show.phase
+                          : [...robots.values()].some((r) => r.health?.showState === 'armed')
+                            ? 'armed'
+                            : 'idle'
+                      ) as HotReloadShowPhase,
+                      estopLatched: globalEstopLatched,
+                      showModeLocked: showMode,
+                      perimeterRunning: perimeter.snapshot.state === 'running',
+                    }}
+                    compact
+                    i18n={S}
+                    onApplyPath={handleHotReloadApply}
+                    onRollbackPath={handleHotReloadRollback}
+                  />
+                </Suspense>
+              )}
             />
           ) : null}
 
