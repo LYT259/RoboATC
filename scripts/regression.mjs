@@ -34,7 +34,7 @@ const ALL_GUI_SMOKES = [
   'keypad-mapping-smoke', 'robots-custom-smoke', 'e2e-four-modules-smoke',
   'stage3d-smoke', 'stage3d-overlays-smoke', 'showcase-load-smoke',
   'radio-flasher-smoke', 'link-topic-smoke', 'replay-osc-smoke',
-  'managed-sim-smoke', 'mech-smoke',
+  'managed-sim-smoke', 'mech-smoke', 'hot-reload-smoke',
 ];
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -395,6 +395,7 @@ async function main() {
   await run('单元 link-topic-check', () => sh('link-topic-check', 'node scripts/link-topic-check.mjs', { cwd: CONSOLE, tail: 6 }));
   await run('单元 replay-osc-check', () => sh('replay-osc-check', 'node scripts/replay-osc-check.mjs', { cwd: CONSOLE, tail: 6 }));
   await run('单元 managed-sim-check', () => sh('managed-sim-check', 'node scripts/managed-sim-check.mjs', { cwd: CONSOLE, tail: 6 }));
+  await run('单元 hot-reload-check', () => sh('hot-reload-check', 'node scripts/hot-reload-check.mjs', { cwd: CONSOLE, tail: 6 }));
 
   const unitChecks = ['i18n-check', 'fieldmap-check', 'glb-check', 'formation-check', 'updatechannel-check', 'keypad-check', 'stage3d-zones-check'];
   for (const c of unitChecks) {
