@@ -1,0 +1,240 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - beta
+      - stable
+  pull_request:
+    branches:
+      - beta
+      - stable
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  node-and-checks:
+    name: Node, Tests, Build & Static Gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22 (with native TypeScript type stripping)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "^22.18.0"
+          cache: "npm"
+
+      - name: Print Node and npm versions
+        run: node -v && npm -v
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck all workspaces
+        run: npm run typecheck
+
+      - name: Run unit tests across all five core packages
+        run: |
+          npm test -w @roboatc/show-protocol
+          npm test -w @roboatc/multi-ds
+          npm test -w @roboatc/field-model
+          npm test -w @roboatc/fake-robot
+          npm test -w @roboatc/radio-flasher
+
+      - name: Build console production bundle
+        run: npm run build
+
+      - name: Run headless regression checks
+        run: npm run regression -- --no-gui --no-robot
+
+      - name: Run OSC 1.0 UDP bridge self-test
+        run: node scripts/osc-udp-bridge.mjs --self-test --self-test-udp-port 18788 --self-test-ws-port 18798
+
+      - name: ADR-0021 zero Chrome runtime static check
+        run: |
+          node --input-type=module -e '
+            import fs from "node:fs";
+            import path from "node:path";
+
+            const pkg = JSON.parse(fs.readFileSync("apps/console/package.json", "utf8"));
+            const prodDeps = Object.keys(pkg.dependencies ?? {});
+            const bannedDep = /^(playwright|puppeteer|chromium|chrome)/i;
+            const badDeps = prodDeps.filter((d) => bannedDep.test(d));
+            if (badDeps.length > 0) {
+              console.error("ADR-0021 violation in apps/console/package.json dependencies:", badDeps.join(", "));
+              process.exit(1);
+            }
+
+            const srcRoot = "apps/console/src";
+            const bannedSrc = /\b(playwright(?:-core)?|puppeteer(?:-core)?|chromium)\b|google\s+chrome|channel\s*:\s*["'\'']chrome["'\'']/i;
+            const hits = [];
+            function walk(dir) {
+              for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+                const full = path.join(dir, entry.name);
+                if (entry.isDirectory()) {
+                  walk(full);
+                } else if (/\.(?:[cm]?[jt]sx?|css|html)$/.test(entry.name)) {
+                  const lines = fs.readFileSync(full, "utf8").split(/\r?\n/);
+                  lines.forEach((line, idx) => {
+                    if (bannedSrc.test(line)) {
+                      hits.push(`${full}:${idx + 1}: ${line.trim()}`);
+                    }
+                  });
+                }
+              }
+            }
+            walk(srcRoot);
+
+            if (hits.length > 0) {
+              console.error("ADR-0021 runtime source violation:\n" + hits.join("\n"));
+              process.exit(1);
+            }
+            console.log(`ADR-0021 OK: ${prodDeps.length} prod dependencies and apps/console/src/ have zero Playwright/Puppeteer/Chrome runtime references.`);
+          '
+
+      - name: Public repository privacy hygiene static gate
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          import re
+          import subprocess
+          import sys
+
+          # 1. Fail if any .gitignore-excluded file was force-tracked into git.
+          ignored_tracked = [
+              p for p in subprocess.check_output(
+                  ["git", "ls-files", "-ci", "--exclude-standard"], text=True
+              ).splitlines()
+              if p.strip()
+          ]
+          if ignored_tracked:
+              sys.exit("Privacy gate failed: tracked files match .gitignore:\n  " + "\n  ".join(ignored_tracked))
+
+          # 2. Generic sensitive-file denylist on git ls-files (defense in depth).
+          tracked_files = [
+              p for p in subprocess.check_output(["git", "ls-files", "-z"], text=True).split("\0")
+              if p
+          ]
+          sensitive_path_re = re.compile(
+              r"(?:^|/)(?:\.env(?:\.(?!example$)[^/]+)?|[^/]+\.(?:key|pem|p12|pfx))$",
+              re.IGNORECASE,
+          )
+          bad_paths = [p for p in tracked_files if sensitive_path_re.search(p)]
+          if bad_paths:
+              sys.exit("Privacy gate failed: sensitive key/env files tracked:\n  " + "\n  ".join(bad_paths))
+
+          # 3. Scan tracked text files for leaked absolute home paths or PEM private keys.
+          home_path_re = re.compile(
+              r"/(?:Users|home)/[A-Za-z0-9._-]+/"
+              r"|[A-Za-z]:\\Users\\[A-Za-z0-9._-]+\\"
+          )
+          private_key_re = re.compile(r"-{5}BEGIN [A-Z ]*PRIVATE KEY-{5}")
+          content_hits = []
+          for rel in tracked_files:
+              data = pathlib.Path(rel).read_bytes()
+              if b"\x00" in data:
+                  continue
+              text = data.decode("utf-8", errors="replace")
+              for lineno, line in enumerate(text.splitlines(), start=1):
+                  if home_path_re.search(line) or private_key_re.search(line):
+                      content_hits.append(f"{rel}:{lineno}: {line.strip()[:160]}")
+          if content_hits:
+              sys.exit("Privacy gate failed: home paths or private keys found:\n  " + "\n  ".join(content_hits))
+
+          print(f"Privacy hygiene OK: {len(tracked_files)} tracked files checked, 0 ignored/sensitive files, 0 home paths or private keys.")
+          PY
+
+  rust-check:
+    name: Rust & Tauri Shell Check (macOS)
+    # tauri.conf.json targets macOS (.app/.dmg) and Cargo.toml includes macOS-only
+    # objc2/AppKit dependencies for runtime Dock icon switching; running on macos-latest
+    # validates the full native target without flaky Linux WebKitGTK apt installs.
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "apps/console/src-tauri -> target"
+
+      - name: Verify Cargo.lock pins rustls >= 0.23.45
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          import re
+          import sys
+
+          lock_text = pathlib.Path("apps/console/src-tauri/Cargo.lock").read_text(encoding="utf-8")
+          versions = re.findall(
+              r'(?ms)^\[\[package\]\]\s*\nname = "rustls"\s*\nversion = "([^"]+)"',
+              lock_text,
+          )
+          if not versions:
+              sys.exit("Cargo.lock check failed: rustls package entry not found")
+          min_ver = (0, 23, 45)
+          for ver in versions:
+              parsed = tuple(int(part) for part in ver.split(".")[:3])
+              if parsed < min_ver:
+                  sys.exit(f"Cargo.lock check failed: rustls {ver} < 0.23.45")
+          print(f"Cargo.lock rustls check OK: {', '.join(versions)} (>= 0.23.45)")
+          PY
+
+      - name: Prepare frontendDist and Tauri externalBin placeholders
+        run: |
+          python3 - <<'PY'
+          import json
+          import pathlib
+          import stat
+          import subprocess
+
+          rustc_info = subprocess.check_output(["rustc", "-vV"], text=True)
+          triple = next(
+              line.split(": ", 1)[1].strip()
+              for line in rustc_info.splitlines()
+              if line.startswith("host: ")
+          )
+          tauri_dir = pathlib.Path("apps/console/src-tauri")
+          conf = json.loads((tauri_dir / "tauri.conf.json").read_text(encoding="utf-8"))
+          for rel in conf.get("bundle", {}).get("externalBin", []):
+              p = tauri_dir / f"{rel}-{triple}"
+              p.parent.mkdir(parents=True, exist_ok=True)
+              p.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+              p.chmod(p.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+              print(f"Prepared sidecar placeholder: {p}")
+
+          dist_dir = pathlib.Path("apps/console/dist")
+          dist_dir.mkdir(parents=True, exist_ok=True)
+          index_html = dist_dir / "index.html"
+          if not index_html.exists():
+              index_html.write_text(
+                  '<!doctype html><meta charset="utf-8"><title>RoboATC CI</title>\n',
+                  encoding="utf-8",
+              )
+              print(f"Prepared frontendDist placeholder: {index_html}")
+          PY
+
+      - name: Run Rust unit tests (locked, zero warnings)
+        working-directory: apps/console/src-tauri
+        env:
+          RUSTFLAGS: "-D warnings"
+        run: cargo test --locked
+
+      - name: Check Rust crate (locked, zero warnings)
+        working-directory: apps/console/src-tauri
+        env:
+          RUSTFLAGS: "-D warnings"
+        run: cargo check --locked
