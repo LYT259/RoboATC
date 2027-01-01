@@ -34,7 +34,7 @@ const ALL_GUI_SMOKES = [
   'keypad-mapping-smoke', 'robots-custom-smoke', 'e2e-four-modules-smoke',
   'stage3d-smoke', 'stage3d-overlays-smoke', 'showcase-load-smoke',
   'radio-flasher-smoke', 'link-topic-smoke', 'replay-osc-smoke',
-  'managed-sim-smoke',
+  'managed-sim-smoke', 'mech-smoke',
 ];
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

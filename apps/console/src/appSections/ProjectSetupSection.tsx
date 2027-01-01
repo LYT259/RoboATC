@@ -47,6 +47,8 @@ export interface ProjectSetupSectionProps {
   afterOverviewSlot?: ReactNode;
   /** Wave 2 扩展槽位：紧随音视频轨面板之后（供路线 3 OSC 输出面板挂载） */
   afterMediaSlot?: ReactNode;
+  /** Wave 2 扩展槽位：外部路径热重载面板（供路线 1 零冲突懒挂载） */
+  hotReloadSlot?: ReactNode;
   /** Wave 2 扩展槽位：项目准备页底部扩展区 */
   footerSlot?: ReactNode;
 }
@@ -76,6 +78,7 @@ export function ProjectSetupSection({
   onApplyExternalImport,
   afterOverviewSlot,
   afterMediaSlot,
+  hotReloadSlot,
   footerSlot,
 }: ProjectSetupSectionProps): JSX.Element {
   const durationS = show.durationShowUs / 1e6;
@@ -146,6 +149,7 @@ export function ProjectSetupSection({
         strings={externalImportStrings}
         onApplyImport={onApplyExternalImport}
       />
+      {hotReloadSlot}
       {footerSlot}
     </>
   );

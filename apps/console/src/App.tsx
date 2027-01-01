@@ -1,11 +1,9 @@
 import { WorkspaceSidebar, type WorkspacePage } from './Workspace';
 import { fieldDisplayName } from './fieldName';
 import { toChoreoTraj, toPathPlannerPath, toGhostAuto } from './pathExport';
-import { AiPanel } from './AiPanel';
 import { aiUiEnabled } from './aiFeature';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  DEFAULT_FOOTPRINT,
   SHOWCASE_DEFAULT_TEAMS,
   buildShowcaseShowTemplate,
   upgradeToFourElements,
@@ -13,91 +11,78 @@ import {
   normalizeAudioTrack,
   normalizeVideoTrackConfig,
   defaultPerimeterPaths,
+  poseOnPathAt,
+  minSeparationFromPositions,
   type ImportedExternalPath,
-  type RobotFootprint,
   type StageZoneConfig,
 } from '@roboatc/field-model';
-import { ntTopics, simTopology, type MultiDsRobotStatus, type RobotDispatchReport, type RobotId } from '@roboatc/show-protocol';
-import { useRobots, type RobotState } from './useRobots';
+import { ntTopics, simTopology, type RobotDispatchReport, type RobotId } from '@roboatc/show-protocol';
+import { useRobots } from './useRobots';
 import { useMultiDs } from './useMultiDs';
 import { useShow } from './useShow';
 import { useRecorder } from './useRecorder';
 import { useReplay } from './useReplay';
-import { useBackends } from './useBackends';
+import { useBackends, isTauriShell } from './useBackends';
 import { jsonlToWpilog } from './wpilog-export';
 import { useTelemetry } from './useTelemetry';
 import { usePathEditor } from './usePathEditor';
-import { EditorCanvas } from './EditorCanvas';
-import { ShowTimeline } from './ShowTimeline';
-import {
-  Stage3DLazy,
-  preloadStage3D,
-  type CameraPreset,
-  type Robot3DData,
-  type Robot3DStatusLike,
-  type Stage3DPerimeterOverlayInput,
+import type {
+  CameraPreset,
+  Robot3DData,
+  Robot3DStatusLike,
+  Stage3DPerimeterOverlayInput,
 } from './Stage3DLazy';
 import {
   ProjectSetupSection,
-  EditorInspectorSection,
+  EditorWorkspaceSection,
   PreflightChecksSection,
+  LinkQualityDiagSlot,
+  TopicBrowserDiagSlot,
+  PerformStageSection,
+  RobotsFleetSection,
+  SessionTransportBar,
+  WorkspaceModalsSection,
+  AppOverlaysSection,
   RecordingsOverviewSection,
   ReplayBarSection,
-  ReplayTransportControls,
+  downloadJsonl,
+  downloadCsv,
+  downloadShowReport,
+  downloadWpilog,
+  timestampForFilename,
+  useRobotFootprints,
+  useDispatchEstopAudit,
+  useDiagnosticsFeed,
+  type PathExportFormat,
+  type PerformViewMode,
+  type PreviewState,
+  type UpdateSessionBadge,
+  type AppAiContext,
 } from './appSections';
 import { useMech } from './useMech';
 import { useDiskFree } from './useDiskFree';
-import { poseOnPathAt, minSeparationFromPositions } from '@roboatc/field-model';
 import { useI18n } from './i18n';
-import type { Strings } from './ui-strings';
-import { Preferences } from './Preferences';
-import { FieldMapDialog } from './FieldMapDialog';
-import { buildPreflight, TopicBrowser } from './PreflightPanel';
-import { MechanismChart, type MechSeries } from './MechanismChart';
-import { LinkQualityAggregator, type FleetLinkSummary } from './linkQuality';
-import { TopicBrowserStore, type PinToChartPayload, type TopicEntry } from './topicBrowserModel';
+import { buildPreflight } from './PreflightPanel';
 import { usePerimeterVerification } from './usePerimeterVerification';
-import { FirstRunGuide, shouldShowFirstRun } from './FirstRunGuide';
-import { FieldBackdrop, FieldGrid } from './FieldBackdrop';
+import { shouldShowFirstRun } from './FirstRunGuide';
 import { useFieldMap } from './useFieldMap';
-import { isTauriShell } from './useBackends';
-import { loadActive, saveActive, loadTargets, saveTargets, MAX_ROBOTS, type RobotTarget } from './robotRegistry';
-import { persistedSet } from './appStorage';
-import { useUnitPref, FT_M, IN_M } from './unitPref';
+import { loadActive, saveActive, loadTargets, MAX_ROBOTS, type RobotTarget } from './robotRegistry';
+import { useUnitPref } from './unitPref';
 import { useResolvedTheme } from './themePref';
 import { useDryTest } from './dryTest';
 import { useLadder, setLadder, auditLadder, LADDER_SCALE, type LadderLevel } from './useLadder';
-import { LadderCeremony } from './LadderCeremony';
-import {
-  buildPostShowReportMarkdown,
-  exportDiagnostics,
-  perimeterSnapshotToDiag,
-  type DiagContext,
-  type DiagDispatchEventSummary,
-  type DiagDispatchSummary,
-  type DiagEstopAuditRecord,
-  type DiagPostShowExtensions,
-  type DiagRobotFootprintEntry,
-  type PostShowReportContext,
-} from './diagnostics';
+import { exportDiagnostics, type DiagContext } from './diagnostics';
 import { useUpdateChannel } from './updateChannel';
-import { RadarDispatchView } from './RadarDispatchView';
 import { useRadarDispatch } from './useRadarDispatch';
 import { readLanBootstrapParams } from './useLanMonitor';
 import { useAudioSync } from './useAudioSync';
-import { AudioTrackPanel } from './AudioTrackPanel';
 import { useVideoSync } from './useVideoSync';
-import { VideoTrackPanel, videoPanelStringsFromI18n } from './VideoTrackPanel';
+import { videoPanelStringsFromI18n } from './VideoTrackPanel';
 import { externalImportStringsFromI18n } from './ExternalImportPanel';
 import { RadioFlasherPanel } from './RadioFlasherPanel';
 import { loadRadioProfiles, type SavedRadioRecord } from './radioProfile';
+import { openWithSystem, saveBytes } from './exportSave';
 
-const LinkQualityPanelLazy = lazy(() =>
-  import('./LinkQualityPanel').then((m) => ({ default: m.LinkQualityPanel })),
-);
-const TopicBrowserPanelLazy = lazy(() =>
-  import('./TopicBrowserPanel').then((m) => ({ default: m.TopicBrowserPanel })),
-);
 const ReplayMediaPanelLazy = lazy(() =>
   import('./ReplayMediaBar').then((m) => ({ default: m.ReplayMediaPanel })),
 );
@@ -107,150 +92,7 @@ const OscOutputPanelLazy = lazy(() =>
 const ManagedSimSectionLazy = lazy(() =>
   import('./ManagedSimPanel').then((m) => ({ default: m.ManagedSimSection })),
 );
-const PINNED_TOPIC_COLORS = ['var(--c1)', 'var(--c2)', 'var(--c3)', 'var(--c4)', 'var(--c5)', 'var(--c6)'] as const;
 // exportSave 按需动态导入(浏览器模式永不加载 Tauri 插件)
-
-const RAD2DEG = 180 / Math.PI;
-
-/** 世界坐标 → SVG 屏幕坐标（世界 +y 向观众，SVG y 向下 → 翻转 y；航向随之取负） */
-function toScreen(x: number, y: number): string {
-  return `${x.toFixed(3)},${(-y).toFixed(3)}`;
-}
-
-function RobotMarker({
-  robot,
-  x,
-  y,
-  headingRad,
-  trail,
-  live,
-  dim,
-  index,
-  ghost = false,
-}: {
-  robot: number;
-  x: number;
-  y: number;
-  headingRad: number;
-  trail: Array<{ x: number; y: number }> | null;
-  live: boolean;
-  dim: boolean;
-  index: number;
-  /** 对比场幽灵（虚线轮廓,不画轨迹） */
-  ghost?: boolean;
-}): JSX.Element {
-  const fw = DEFAULT_FOOTPRINT.widthM / 2;
-  const fl = DEFAULT_FOOTPRINT.lengthM / 2;
-  const headingDeg = -headingRad * RAD2DEG;
-  // MK5i Swerve 框架底盘（2026-08-30 用户指令:无中间部分,只留四边框架 + 四角轮组）
-  const pod = 0.17;                       // 轮组边长(米)
-  const podX = fl - pod / 2 - 0.04;       // 轮组中心:贴前后梁
-  const podY = fw - pod / 2 - 0.04;       // 贴左右梁
-  return (
-    <g className={`robot-layer robot-${(index % 6) + 1} ${live ? '' : 'idle'} ${dim ? 'dimmed' : ''} ${ghost ? 'replay-ghost' : ''}`}>
-      {trail && !ghost && trail.length > 1 && (
-        <polyline points={trail.map((p) => toScreen(p.x, p.y)).join(' ')} className="trail" />
-      )}
-      <g transform={`translate(${x} ${-y}) rotate(${headingDeg})`}>
-        {/* 四边框架(描边不填充,长轴沿局部 +x 即航向) */}
-        <rect x={-fl} y={-fw} width={fl * 2} height={fw * 2} rx={0.04} className="robot-body" />
-        {/* 四角 swerve 轮组（2026-08-30 用户指令:圆形轮,非方块） */}
-        {([[1, 1], [1, -1], [-1, 1], [-1, -1]] as const).map(([sx, sy]) => (
-          <circle key={`${sx}${sy}`} cx={sx * podX} cy={sy * podY} r={pod / 2} className="robot-pod" />
-        ))}
-        {/* 航向指示：车头短线（局部 +x 端） */}
-        <line x1={fl} y1={0} x2={fl + 0.3} y2={0} className="heading" />
-      </g>
-      {/* 名牌压在底盘框架中心（2026-08-30 用户指令:字样在机器上面而非旁边）;不随航向旋转,保持可读 */}
-      <g transform={`translate(${x} ${-y})`} className={`robot-nameplate np-${(index % 6) + 1}`}>
-        <text y={-0.09} textAnchor="middle" className="np-check" fill={live ? 'var(--ok)' : 'var(--text-faint)'}>
-          {live ? '✓' : '✗'}
-        </text>
-        <text y={0.27} textAnchor="middle" className="np-name">
-          {String(robot % 100).padStart(2, '0')}
-        </text>
-      </g>
-    </g>
-  );
-}
-
-function dsStateText(ds: MultiDsRobotStatus | undefined, ntLive: boolean, showState: string | undefined, S: Strings): string {
-  if (!ds) return S.stMultiDsNotConn;
-  if (ds.state === 'estopped') return S.stEstop;
-  if (!ds.linked) return S.stOffline;
-  if (ds.state !== 'enabled') return S.stNotEnabled;
-  // DS 已使能：细分演出层
-  switch (showState) {
-    case 'running': return ntLive ? S.stMoving : S.stRunNoData;
-    case 'held': return S.stHolding;
-    case 'stopped': return S.stShowEnded;
-    case 'armed': return S.stArmed;
-    default: return S.stEnabled;
-  }
-}
-
-function downloadBlob(blob: Blob, name: string): void {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = name;
-  a.click();
-  // Safari 对即时吊销的 blob URL 有中止下载的历史问题，延迟吊销
-  setTimeout(() => URL.revokeObjectURL(url), 5000);
-}
-
-function downloadJsonl(text: string): void {
-  downloadBlob(
-    new Blob([text], { type: 'application/jsonl' }),
-    `showlog-${timestampForFilename()}.jsonl`,
-  );
-}
-
-
-function timestampForFilename(): string {
-  const now = new Date();
-  const p = (n: number): string => String(n).padStart(2, '0');
-  return `${now.getFullYear()}${p(now.getMonth() + 1)}${p(now.getDate())}-${p(now.getHours())}${p(now.getMinutes())}${p(now.getSeconds())}`;
-}
-
-/** JSONL → CSV（§9.4 甄别纳入:pose 流表格化,复盘数据共享） */
-function downloadCsv(jsonl: string): void {
-  const rows: string[] = ['tRecMs,type,robot,tShowS,xM,yM,headingRad,value,channel'];
-  for (const line of jsonl.split('\n')) {
-    const s = line.trim();
-    if (!s) continue;
-    try {
-      const r = JSON.parse(s) as Record<string, unknown>;
-      if (r.type === 'pose') {
-        rows.push([r.tRecMs, 'pose', r.robot, (Number(r.tShowUs) / 1e6).toFixed(3), r.xM, r.yM, r.headingRad, '', ''].join(','));
-      } else if (r.type === 'mech') {
-        rows.push([r.tRecMs, 'mech', r.robot, '', '', '', '', r.value, r.channel].join(','));
-      }
-    } catch { /* 坏行跳过 */ }
-  }
-  downloadBlob(new Blob([rows.join('\n')], { type: 'text/csv' }), `showlog-${timestampForFilename()}.csv`);
-}
-
-/** JSONL + 四项扩展事实 → Markdown 演后复盘报告（§10.6-6 / §10.22 / §10.24 / §10.26） */
-function downloadShowReport(
-  jsonl: string,
-  lineCount: number,
-  extra?: Omit<PostShowReportContext, 'showLogJsonl' | 'lineCount'>,
-): void {
-  const md = buildPostShowReportMarkdown({
-    showLogJsonl: jsonl,
-    lineCount,
-    ...extra,
-  });
-  downloadBlob(new Blob([md], { type: 'text/markdown' }), `show-report-${timestampForFilename()}.md`);
-}
-
-function downloadWpilog(jsonl: string): void {
-  const blob = jsonlToWpilog(jsonl);
-  if (blob) downloadBlob(blob, `showlog-${timestampForFilename()}.wpilog`);
-}
-
-
 
 export function App() {
   const { S } = useI18n();
@@ -278,14 +120,14 @@ export function App() {
   const [rehearse, setRehearse] = useState(false);
   const sawRunRef = useRef(false);
   // 仿真预演（计划书 Phase 3）:编辑数据驱动的本地动画——不经 NT/DS/录制
-  const [preview, setPreview] = useState<{ tS: number; playing: boolean }>({ tS: 0, playing: false });
+  const [preview, setPreview] = useState<PreviewState>({ tS: 0, playing: false });
   const previewRef = useRef(preview);
   previewRef.current = preview;
   const lanBootRef = useRef(readLanBootstrapParams());
   const lanBoot = lanBootRef.current;
   const [view3D, setView3D] = useState(true); // 回放默认 3D（2026-08-27 §3a）
   /** 现场演控主视图模式：经典航空雷达调度（默认） / 2D 舞台 / 3D 舞台 */
-  const [performView, setPerformView] = useState<'radar' | '2d' | '3d'>(lanBoot.performView ?? 'radar');
+  const [performView, setPerformView] = useState<PerformViewMode>(lanBoot.performView ?? 'radar');
   /** 若当前窗口为只读 5900 局域网机位（director / backstage），不争抢本机 5899 主控连接 */
   const [readonlyLanStation, setReadonlyLanStation] = useState<boolean>(
     () => lanBoot.role !== undefined && lanBoot.role !== 'master',
@@ -312,6 +154,10 @@ export function App() {
   const [connectOpen, setConnectOpen] = useState(false);
   const [diagNote, setDiagNote] = useState('');
   const [diagMsg, setDiagMsg] = useState<string | null>(null);
+  /** ChatGPT 式自动更新（§10.13）:静默下载会话 + 进度 */
+  const [updSession, setUpdSession] = useState<UpdateSessionBadge | null>(null);
+  const [updPct, setUpdPct] = useState<number | null>(null);
+  const [updReady, setUpdReady] = useState(false);
   /** §10.13 启动/切通道静默检查 → 自动下载 → 完成即安装（退出也生效）;UI 提示可立即重启。
    *  全应用唯一的自动更新入口（2026-09-06 边界复查:此前启动另有独立 effect,同启双查双装） */
   const channel = useUpdateChannel();
@@ -355,31 +201,9 @@ export function App() {
   const [firstRun, setFirstRun] = useState(shouldShowFirstRun);
   const editorFileRef = useRef<HTMLInputElement | null>(null);
   const [editorMsg, setEditorMsg] = useState<string | null>(null);
-  
+
   const dispatchReportsRef = useRef<Map<RobotId, RobotDispatchReport>>(new Map());
-  const linkAggRef = useRef<LinkQualityAggregator | null>(null);
-  if (linkAggRef.current === null) {
-    linkAggRef.current = new LinkQualityAggregator();
-  }
-  const topicStoreRef = useRef<TopicBrowserStore | null>(null);
-  if (topicStoreRef.current === null) {
-    topicStoreRef.current = new TopicBrowserStore();
-  }
-  const [selectedLinkRobot, setSelectedLinkRobot] = useState<RobotId | null>(null);
-  const [watchedTopics, setWatchedTopics] = useState<string[]>([]);
-  const [pinnedChartTopics, setPinnedChartTopics] = useState<string[]>([]);
-  const [diagSnapshot, setDiagSnapshot] = useState<{
-    nowMs: number;
-    linkSummary: FleetLinkSummary;
-    topics: TopicEntry[];
-  }>(() => {
-    const now = performance.now();
-    return {
-      nowMs: now,
-      linkSummary: linkAggRef.current!.getFleetSummary(now),
-      topics: topicStoreRef.current!.listTopics(),
-    };
-  });
+  const diagFeed = useDiagnosticsFeed(activeRobots, preflightOpen);
 
   const { robots, sendCommand, sendDispatchCommand, publishClock, publishLadder, publishStageZones } = useRobots({
     teams: activeRobots,
@@ -390,74 +214,50 @@ export function App() {
         recorder.pushPose(robot, pose);
         telemetry.onPose(robot, pose);
         telemetry.onShowClock(pose.tShowUs);
-        const now = performance.now();
-        linkAggRef.current?.recordMessage(robot, 1, 48, now);
-        topicStoreRef.current?.upsert({
+        diagFeed.recordTopicMessage(robot, 48, {
           name: ntTopics.pose(robot),
           type: 'double[]',
           value: [pose.tShowUs, pose.xM, pose.yM, pose.headingRad],
-          updatedAtMs: now,
-          robot,
         });
       },
       onHealth: (robot, health) => {
         recorder.pushHealth(robot, health);
-        const now = performance.now();
-        linkAggRef.current?.recordMessage(robot, 1, 128, now);
-        topicStoreRef.current?.upsert({
+        diagFeed.recordTopicMessage(robot, 128, {
           name: ntTopics.health(robot),
           type: 'json',
           value: health,
-          updatedAtMs: now,
-          robot,
         });
       },
       onMech: (robot, sample) => {
         mech.push(robot, sample);
         recorder.pushMech(robot, sample.channel, sample.value);
-        const now = performance.now();
-        linkAggRef.current?.recordMessage(robot, 1, 32, now);
-        topicStoreRef.current?.upsert({
+        diagFeed.recordTopicMessage(robot, 32, {
           name: ntTopics.mech(robot, sample.channel),
           type: 'double',
           value: sample.value,
-          updatedAtMs: now,
-          robot,
         });
       },
       onComponentPoses: (robot, poses) => {
         mech.setComponentPoses(robot, poses);
-        const now = performance.now();
-        linkAggRef.current?.recordMessage(robot, 1, Math.max(64, poses.length * 48), now);
-        topicStoreRef.current?.upsert({
+        diagFeed.recordTopicMessage(robot, Math.max(64, poses.length * 48), {
           name: ntTopics.componentPoses(robot),
           type: 'json',
           value: poses,
-          updatedAtMs: now,
-          robot,
         });
       },
       onHardware: (robot, hw) => {
-        const now = performance.now();
-        linkAggRef.current?.recordMessage(robot, 1, 96, now);
-        topicStoreRef.current?.upsert({
+        diagFeed.recordTopicMessage(robot, 96, {
           name: ntTopics.hardware(robot),
           type: 'json',
           value: hw,
-          updatedAtMs: now,
-          robot,
         });
       },
       onDispatchReport: (robot, report) => {
         dispatchReportsRef.current.set(robot, report);
-        const now = performance.now();
-        linkAggRef.current?.recordMessage(robot, 1, 160, now);
-        topicStoreRef.current?.upsert({
+        diagFeed.recordTopicMessage(robot, 160, {
           name: ntTopics.yieldState(robot),
           type: 'json',
           value: report,
-          updatedAtMs: now,
-          robot,
         });
       },
     },
@@ -530,87 +330,7 @@ export function App() {
     setActiveRobots(list);
     saveActive(list);
   };
-  /** 每台车已绑定的真实含保险杠外廓尺寸（§10.9 settings.json 伴读/外部导入持久化） */
-  const FOOTPRINTS_STORAGE_KEY = 'roboatc.robots.footprints.v1';
-  const FOOTPRINT_META_STORAGE_KEY = 'roboatc.robots.footprintMeta.v1';
-  const [footprintsByRobot, setFootprintsByRobot] = useState<Map<number, RobotFootprint>>(() => {
-    const out = new Map<number, RobotFootprint>();
-    try {
-      const raw = localStorage.getItem(FOOTPRINTS_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as Record<string, unknown>;
-        if (parsed && typeof parsed === 'object') {
-          for (const [k, v] of Object.entries(parsed)) {
-            const team = Number(k);
-            const fp = v as Partial<RobotFootprint> | null;
-            if (
-              Number.isInteger(team) &&
-              team >= 1 &&
-              team <= 99999 &&
-              fp &&
-              typeof fp.lengthM === 'number' &&
-              Number.isFinite(fp.lengthM) &&
-              fp.lengthM >= 0.15 &&
-              fp.lengthM <= 3.0 &&
-              typeof fp.widthM === 'number' &&
-              Number.isFinite(fp.widthM) &&
-              fp.widthM >= 0.15 &&
-              fp.widthM <= 3.0
-            ) {
-              out.set(team, { lengthM: fp.lengthM, widthM: fp.widthM });
-            }
-          }
-        }
-      }
-    } catch {
-      /* 损坏缓存静默退回默认足迹 */
-    }
-    return out;
-  });
-
-  /** 伴读 settings.json / 外部导入保险杠来源与物理元数据（供诊断包与演后复盘报告导出） */
-  const [footprintMetaByRobot, setFootprintMetaByRobot] = useState<Map<number, DiagRobotFootprintEntry>>(() => {
-    const out = new Map<number, DiagRobotFootprintEntry>();
-    try {
-      const raw = localStorage.getItem(FOOTPRINT_META_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as Record<string, Partial<DiagRobotFootprintEntry>>;
-        if (parsed && typeof parsed === 'object') {
-          for (const [k, v] of Object.entries(parsed)) {
-            const team = Number(k);
-            if (
-              Number.isInteger(team) &&
-              team >= 1 &&
-              team <= 99999 &&
-              v &&
-              typeof v.lengthM === 'number' &&
-              Number.isFinite(v.lengthM) &&
-              typeof v.widthM === 'number' &&
-              Number.isFinite(v.widthM)
-            ) {
-              out.set(team, {
-                robot: team,
-                lengthM: v.lengthM,
-                widthM: v.widthM,
-                bumperOffsetM: v.bumperOffsetM ?? null,
-                source: typeof v.source === 'string' ? v.source : 'default',
-                sourceDetail: typeof v.sourceDetail === 'string' ? v.sourceDetail : null,
-                holonomic: typeof v.holonomic === 'boolean' ? v.holonomic : null,
-                massKg: typeof v.massKg === 'number' && Number.isFinite(v.massKg) ? v.massKg : null,
-                maxDriveSpeedMps:
-                  typeof v.maxDriveSpeedMps === 'number' && Number.isFinite(v.maxDriveSpeedMps)
-                    ? v.maxDriveSpeedMps
-                    : null,
-              });
-            }
-          }
-        }
-      }
-    } catch {
-      /* 损坏缓存静默忽略 */
-    }
-    return out;
-  });
+  const { footprintsByRobot, footprintMetaByRobot, recordImportedFootprint } = useRobotFootprints();
 
   const handleApplyExternalImport = useCallback(
     (imported: ImportedExternalPath): void => {
@@ -625,37 +345,10 @@ export function App() {
         saveActive(list);
       }
       editor.importRobotPath(imported.path);
-      setFootprintsByRobot((prev) => {
-        const next = new Map(prev);
-        next.set(team, imported.footprint);
-        const obj: Record<string, RobotFootprint> = {};
-        for (const [k, v] of next.entries()) obj[String(k)] = v;
-        persistedSet(FOOTPRINTS_STORAGE_KEY, JSON.stringify(obj));
-        return next;
-      });
-      setFootprintMetaByRobot((prev) => {
-        const next = new Map(prev);
-        next.set(team, {
-          robot: team,
-          lengthM: imported.footprint.lengthM,
-          widthM: imported.footprint.widthM,
-          bumperOffsetM: imported.bumperOffsetM,
-          source: imported.footprintSource,
-          sourceDetail: imported.companionSettings
-            ? imported.companionSettings.format
-            : imported.format,
-          holonomic: imported.holonomic,
-          massKg: imported.companionSettings?.massKg ?? null,
-          maxDriveSpeedMps: imported.companionSettings?.maxDriveSpeedMps ?? null,
-        });
-        const obj: Record<string, DiagRobotFootprintEntry> = {};
-        for (const [k, v] of next.entries()) obj[String(k)] = v;
-        persistedSet(FOOTPRINT_META_STORAGE_KEY, JSON.stringify(obj));
-        return next;
-      });
+      recordImportedFootprint(imported);
       setEditorMsg(S.exImportedMsg(team, imported.footprint.lengthM, imported.footprint.widthM));
     },
-    [activeRobots, editor, S],
+    [activeRobots, editor, recordImportedFootprint, S],
   );
 
   const externalImportStrings = useMemo(() => externalImportStringsFromI18n(S), [S]);
@@ -917,6 +610,7 @@ export function App() {
       perimeter.simulatedPoses,
     );
   }, [perimeter.summary, perimeter.snapshot.state, perimeter.simulatedPoses]);
+
   // Fixes #16：任何外部/远程终端（5900 导演/后台或底层 multi-DS）触发全场急停时，主控必须同步停止演出时钟、本地预演、录制与托管模拟（解除急停绝不自动续播）
   useEffect(() => {
     if (!globalEstopLatched) return;
@@ -937,246 +631,14 @@ export function App() {
     managedSimEstopRef.current = fn;
   }, []);
 
-  // 会话级视觉改线/冲突/让行/改任务与 5900 多终端急停审计累积器（供诊断包与演后复盘报告导出）
-  const dispatchAuditRef = useRef<{
-    seenVisionRoutes: Set<string>;
-    seenConflicts: Set<string>;
-    seenPriorityCmds: Set<string>;
-    seenResumedConflicts: Set<string>;
-    seenTaskSwitches: Set<string>;
-    prevYielding: Map<number, number>;
-    prevSingleStopped: Set<number>;
-    yieldHoldCount: number;
-    totalYieldWaitMs: number;
-    singleStopCount: number;
-    recentEvents: DiagDispatchEventSummary[];
-  }>({
-    seenVisionRoutes: new Set(),
-    seenConflicts: new Set(),
-    seenPriorityCmds: new Set(),
-    seenResumedConflicts: new Set(),
-    seenTaskSwitches: new Set(),
-    prevYielding: new Map(),
-    prevSingleStopped: new Set(),
-    yieldHoldCount: 0,
-    totalYieldWaitMs: 0,
-    singleStopCount: 0,
-    recentEvents: [],
+  const buildPostShowExtensions = useDispatchEstopAudit({
+    activeRobots,
+    radarDispatch,
+    multiDsHubSnapshot: multiDs.hubSnapshot,
+    perimeterSnapshot: perimeter.snapshot,
+    footprintsByRobot,
+    footprintMetaByRobot,
   });
-  const estopAuditRef = useRef<DiagEstopAuditRecord[]>([]);
-  const estopAuditSeenRef = useRef<Set<string>>(new Set());
-
-  useEffect(() => {
-    const audit = dispatchAuditRef.current;
-    const nowMs = Date.now();
-    const pushEv = (ev: DiagDispatchEventSummary): void => {
-      audit.recentEvents.push(ev);
-      if (audit.recentEvents.length > 24) audit.recentEvents.shift();
-    };
-
-    for (const rt of radarDispatch.routes) {
-      if (rt.source === 'vision_reroute' && rt.visionRoute) {
-        const key = `${rt.robot}:${rt.visionRoute.routeId}:${rt.visionRoute.revision}`;
-        if (!audit.seenVisionRoutes.has(key)) {
-          audit.seenVisionRoutes.add(key);
-        }
-      } else if (rt.source === 'task_switch') {
-        const snapBot = radarDispatch.snapshot.robots.find((b) => b.robot === rt.robot);
-        const key = `${rt.robot}:${snapBot?.currentTaskId ?? 'switched'}`;
-        if (!audit.seenTaskSwitches.has(key)) {
-          audit.seenTaskSwitches.add(key);
-          pushEv({
-            atMs: nowMs,
-            kind: 'task_switched',
-            robots: [rt.robot],
-            detail: snapBot?.currentTaskLabel ?? '切换任务',
-          });
-        }
-      }
-    }
-
-    for (const c of radarDispatch.snapshot.activeConflicts) {
-      if (!audit.seenConflicts.has(c.conflictId)) {
-        audit.seenConflicts.add(c.conflictId);
-        pushEv({
-          atMs: c.predictedAtMs || nowMs,
-          kind: 'conflict_predicted',
-          robots: [...c.robots],
-          conflictId: c.conflictId,
-          detail: `ETA ${c.etaS.toFixed(1)}s (${c.severity})`,
-        });
-      }
-    }
-
-    for (const dState of radarDispatch.snapshot.activeDispatches) {
-      if (dState.decidedByCommandId && !audit.seenPriorityCmds.has(dState.decidedByCommandId)) {
-        audit.seenPriorityCmds.add(dState.decidedByCommandId);
-        pushEv({
-          atMs: dState.updatedAtMs || nowMs,
-          kind: 'priority_assigned',
-          robots: [...dState.robots],
-          conflictId: dState.conflictId,
-          detail: dState.priorityRobot ? `先行 #${dState.priorityRobot}` : null,
-        });
-      }
-      if (dState.phase === 'resumed' && !audit.seenResumedConflicts.has(dState.conflictId)) {
-        audit.seenResumedConflicts.add(dState.conflictId);
-        pushEv({
-          atMs: dState.updatedAtMs || nowMs,
-          kind: 'yield_resumed',
-          robots: [...dState.robots],
-          conflictId: dState.conflictId,
-          detail: '前车通过后自动续行',
-        });
-      }
-    }
-
-    const activeYielding = new Set<number>();
-    const activeSingleStopped = new Set<number>();
-    for (const rb of radarDispatch.snapshot.robots) {
-      const mode = rb.yieldState?.mode;
-      const isYielding = mode === 'yielding_stopped' || mode === 'yielding_decelerate';
-      if (isYielding) {
-        activeYielding.add(rb.robot);
-        if (!audit.prevYielding.has(rb.robot)) {
-          audit.prevYielding.set(rb.robot, nowMs);
-          audit.yieldHoldCount += 1;
-          pushEv({
-            atMs: nowMs,
-            kind: 'yield_hold',
-            robots: [rb.robot],
-            conflictId: rb.yieldState?.conflictId ?? null,
-            detail: mode,
-          });
-        }
-      }
-      if (rb.singleStopped || mode === 'single_stopped') {
-        activeSingleStopped.add(rb.robot);
-        if (!audit.prevSingleStopped.has(rb.robot)) {
-          audit.singleStopCount += 1;
-          pushEv({
-            atMs: nowMs,
-            kind: 'single_stop',
-            robots: [rb.robot],
-            detail: '单机停止',
-          });
-        }
-      }
-    }
-    for (const [robotId, startedMs] of [...audit.prevYielding.entries()]) {
-      if (!activeYielding.has(robotId)) {
-        audit.totalYieldWaitMs += Math.max(0, nowMs - startedMs);
-        audit.prevYielding.delete(robotId);
-      }
-    }
-    audit.prevSingleStopped = activeSingleStopped;
-  }, [radarDispatch.snapshot, radarDispatch.routes]);
-
-  useEffect(() => {
-    const appendAudit = (rec: DiagEstopAuditRecord): void => {
-      const key = `${rec.requestId ?? ''}|${rec.triggeredAtMs}|${rec.sourceTerminalId}|${rec.sourceRole}`;
-      if (estopAuditSeenRef.current.has(key)) return;
-      estopAuditSeenRef.current.add(key);
-      estopAuditRef.current.push({
-        ...rec,
-        seq: estopAuditRef.current.length + 1,
-        autoResumeAllowed: false,
-      });
-    };
-
-    const snapLast = radarDispatch.snapshot.estop.lastTriggeredBy;
-    if (snapLast) {
-      appendAudit({
-        seq: snapLast.seq,
-        requestId: snapLast.requestId,
-        triggeredAtMs: snapLast.triggeredAtMs,
-        masterReceivedAtMs: snapLast.masterReceivedAtMs,
-        sourceTerminalId: snapLast.sourceTerminalId,
-        sourceRole: snapLast.sourceRole,
-        sourceDisplayName: snapLast.sourceDisplayName ?? null,
-        reason: snapLast.reason,
-        affectedTeams: [...radarDispatch.snapshot.estop.latchedTeams],
-        autoResumeAllowed: false,
-      });
-    }
-
-    const hubLast = multiDs.hubSnapshot?.safety.lastEstopBy;
-    if (hubLast) {
-      appendAudit({
-        seq: hubLast.seq,
-        requestId: hubLast.requestId,
-        triggeredAtMs: hubLast.triggeredAtMs,
-        masterReceivedAtMs: hubLast.atMs,
-        sourceTerminalId: hubLast.terminalId,
-        sourceRole: hubLast.role,
-        sourceDisplayName: hubLast.label,
-        reason: hubLast.reason,
-        affectedTeams: [...(multiDs.hubSnapshot?.safety.estopLatchedTeams ?? activeRobots)],
-        autoResumeAllowed: false,
-      });
-    }
-  }, [radarDispatch.snapshot.estop, multiDs.hubSnapshot, activeRobots]);
-
-  const buildPostShowExtensions = useCallback((): DiagPostShowExtensions => {
-    const audit = dispatchAuditRef.current;
-    const nowMs = Date.now();
-    let ongoingWaitMs = 0;
-    for (const startedMs of audit.prevYielding.values()) {
-      ongoingWaitMs += Math.max(0, nowMs - startedMs);
-    }
-
-    const teamsAll = new Set<number>(activeRobots);
-    for (const team of footprintsByRobot.keys()) teamsAll.add(team);
-    for (const team of footprintMetaByRobot.keys()) teamsAll.add(team);
-
-    const robotFootprints: DiagRobotFootprintEntry[] = [...teamsAll]
-      .sort((a, b) => a - b)
-      .map((team) => {
-        const meta = footprintMetaByRobot.get(team);
-        if (meta) return meta;
-        const fp = footprintsByRobot.get(team);
-        if (fp) {
-          return {
-            robot: team,
-            lengthM: fp.lengthM,
-            widthM: fp.widthM,
-            bumperOffsetM: null,
-            source: 'robot-profile',
-            sourceDetail: 'persisted-footprint',
-            holonomic: null,
-          };
-        }
-        return {
-          robot: team,
-          lengthM: DEFAULT_FOOTPRINT.lengthM,
-          widthM: DEFAULT_FOOTPRINT.widthM,
-          bumperOffsetM: null,
-          source: 'default',
-          sourceDetail: 'default-footprint',
-          holonomic: null,
-        };
-      });
-
-    const dispatchSummary: DiagDispatchSummary = {
-      visionRerouteCount: audit.seenVisionRoutes.size,
-      conflictPredictionCount: audit.seenConflicts.size,
-      activeConflictCount: radarDispatch.snapshot.activeConflicts.length,
-      yieldHoldCount: audit.yieldHoldCount,
-      totalYieldWaitMs: audit.totalYieldWaitMs + ongoingWaitMs,
-      priorityAssignedCount: audit.seenPriorityCmds.size,
-      autoResumedCount: audit.seenResumedConflicts.size,
-      taskSwitchCount: audit.seenTaskSwitches.size,
-      singleStopCount: audit.singleStopCount,
-      recentEvents: [...audit.recentEvents],
-    };
-
-    return {
-      perimeterVerification: perimeterSnapshotToDiag(perimeter.snapshot),
-      robotFootprints,
-      dispatchSummary,
-      estopAudit: [...estopAuditRef.current],
-    };
-  }, [activeRobots, footprintsByRobot, footprintMetaByRobot, perimeter.snapshot, radarDispatch.snapshot.activeConflicts.length]);
 
   /** 3D 视图实时巡边路径与完成进度叠加数据 */
   const stage3DPerimeterOverlay = useMemo<Stage3DPerimeterOverlayInput | null>(() => {
@@ -1264,6 +726,7 @@ export function App() {
     }
     return n;
   }, [stage3DRobotStatuses]);
+
   const removeRobot = (team: number): void => {
     if (show.phase !== 'idle' || activeRobots.length <= 1) return;
     const list = activeRobots.filter((tt) => tt !== team);
@@ -1274,7 +737,6 @@ export function App() {
 
   const { widthM: w, depthM: d } = fieldMap.map.sizeM;
   const liveCount = robots.filter((r) => r.live).length;
-  const allLive = liveCount === robots.length && robots.length > 0;
   // Tauri 壳:系统级空格急停（窗口失焦也生效）——仅在有机器在线或演出进行时注册,
   // 平时空格不全局吞键（否则在别的应用打字会天天触发）
   const estopArmed = liveCount > 0 || show.phase === 'running' || show.phase === 'held';
@@ -1307,7 +769,6 @@ export function App() {
         })
         .filter((g): g is NonNullable<typeof g> => g !== null)
     : [];
-  // 就位检查数据（Preflight 闸门 §10.7-3:距各自路径起点 ≤0.15m）
   // 规划偏差（演出中:各机实时位姿 vs 其路径在当前演出时刻的位姿,取最大者）
   const maxDevM = show.phase !== 'idle'
     ? robots.reduce<{ robot: number; m: number } | null>((worst, r) => {
@@ -1316,10 +777,11 @@ export function App() {
         if (!path) return worst;
         const planned = poseOnPathAt(path, show.tShowSeconds * 1e6);
         if (!planned) return worst;
-        const d = Math.hypot(r.pose.xM - planned.x, r.pose.yM - planned.y);
-        return !worst || d > worst.m ? { robot: r.robot, m: d } : worst;
+        const dist = Math.hypot(r.pose.xM - planned.x, r.pose.yM - planned.y);
+        return !worst || dist > worst.m ? { robot: r.robot, m: dist } : worst;
       }, null)
     : null;
+  // 就位检查数据（Preflight 闸门 §10.7-3:距各自路径起点 ≤0.15m）
   const atStartCount = robots.filter((r) => {
     if (!r.pose) return false;
     const path = editorPaths.get(r.robot);
@@ -1327,8 +789,6 @@ export function App() {
     const wp = path.waypoints[0]!;
     return Math.hypot(r.pose.xM - wp.xM, r.pose.yM - wp.yM) <= 0.15;
   }).length;
-  // 磁盘空间（navigator.storage.estimate 是异步的——用 quotas 简化,给持久化估计;
-  // 无 API 时 undefined → 该项不显示）
   const diskFreeGb = useDiskFree();
   const previewSepM = editMode && previewGhosts.length >= 2
     ? minSeparationFromPositions(new Map(previewGhosts.map((g) => [g.robot, { x: g.xM, y: g.yM }])))
@@ -1342,8 +802,8 @@ export function App() {
     }
   }, [multiDs.robots, recorder.pushDs, telemetry.onBattery]);
 
-  // §10.6 链路质量诊断聚合 + §8.5 通用 NT4 Topic 浏览器快照同步（后台低开销采样，仅开演检查页展开时刷新视图）
-  const diagLatestRef = useRef({
+  // 同步运行时快照给诊断聚合 Hook（纯 ref 写入，供 600ms 周期采样消费）
+  diagFeed.syncFromRuntime({
     robots,
     dsMap: multiDs.robots,
     activeRobots,
@@ -1352,198 +812,8 @@ export function App() {
     tShowSeconds: show.tShowSeconds,
     zoneCount: radarDispatch.stageZones.zones.length,
     preflightOpen,
+    latestSpacingM: telemetry.spacing[telemetry.spacing.length - 1]?.v,
   });
-  diagLatestRef.current = {
-    robots,
-    dsMap: multiDs.robots,
-    activeRobots,
-    ladder,
-    showPhase: show.phase,
-    tShowSeconds: show.tShowSeconds,
-    zoneCount: radarDispatch.stageZones.zones.length,
-    preflightOpen,
-  };
-  const trackedLinkTeamsRef = useRef<Set<RobotId>>(new Set());
-
-  const syncDiagnosticsNow = useCallback((flushUi: boolean): void => {
-    const agg = linkAggRef.current;
-    const store = topicStoreRef.current;
-    if (!agg || !store) return;
-    const cur = diagLatestRef.current;
-    const now = performance.now();
-
-    const activeSet = new Set(cur.activeRobots);
-    for (const oldTeam of trackedLinkTeamsRef.current) {
-      if (!activeSet.has(oldTeam)) {
-        agg.removeRobot(oldTeam);
-        trackedLinkTeamsRef.current.delete(oldTeam);
-      }
-    }
-
-    for (const r of cur.robots) {
-      trackedLinkTeamsRef.current.add(r.robot);
-      const ds = cur.dsMap.get(r.robot) ?? null;
-      agg.ingestSnapshot(
-        {
-          robot: r.robot,
-          linked: r.linked,
-          connected: r.connected,
-          live: r.live,
-          rttMs: r.rttMs,
-          health: r.health,
-          ds,
-        },
-        now,
-      );
-      store.upsert({
-        name: `/roboatc/${r.robot}/link/connected`,
-        type: 'boolean',
-        value: r.connected,
-        updatedAtMs: now,
-        robot: r.robot,
-      });
-      if (r.rttMs >= 0 && Number.isFinite(r.rttMs)) {
-        store.upsert({
-          name: `/roboatc/${r.robot}/link/rttMs`,
-          type: 'double',
-          value: r.rttMs,
-          updatedAtMs: now,
-          robot: r.robot,
-        });
-      }
-      if (ds) {
-        if (ds.linked && Number.isFinite(ds.batteryVolts)) {
-          store.upsert({
-            name: `/roboatc/${r.robot}/ds/batteryVolts`,
-            type: 'double',
-            value: ds.batteryVolts,
-            updatedAtMs: now,
-            robot: r.robot,
-          });
-        }
-        store.upsert({
-          name: `/roboatc/${r.robot}/ds/enabled`,
-          type: 'boolean',
-          value: ds.state === 'enabled',
-          updatedAtMs: now,
-          robot: r.robot,
-        });
-        store.upsert({
-          name: `/roboatc/${r.robot}/ds/estopped`,
-          type: 'boolean',
-          value: ds.state === 'estopped',
-          updatedAtMs: now,
-          robot: r.robot,
-        });
-      }
-    }
-
-    store.upsert({
-      name: ntTopics.clock,
-      type: 'json',
-      value: { tShowUs: Math.round(cur.tShowSeconds * 1e6), running: cur.showPhase === 'running' },
-      updatedAtMs: now,
-      robot: null,
-    });
-    store.upsert({
-      name: ntTopics.ladder,
-      type: 'double',
-      value: LADDER_SCALE[cur.ladder],
-      updatedAtMs: now,
-      robot: null,
-    });
-    store.upsert({
-      name: ntTopics.stageZones,
-      type: 'json',
-      value: { zoneCount: cur.zoneCount },
-      updatedAtMs: now,
-      robot: null,
-    });
-    const latestSpacing = telemetry.spacing[telemetry.spacing.length - 1];
-    if (latestSpacing && Number.isFinite(latestSpacing.v)) {
-      store.upsert({
-        name: '/roboatc/telemetry/minSeparationM',
-        type: 'double',
-        value: latestSpacing.v,
-        updatedAtMs: now,
-        robot: null,
-      });
-    }
-
-    if (flushUi || cur.preflightOpen) {
-      setDiagSnapshot({
-        nowMs: now,
-        linkSummary: agg.getFleetSummary(now),
-        topics: store.listTopics(),
-      });
-    }
-  }, [telemetry.spacing]);
-
-  useEffect(() => {
-    syncDiagnosticsNow(preflightOpen);
-    const timer = setInterval(() => {
-      syncDiagnosticsNow(diagLatestRef.current.preflightOpen);
-    }, 600);
-    return () => clearInterval(timer);
-  }, [preflightOpen, syncDiagnosticsNow]);
-
-  useEffect(() => {
-    if (selectedLinkRobot !== null && !activeRobots.includes(selectedLinkRobot)) {
-      setSelectedLinkRobot(null);
-    }
-  }, [activeRobots, selectedLinkRobot]);
-
-  const effectiveSelectedLinkRobot =
-    selectedLinkRobot !== null && activeRobots.includes(selectedLinkRobot) ? selectedLinkRobot : null;
-
-  const handleResetLinkQuality = useCallback(() => {
-    const agg = linkAggRef.current;
-    if (!agg) return;
-    agg.reset();
-    trackedLinkTeamsRef.current.clear();
-    const now = performance.now();
-    setDiagSnapshot((prev) => ({
-      ...prev,
-      nowMs: now,
-      linkSummary: agg.getFleetSummary(now),
-    }));
-  }, []);
-
-  const handleToggleWatchTopic = useCallback((topicName: string) => {
-    const store = topicStoreRef.current;
-    if (!store) return;
-    store.toggleWatch(topicName);
-    setWatchedTopics(store.getWatchedNames());
-  }, []);
-
-  const togglePinChartTopic = useCallback((topicName: string) => {
-    setPinnedChartTopics((prev) => {
-      if (prev.includes(topicName)) return prev.filter((t) => t !== topicName);
-      if (prev.length >= PINNED_TOPIC_COLORS.length) return [...prev.slice(1), topicName];
-      return [...prev, topicName];
-    });
-  }, []);
-
-  const handlePinToChart = useCallback(
-    (payload: PinToChartPayload) => {
-      togglePinChartTopic(payload.topic);
-    },
-    [togglePinChartTopic],
-  );
-
-  const pinnedChartSet = useMemo(() => new Set(pinnedChartTopics), [pinnedChartTopics]);
-  const pinnedChartSeries = useMemo<MechSeries[]>(() => {
-    if (pinnedChartTopics.length === 0) return [];
-    const byName = new Map(diagSnapshot.topics.map((t) => [t.name, t]));
-    return pinnedChartTopics.map((name, i) => {
-      const entry = byName.get(name);
-      return {
-        name,
-        color: PINNED_TOPIC_COLORS[i % PINNED_TOPIC_COLORS.length]!,
-        points: entry ? entry.history : [],
-      };
-    });
-  }, [pinnedChartTopics, diagSnapshot.topics]);
 
   // 未导出的日志在关页/刷新前拦一道 + 崩溃快速恢复标记（§10.1-3）
   useEffect(() => {
@@ -1568,10 +838,6 @@ export function App() {
   }, [recorder.lineCount, recorder.exported, recorder.recording, show.tShowSeconds]);
 
   // 崩溃快速恢复横幅（§10.1-3:检测上次异常退出标记 → 提示一键恢复链路）
-  /** ChatGPT 式自动更新（§10.13）:静默下载会话 + 进度 */
-  const [updSession, setUpdSession] = useState<{ version: string; installAndRestart: () => Promise<boolean> } | null>(null);
-  const [updPct, setUpdPct] = useState<number | null>(null);
-  const [updReady, setUpdReady] = useState(false);
   const [crashMark, setCrashMark] = useState<{ tShowS: number } | null>(() => {
     try {
       const raw = localStorage.getItem('roboatc.crash-mark');
@@ -1626,7 +892,6 @@ export function App() {
   };
 
   // 更新安全门(§10.13):armed/running/held 期间安装照常落盘,但 relaunch 被 updater 内部锁拦下
-  // （Preferences 的"下载并安装"与角标"重启更新"共用该锁;启动/切通道检查见上方 channel effect）
   useEffect(() => {
     void import('./updater').then((m) => m.setUpdaterRestartLock(show.phase !== 'idle'));
   }, [show.phase]);
@@ -1658,6 +923,18 @@ export function App() {
     });
     return () => { un?.(); unPrefs?.(); };
   }, []);
+
+  // 导出选中机路径(菜单共用)
+  const exportSelectedPath = (fmt: PathExportFormat): void => {
+    const sel = editorPaths.get(editor.selectedRobot);
+    if (!sel) return;
+    const content = fmt === 'choreo' ? toChoreoTraj(sel) : fmt === 'pathplanner' ? toPathPlannerPath(sel) : toGhostAuto(sel);
+    const ext = fmt === 'choreo' ? '.traj' : fmt === 'pathplanner' ? '.path' : '.ghostauto';
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([content], { type: 'application/json' }));
+    a.download = `${String(editor.selectedRobot % 100).padStart(2, '0')}${ext}`;
+    a.click();
+  };
 
   // 文件菜单动作分发(编辑器/回放/场地/连接——与原工具条按钮同逻辑)
   const handleMenuFile = (action: string): void => {
@@ -1710,7 +987,7 @@ export function App() {
       case 'file-export-choreo': case 'file-export-pp': case 'file-export-ghost': {
         const sel = editorPaths.get(editor.selectedRobot);
         if (!sel) return;
-        const fmt = action === 'file-export-choreo' ? 'choreo' : action === 'file-export-pp' ? 'pathplanner' : 'ghostauto';
+        const fmt: PathExportFormat = action === 'file-export-choreo' ? 'choreo' : action === 'file-export-pp' ? 'pathplanner' : 'ghostauto';
         exportSelectedPath(fmt);
         break;
       }
@@ -1732,20 +1009,7 @@ export function App() {
   };
   menuFileRef.current = handleMenuFile;
 
-  // 导出选中机路径(菜单共用)
-  const exportSelectedPath = (fmt: 'choreo' | 'pathplanner' | 'ghostauto'): void => {
-    const sel = editorPaths.get(editor.selectedRobot);
-    if (!sel) return;
-    const content = fmt === 'choreo' ? toChoreoTraj(sel) : fmt === 'pathplanner' ? toPathPlannerPath(sel) : toGhostAuto(sel);
-    const ext = fmt === 'choreo' ? '.traj' : fmt === 'pathplanner' ? '.path' : '.ghostauto';
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([content], { type: 'application/json' }));
-    a.download = `${String(editor.selectedRobot % 100).padStart(2, '0')}${ext}`;
-    a.click();
-  };
-
-  // 菜单「检查更新…」（§10.13 补:原生菜单入口）——手动检查给可见反馈;
-  // 发现新版本则直接进自动下载流（与启动检查同一会话）
+  // 菜单「检查更新…」（§10.13 补:原生菜单入口）
   const [updManual, setUpdManual] = useState<null | 'checking' | 'latest' | 'fail'>(null);
   useEffect(() => {
     if (!isTauriShell()) return;
@@ -1902,7 +1166,7 @@ export function App() {
   }, [rehearse, show.phase, show.ended]);
 
   // AI 抽屉上下文（§1c;2026-09-07 DSH 全功能补齐——9 工具回调）
-  const aiCtx = {
+  const aiCtx: AppAiContext = {
     showPhase: show.phase,
     showMode,
     onModifyPath: (robot: number, idx: number, xM: number, yM: number): string | null => {
@@ -1985,7 +1249,7 @@ export function App() {
   }, [replayActive]);
 
   const anyRobotEnabled = useMemo(
-    () => [...multiDs.robots.values()].some((d) => d.state === 'enabled'),
+    () => [...multiDs.robots.values()].some((dState) => dState.state === 'enabled'),
     [multiDs.robots],
   );
   const currentPage: WorkspacePage = replayActive ? 'review' : editMode ? 'edit' : view;
@@ -2007,17 +1271,17 @@ export function App() {
     <main className={`app workflow-app ${editMode ? 'is-editing' : ''}`}>
       <WorkspaceSidebar page={currentPage} locked={show.phase !== 'idle'} replaying={replayActive}
         liveCount={liveCount} total={activeRobots.length} onNavigate={navigate}
-        onSettings={() => setPrefsOpen(true)} onAssistant={() => setAiOpen(v => !v)} />
+        onSettings={() => setPrefsOpen(true)} onAssistant={() => setAiOpen((v) => !v)} />
       <div className={`app-col ${editMode && !replayActive ? 'editor-fit' : ''}`}>
-      <header className="workspace-header" onPointerDown={dragWindow}>
-        <div className="workspace-heading"><h1>{pageTitles[currentPage]}</h1><p>{pageHints[currentPage]}</p></div>
-        <div className="workspace-header-actions">
-          {(currentPage === 'project' || currentPage === 'edit') && <button onClick={() => handleMenuFile('file-save-bundle')}>{S.wsSave}</button>}
-          {currentPage === 'edit' && <button onClick={() => navigate('checks')}>{S.wsToChecks}<span aria-hidden="true"> ›</span></button>}
-          {currentPage === 'checks' && <button onClick={() => navigate('perform')}>{S.wsToPerform}<span aria-hidden="true"> ›</span></button>}
-        </div>
-      </header>
-      <div className={`workspace-content ${editMode ? 'editor-content' : ''}`}>
+        <header className="workspace-header" onPointerDown={dragWindow}>
+          <div className="workspace-heading"><h1>{pageTitles[currentPage]}</h1><p>{pageHints[currentPage]}</p></div>
+          <div className="workspace-header-actions">
+            {(currentPage === 'project' || currentPage === 'edit') && <button onClick={() => handleMenuFile('file-save-bundle')}>{S.wsSave}</button>}
+            {currentPage === 'edit' && <button onClick={() => navigate('checks')}>{S.wsToChecks}<span aria-hidden="true"> ›</span></button>}
+            {currentPage === 'checks' && <button onClick={() => navigate('perform')}>{S.wsToPerform}<span aria-hidden="true"> ›</span></button>}
+          </div>
+        </header>
+        <div className={`workspace-content ${editMode ? 'editor-content' : ''}`}>
           <input
             ref={fileInputRef}
             type="file"
@@ -2031,992 +1295,433 @@ export function App() {
             }}
           />
 
-      {view === 'project' && !editMode && !replayActive && (
-        <ProjectSetupSection
-          S={S}
-          fieldName={fieldDisplayName(S, fieldMap.map)}
-          sizeText={`${w.toFixed(1)} × ${d.toFixed(1)} m`}
-          robotCount={activeRobots.length}
-          liveCount={liveCount}
-          show={activeShow}
-          availableTeams={activeRobots}
-          footprintsByRobot={footprintsByRobot}
-          stage={fieldMap.map.sizeM}
-          stageZones={radarDispatch.stageZones}
-          audioSync={audioSync}
-          videoSync={videoSync}
-          videoPanelStrings={videoPanelStrings}
-          externalImportStrings={externalImportStrings}
-          tShowSeconds={audioClockShowS}
-          locked={show.phase !== 'idle'}
-          onOpenMapDialog={() => setMapDlgOpen(true)}
-          onOpenShowFile={() => handleMenuFile('file-open')}
-          onSaveBundle={() => handleMenuFile('file-save-bundle')}
-          onNavigate={navigate}
-          onLoadShowcaseShow={handleLoadShowcaseShow}
-          onApplyExternalImport={handleApplyExternalImport}
-          afterOverviewSlot={(
-            <Suspense fallback={null}>
-              <ManagedSimSectionLazy
-                initialTeams={activeRobots}
-                safety={{
-                  dryTestLocked: dryTest,
-                  realHardwareConnected,
-                  showPhase: show.phase,
-                  globalEstopLatched,
-                  readonlyMode: readonlyLanStation || radarDispatch.readonlyMode,
-                }}
-                i18n={S}
-                onMechSample={mech.push}
-                onComponentPoses={mech.setComponentPoses}
-                onGlobalEstopRequest={estopAll}
-                onRegisterEstop={registerManagedSimEstop}
-              />
-            </Suspense>
-          )}
-        />
-      )}
-      {editorMsg && !editMode && <p className="editor-msg" role="status">{editorMsg}</p>}
-      {view === 'review' && !replayActive && (
-        <RecordingsOverviewSection
-          S={S}
-          lineCount={recorder.lineCount}
-          recording={recorder.recording}
-          showRunning={show.phase !== 'idle'}
-          parseError={replay.parseError}
-          savedWpilog={savedWpilog}
-          isTauri={isTauriShell()}
-          onOpenReplayFile={() => void openReplayFile()}
-          onExportJsonl={() => { const t = recorder.exportText(); if (t) downloadJsonl(t); }}
-          onExportCsv={() => { const t = recorder.exportText(); if (t) downloadCsv(t); }}
-          onExportReport={() => {
-            const t = recorder.peekText() ?? '';
-            downloadShowReport(t, recorder.lineCount, {
-              links: buildDiagLinks(),
-              alarms: buildDiagAlarms(),
-              userNote: diagNote,
-              ...buildPostShowExtensions(),
-            });
-          }}
-          onOpenDiagnostics={() => { setDiagOpen(true); setDiagMsg(null); }}
-          onExportWpilog={() => {
-            void (async () => {
-              const t = recorder.exportText();
-              if (!t) return;
-              const blob = jsonlToWpilog(t);
-              if (!blob) return;
-              if (isTauriShell()) {
-                const { saveBytes } = await import('./exportSave');
-                const name = `showlog-${timestampForFilename()}.wpilog`;
-                const okSaved = await saveBytes(new Uint8Array(await blob.arrayBuffer()), name, 'application/octet-stream');
-                if (okSaved) setSavedWpilog(name);
-              } else {
-                downloadWpilog(t);
-              }
-            })();
-          }}
-          onOpenSavedWpilog={(path) => void import('./exportSave').then((m) => m.openWithSystem(path))}
-        />
-      )}
-      {/* 规划 vs 实际偏差（§9.2 PP Telemetry 摘要形态:演出中实时最大偏差）——纯净页隐藏 */}
-      {show.phase !== 'idle' && !replayActive && !showPure && maxDevM !== null && (
-        <p className="hint dev-hint">
-          {S.devMax(maxDevM.robot, maxDevM.m)}{maxDevM.m > 0.3 ? ` · ${S.devWarn}` : ''}
-        </p>
-      )}
-      {crashMark && !editMode && !replayActive && show.phase === 'idle' && (
-        <p className="hint crash-recover">
-          ⚡ {S.crashDetected(crashMark.tShowS)} — {S.crashSteps}
-          <button onClick={() => { setDiagOpen(true); setDiagMsg(null); }}>{S.dgButton}</button>
-          <button onClick={() => setCrashMark(null)}>{S.crashDismiss}</button>
-        </p>
-      )}
-
-      {preflightOpen && !editMode && !replayActive && (
-        <PreflightChecksSection
-          S={S}
-          perimeterReady={perimeterReady}
-          checks={buildPreflight({
-            S,
-            multiDsConnected: multiDs.connected,
-            robots,
-            dsMap: multiDs.robots,
-            fieldName: fieldDisplayName(S, fieldMap.map),
-            show: activeShow,
-            violations: editor.violations.length,
-            recording: recorder.recording,
-            pendingLines: recorder.lineCount,
-            exported: recorder.exported,
-            diskFreeGb: diskFreeGb ?? undefined,
-            robotsAtStart: atStartCount,
-            ladderLevel: ladder,
-            fourElementIssues: fourIssues,
-            perimeterSnapshot: perimeter.snapshot,
-            perimeterSummary: perimeter.summary,
-            activeTeams: activeRobots,
-          })}
-          perimeter={perimeter}
-          readonlyMode={readonlyLanStation || radarDispatch.readonlyMode}
-          ladder={ladder}
-          showRunning={show.phase !== 'idle'}
-          dryTest={dryTest}
-          globalEstopLatched={globalEstopLatched}
-          liveCount={liveCount}
-          robots={robots}
-          dsMap={multiDs.robots}
-          onRequestLadderUp={(next) => setLadderConfirm(next)}
-          onLadderDown={() => changeLadder('P1', 'down')}
-          onStartRehearse={startRehearse}
-          onGoHome={() => {
-            if (dryTest || globalEstopLatched) return;
-            show.setSpeed(0.25);
-            multiDs.send({ type: 'enableAll' });
-            show.start();
-          }}
-          oscOutputSlot={(
-            <Suspense fallback={null}>
-              <OscOutputPanelLazy
-                showId={activeShow.id}
-                showState={
-                  globalEstopLatched
-                    ? 'estopped'
-                    : show.phase === 'running'
-                      ? 'running'
-                      : show.phase === 'held'
-                        ? 'held'
-                        : 'idle'
-                }
-                showTimeS={audioClockShowS}
-                playing={audioClockPlaying && !globalEstopLatched}
-                speedScale={show.speed}
-                estopActive={globalEstopLatched}
-                audioTrack={audioSync.track}
-                videoTrack={videoSync.track}
-                onTriggerGlobalEstop={estopAll}
-                i18n={S}
-              />
-            </Suspense>
-          )}
-          linkQualitySlot={(
-            <div className="lq-diag-stack">
-              <Suspense fallback={null}>
-                <LinkQualityPanelLazy
-                  summary={diagSnapshot.linkSummary}
-                  selectedRobot={effectiveSelectedLinkRobot}
-                  onSelectRobot={setSelectedLinkRobot}
-                  onReset={handleResetLinkQuality}
-                  i18n={S}
-                />
-              </Suspense>
-            </div>
-          )}
-          topicBrowserSlot={(
-            <div className="lq-diag-stack">
-              {pinnedChartSeries.length > 0 && (
-                <div className="tb-pinned-chart-wrap" data-testid="tb-pinned-chart">
-                  <div className="tb-pinned-chart-bar">
-                    <span className="tb-pinned-chart-title">
-                      {S.tbPinnedChartTitle(pinnedChartSeries.length)}
-                    </span>
-                    <div className="tb-pinned-chart-chips">
-                      {pinnedChartTopics.map((tp) => (
-                        <button
-                          key={tp}
-                          type="button"
-                          className="ltt-mini-btn is-active"
-                          onClick={() => togglePinChartTopic(tp)}
-                          data-testid={`tb-unpin-chart-${tp}`}
-                        >
-                          {tp} ×
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  <MechanismChart
-                    title={S.tbPinnedChartHeading}
-                    series={pinnedChartSeries}
-                    windowMs={60_000}
-                    noDataHint={S.tbPinnedChartWaiting}
-                  />
-                </div>
-              )}
-              <Suspense fallback={null}>
-                <TopicBrowserPanelLazy
-                  topics={diagSnapshot.topics}
-                  watchedTopics={watchedTopics}
-                  onToggleWatch={handleToggleWatchTopic}
-                  pinnedChartTopics={pinnedChartSet}
-                  onPinToChart={handlePinToChart}
-                  nowMs={diagSnapshot.nowMs}
-                  i18n={S}
-                />
-              </Suspense>
-              <TopicBrowser robots={robots} />
-            </div>
-          )}
-        />
-      )}
-
-      {/* canvas-bar + 画布 + 图表只属演出视图（§1d:机器视图不再夹着画布）;纯净页只留画布 */}
-      {(view === 'perform' || replayActive) && !editMode && !showPure && (
-        <div className="canvas-bar">
-          <span className="seg" role="group" aria-label={S.t2d3dSwitch}>
-            {!replayActive && (
-              <button
-                className={performView === 'radar' ? 'on' : ''}
-                aria-pressed={performView === 'radar'}
-                onClick={() => setPerformView('radar')}
-              >
-                {S.atcViewRadar}
-              </button>
-            )}
-            <button
-              className={(replayActive ? !view3D : performView === '2d') ? 'on' : ''}
-              aria-pressed={replayActive ? !view3D : performView === '2d'}
-              onClick={() => { setView3D(false); if (!replayActive) setPerformView('2d'); }}
-            >
-              {S.view2D}
-            </button>
-            <button
-              className={(replayActive ? view3D : performView === '3d') ? 'on' : ''}
-              aria-pressed={replayActive ? view3D : performView === '3d'}
-              onPointerEnter={() => { void preloadStage3D(); }}
-              onFocus={() => { void preloadStage3D(); }}
-              onClick={() => { setView3D(true); if (!replayActive) setPerformView('3d'); }}
-            >
-              {S.view3D}
-            </button>
-          </span>
-          {(replayActive ? view3D : performView === '3d') && (
-            <>
-              <span className="seg" role="group">
-                {(['overview', 'side', 'follow'] as const).map((p) => (
-                  <button
-                    key={p}
-                    className={`cam-preset ${camPreset === p ? 'on' : ''}`}
-                    onClick={() => setCamPreset(p)}
-                  >
-                    {p === 'overview' ? S.viewOverview : p === 'side' ? S.viewSide : S.viewFollow}
-                  </button>
-                ))}
-              </span>
-              {camPreset === 'follow' && (
-                <select
-                  className="cam-follow-select"
-                  value={followRobot}
-                  onChange={(e) => setFollowRobot(Number(e.target.value))}
-                >
-                  {robots.map((r) => (
-                    <option key={r.robot} value={r.robot}>{String(r.robot % 100).padStart(2, '0')}</option>
-                  ))}
-                </select>
-              )}
-              <span className="seg" role="group" aria-label={S.view3dOverlaysTip} title={S.view3dOverlaysTip}>
-                <button
-                  type="button"
-                  data-testid="stage3d-toggle-zones"
-                  className={showStageZones3D ? 'on' : ''}
-                  aria-pressed={showStageZones3D}
-                  onClick={() => setShowStageZones3D((v) => !v)}
-                >
-                  {S.view3dZones}
-                </button>
-                <button
-                  type="button"
-                  data-testid="stage3d-toggle-perimeter"
-                  className={showPerimeter3D ? 'on' : ''}
-                  aria-pressed={showPerimeter3D}
-                  onClick={() => setShowPerimeter3D((v) => !v)}
-                >
-                  {S.view3dPerimeter}
-                </button>
-              </span>
-            </>
-          )}
-        </div>
-      )}
-      {!replayActive && !editMode && view === 'perform' && !showPure && (audioSync.track.ref || audioSync.track.cues.length > 0) && (
-        <AudioTrackPanel
-          audio={audioSync}
-          tShowSeconds={show.tShowSeconds}
-          showDurationS={activeShow.durationShowUs / 1e6}
-          locked={show.phase !== 'idle'}
-          compact
-        />
-      )}
-      {!replayActive && !editMode && view === 'perform' && !showPure && (videoSync.track.ref || videoSync.track.cues.length > 0 || videoSync.stage.open || videoSync.stage.connected) && (
-        <VideoTrackPanel
-          video={videoSync}
-          tShowSeconds={show.tShowSeconds}
-          locked={show.phase !== 'idle'}
-          compact
-          strings={videoPanelStrings}
-        />
-      )}
-      {!replayActive && !editMode && view === 'perform' && performView === 'radar' && (
-        <RadarDispatchView
-          dispatch={radarDispatch}
-          perimeter={perimeter}
-          map={fieldMap.map}
-          unit={unit}
-          zoomed={zoomed}
-          onToggleZoom={() => setZoomed((v) => !v)}
-          zoneEditOpen={zoneEditOpen}
-          onZoneEditOpenChange={setZoneEditOpen}
-        />
-      )}
-      {(replayActive ? view3D : performView === '3d') && !editMode && (view === 'perform' || replayActive) ? (
-        <section
-          className={`stage-wrap ${zoomed ? 'big' : ''}`}
-          data-stage3d-zones={showStageZones3D ? 'on' : 'off'}
-          data-stage3d-perimeter={showPerimeter3D && stage3DPerimeterOverlay ? 'on' : 'off'}
-          data-stage3d-conflicts={replayActive ? 0 : radarDispatch.snapshot.activeConflicts.length}
-          data-stage3d-halos={replayActive ? 0 : stage3DRobotStatuses.size}
-          data-stage3d-estop-halos={replayActive ? 0 : stage3DEstopHaloCount}
-        >
-          <Stage3DLazy
-            map={fieldMap.map}
-            dark={themeDark}
-            cameraPreset={camPreset}
-            followRobot={camPreset === 'follow' ? followRobot : undefined}
-            componentPoses={mech.componentPosesMap()}
-            stageZones={radarDispatch.stageZones}
-            showStageZones={showStageZones3D}
-            perimeterOverlay={stage3DPerimeterOverlay}
-            conflicts={replayActive ? null : radarDispatch.snapshot.activeConflicts}
-            robotStatuses={replayActive ? null : stage3DRobotStatuses}
-            robots={stage3DRobots}
-          />
-          <button
-            className="stage-zoom"
-            title={zoomed ? S.zbShrink : S.zbExpand}
-            onClick={() => setZoomed((v) => !v)}
-          >
-            {zoomed ? '⤡' : '⛶'}
-          </button>
-        </section>
-      ) : null}
-
-      {(replayActive ? !view3D : performView === '2d') && !editMode && (view === 'perform' || replayActive) && (
-      <section className={`stage-wrap ${zoomed ? 'big' : ''}`}>
-        {/* viewBox 四周留标注边（§2a:舞台长宽尺寸直接标在边框上——没导入底图也知道台子多大） */}
-        <svg viewBox={`${-w / 2 - 0.7} ${-d / 2 - 0.75} ${w + 1.4} ${d + 1.35}`} className="stage">
-          {/* 场地底图 + AprilTag（ADR-0008 §8.8;导入后替换纯矢量舞台）。
-              §3b:未导入底图时不再画方格纸/围栏——演出视图只留舞台边框+尺寸标注(干净大舞台);
-              方格纸只在编辑器画布(EditorCanvas)作为工作台参考 */}
-          <FieldBackdrop map={fieldMap.map} />
-          <rect x={-w / 2} y={-d / 2} width={w} height={d} className="stage-border" />
-          {/* 方格纸（2026-08-30 用户指令:2D 也要方格;单位随偏好,切换即时生效） */}
-          <FieldGrid w={w} d={d} unit={unit} />
-          {/* 舞台尺寸标注（§2a:上缘=宽,左缘=深;随米/英尺偏好换算） */}
-          <text x={0} y={-d / 2 - 0.22} textAnchor="middle" className="grid-label">
-            {(unit === 'm' ? w : unit === 'ft' ? w / FT_M : w / IN_M).toFixed(1)} {unit}
-          </text>
-          <text
-            x={-w / 2 - 0.35}
-            y={0}
-            textAnchor="middle"
-            transform={`rotate(-90 ${-w / 2 - 0.35} 0)`}
-            className="grid-label"
-          >
-            {(unit === 'm' ? d : unit === 'ft' ? d / FT_M : d / IN_M).toFixed(1)} {unit}
-          </text>
-          {/* 编排路径不在演出 2D 视图画（2026-08-30 用户指令:删不知名轨迹,大舞台只留机器人;路径只在编辑器画布显示） */}
-          {replayActive && replay.compare
-            ? [...replay.comparePosesAtCursor.entries()].map(([robot, p]) => {
-                const idx = replayData.teams.indexOf(robot);
-                return (
-                  <RobotMarker
-                    key={`cmp-${robot}`}
-                    robot={robot}
-                    x={p.xM}
-                    y={p.yM}
-                    headingRad={p.headingRad}
-                    trail={null}
-                    live
-                    dim={false}
-                    index={idx < 0 ? 0 : idx}
-                    ghost
-                  />
-                );
-              })
-            : null}
-          {replayActive
-            ? [...replay.posesAtCursor.entries()].map(([robot, p]) => {
-                const idx = teams.indexOf(robot);
-                const trail = replay.trailsAtCursor.get(robot) ?? null;
-                return (
-                  <RobotMarker
-                    key={robot}
-                    robot={robot}
-                    x={p.xM}
-                    y={p.yM}
-                    headingRad={p.headingRad}
-                    trail={trail}
-                    live
-                    dim={false}
-                    index={idx < 0 ? 0 : idx}
-                  />
-                );
-              })
-            : robots.map((r: RobotState, i: number) => (
-                /* 2D 演出视图不画尾迹（2026-08-30 用户指令:删机器旁的灰色轨迹）;回放视图的已走轨迹保留 */
-                <RobotMarker
-                  key={r.robot}
-                  robot={r.robot}
-                  x={r.pose?.xM ?? 0}
-                  y={r.pose?.yM ?? 0}
-                  headingRad={r.pose?.headingRad ?? 0}
-                  trail={null}
-                  live={r.live}
-                  dim={false}
-                  index={i}
-                />
-              ))}
-        </svg>
-        {!replayActive && replay.parseError && (
-          <p className="hint warn-text">{S.hintParseFail(replay.parseError)}</p>
-        )}
-          <button
-            className="stage-zoom"
-            title={zoomed ? S.zbShrink : S.zbExpand}
-            onClick={() => setZoomed((v) => !v)}
-          >
-            {zoomed ? '⤡' : '⛶'}
-          </button>
-      </section>
-      )}
-
-      {replayData ? (
-        <ReplayBarSection
-          S={S}
-          replayData={replayData}
-          replay={replay}
-          mediaSyncSlot={(
-            <Suspense fallback={null}>
-              <ReplayMediaPanelLazy
-                replay={replay}
-                replayData={replayData}
-                audioTrack={audioSync.track}
-                videoTrack={videoSync.track}
-                i18n={S}
-              />
-            </Suspense>
-          )}
-        />
-      ) : null}
-
-      {editMode && !replayActive ? (
-        <section className="editor-workspace">
-          <div className="editor-center">
-            <div className="editor-toolbar">          <div className="editor-robot-tabs">
-            {[...editor.show.paths].sort((a, b) => a.robot - b.robot).map((p, i) => (
-              <button
-                key={p.robot}
-                className={editor.selectedRobot === p.robot ? 'active' : ''}
-                onClick={() => { editor.selectRobot(p.robot); editor.selectWaypoint(null); }}
-              >
-                <span className={`dot robot-dot-${(i % 6) + 1}`} data-on={editor.selectedRobot === p.robot} />
-                {String(p.robot % 100).padStart(2, '0')}
-              </button>
-            ))}
-          </div>
-            <button
-              disabled={!editor.canUndo}
-              title={S.edUndoTip}
-              onClick={() => editor.undo()}
-            >
-             {S.edUndo}
-            </button>
-            <button
-              disabled={!editor.canRedo}
-              title={S.edRedoTip}
-              onClick={() => editor.redo()}
-            >
-              {S.edRedo}
-            </button>
-            <span className="vsep" />
-</div>
-          <div className="editor-canvas-wrap">
-            <EditorCanvas
-              editor={editor}
-              running={show.phase !== 'idle'}
-              map={fieldMap.map}
-              unit={unit}
-              ghosts={previewGhosts}
-              obstacles={editor.obstacles}
-              obstacleMode={obstacleMode}
-              onToggleObstacle={editor.toggleObstacle}
+          {view === 'project' && !editMode && !replayActive && (
+            <ProjectSetupSection
+              S={S}
+              fieldName={fieldDisplayName(S, fieldMap.map)}
+              sizeText={`${w.toFixed(1)} × ${d.toFixed(1)} m`}
+              robotCount={activeRobots.length}
+              liveCount={liveCount}
+              show={activeShow}
+              availableTeams={activeRobots}
+              footprintsByRobot={footprintsByRobot}
+              stage={fieldMap.map.sizeM}
               stageZones={radarDispatch.stageZones}
+              audioSync={audioSync}
+              videoSync={videoSync}
+              videoPanelStrings={videoPanelStrings}
+              externalImportStrings={externalImportStrings}
+              tShowSeconds={audioClockShowS}
+              locked={show.phase !== 'idle'}
+              onOpenMapDialog={() => setMapDlgOpen(true)}
+              onOpenShowFile={() => handleMenuFile('file-open')}
+              onSaveBundle={() => handleMenuFile('file-save-bundle')}
+              onNavigate={navigate}
+              onLoadShowcaseShow={handleLoadShowcaseShow}
+              onApplyExternalImport={handleApplyExternalImport}
+              afterOverviewSlot={(
+                <Suspense fallback={null}>
+                  <ManagedSimSectionLazy
+                    initialTeams={activeRobots}
+                    safety={{
+                      dryTestLocked: dryTest,
+                      realHardwareConnected,
+                      showPhase: show.phase,
+                      globalEstopLatched,
+                      readonlyMode: readonlyLanStation || radarDispatch.readonlyMode,
+                    }}
+                    i18n={S}
+                    onMechSample={mech.push}
+                    onComponentPoses={mech.setComponentPoses}
+                    onGlobalEstopRequest={estopAll}
+                    onRegisterEstop={registerManagedSimEstop}
+                  />
+                </Suspense>
+              )}
             />
-          </div>
-          <ShowTimeline
-            editor={editor}
-            playheadTShowUs={editMode ? preview.tS * 1e6 : undefined}
-            onSeek={(tUs) => setPreview((p) => ({ ...p, tS: tUs / 1e6 }))}
-            audioTrack={audioSync.track}
-            waveformPeaks={audioSync.waveformPeaks}
-            videoTrack={videoSync.track}
-          />
-            <div className="editor-bar local-preview"><span className="local-preview-label">{S.wsLocalPreview}</span>            {/* 仿真预演（计划书 Phase 3）:本地动画排练——不经 NT/DS/录制 */}
-            {preview.playing ? (
-              <button onClick={() => setPreview((p) => ({ ...p, playing: false }))}>{S.pvPause}</button>
-            ) : (
-              <button
-                disabled={show.phase !== 'idle'}
-                onClick={() => setPreview((p) => ({ tS: p.tS >= activeShow.durationShowUs / 1e6 - 0.05 ? 0 : p.tS, playing: true }))}
-              >
-                {S.pvPlay}
-              </button>
-            )}
-            <button onClick={() => setPreview({ tS: 0, playing: false })} title={S.pvReset}>⟲</button>
-            <span className={`pv-readout ${previewSepM < 1.05 ? 'stat-bad' : ''}`}>
-              {S.pvTime(preview.tS, activeShow.durationShowUs / 1e6)}
-              {Number.isFinite(previewSepM) ? ` · ${S.pvLiveSep(previewSepM)}` : ''}
-            </span>
-            <span className="vsep" />
-</div>
-            <p className="editor-guidance">{S.edHint} · {S.wsLocalHint}</p>
-          </div>
-          <EditorInspectorSection
+          )}
+          {editorMsg && !editMode && <p className="editor-msg" role="status">{editorMsg}</p>}
+          {view === 'review' && !replayActive && (
+            <RecordingsOverviewSection
+              S={S}
+              lineCount={recorder.lineCount}
+              recording={recorder.recording}
+              showRunning={show.phase !== 'idle'}
+              parseError={replay.parseError}
+              savedWpilog={savedWpilog}
+              isTauri={isTauriShell()}
+              onOpenReplayFile={() => void openReplayFile()}
+              onExportJsonl={() => { const t = recorder.exportText(); if (t) downloadJsonl(t); }}
+              onExportCsv={() => { const t = recorder.exportText(); if (t) downloadCsv(t); }}
+              onExportReport={() => {
+                const t = recorder.peekText() ?? '';
+                downloadShowReport(t, recorder.lineCount, {
+                  links: buildDiagLinks(),
+                  alarms: buildDiagAlarms(),
+                  userNote: diagNote,
+                  ...buildPostShowExtensions(),
+                });
+              }}
+              onOpenDiagnostics={() => { setDiagOpen(true); setDiagMsg(null); }}
+              onExportWpilog={() => {
+                void (async () => {
+                  const t = recorder.exportText();
+                  if (!t) return;
+                  const blob = jsonlToWpilog(t);
+                  if (!blob) return;
+                  if (isTauriShell()) {
+                    const name = `showlog-${timestampForFilename()}.wpilog`;
+                    const okSaved = await saveBytes(new Uint8Array(await blob.arrayBuffer()), name, 'application/octet-stream');
+                    if (okSaved) setSavedWpilog(name);
+                  } else {
+                    downloadWpilog(t);
+                  }
+                })();
+              }}
+              onOpenSavedWpilog={(path) => void openWithSystem(path)}
+            />
+          )}
+          {/* 规划 vs 实际偏差（§9.2 PP Telemetry 摘要形态:演出中实时最大偏差）——纯净页隐藏 */}
+          {show.phase !== 'idle' && !replayActive && !showPure && maxDevM !== null && (
+            <p className="hint dev-hint">
+              {S.devMax(maxDevM.robot, maxDevM.m)}{maxDevM.m > 0.3 ? ` · ${S.devWarn}` : ''}
+            </p>
+          )}
+          {crashMark && !editMode && !replayActive && show.phase === 'idle' && (
+            <p className="hint crash-recover">
+              ⚡ {S.crashDetected(crashMark.tShowS)} — {S.crashSteps}
+              <button onClick={() => { setDiagOpen(true); setDiagMsg(null); }}>{S.dgButton}</button>
+              <button onClick={() => setCrashMark(null)}>{S.crashDismiss}</button>
+            </p>
+          )}
+
+          {preflightOpen && !editMode && !replayActive && (
+            <PreflightChecksSection
+              S={S}
+              perimeterReady={perimeterReady}
+              checks={buildPreflight({
+                S,
+                multiDsConnected: multiDs.connected,
+                robots,
+                dsMap: multiDs.robots,
+                fieldName: fieldDisplayName(S, fieldMap.map),
+                show: activeShow,
+                violations: editor.violations.length,
+                recording: recorder.recording,
+                pendingLines: recorder.lineCount,
+                exported: recorder.exported,
+                diskFreeGb: diskFreeGb ?? undefined,
+                robotsAtStart: atStartCount,
+                ladderLevel: ladder,
+                fourElementIssues: fourIssues,
+                perimeterSnapshot: perimeter.snapshot,
+                perimeterSummary: perimeter.summary,
+                activeTeams: activeRobots,
+              })}
+              perimeter={perimeter}
+              readonlyMode={readonlyLanStation || radarDispatch.readonlyMode}
+              ladder={ladder}
+              showRunning={show.phase !== 'idle'}
+              dryTest={dryTest}
+              globalEstopLatched={globalEstopLatched}
+              liveCount={liveCount}
+              robots={robots}
+              dsMap={multiDs.robots}
+              onRequestLadderUp={(next) => setLadderConfirm(next)}
+              onLadderDown={() => changeLadder('P1', 'down')}
+              onStartRehearse={startRehearse}
+              onGoHome={() => {
+                if (dryTest || globalEstopLatched) return;
+                show.setSpeed(0.25);
+                multiDs.send({ type: 'enableAll' });
+                show.start();
+              }}
+              oscOutputSlot={(
+                <Suspense fallback={null}>
+                  <OscOutputPanelLazy
+                    showId={activeShow.id}
+                    showState={
+                      globalEstopLatched
+                        ? 'estopped'
+                        : show.phase === 'running'
+                          ? 'running'
+                          : show.phase === 'held'
+                            ? 'held'
+                            : 'idle'
+                    }
+                    showTimeS={audioClockShowS}
+                    playing={audioClockPlaying && !globalEstopLatched}
+                    speedScale={show.speed}
+                    estopActive={globalEstopLatched}
+                    audioTrack={audioSync.track}
+                    videoTrack={videoSync.track}
+                    onTriggerGlobalEstop={estopAll}
+                    i18n={S}
+                  />
+                </Suspense>
+              )}
+              linkQualitySlot={(
+                <LinkQualityDiagSlot
+                  summary={diagFeed.diagSnapshot.linkSummary}
+                  selectedRobot={diagFeed.selectedLinkRobot}
+                  onSelectRobot={diagFeed.setSelectedLinkRobot}
+                  onReset={diagFeed.handleResetLinkQuality}
+                  S={S}
+                />
+              )}
+              topicBrowserSlot={(
+                <TopicBrowserDiagSlot
+                  S={S}
+                  topics={diagFeed.diagSnapshot.topics}
+                  watchedTopics={diagFeed.watchedTopics}
+                  onToggleWatch={diagFeed.handleToggleWatchTopic}
+                  pinnedChartTopics={diagFeed.pinnedChartTopics}
+                  pinnedChartSet={diagFeed.pinnedChartSet}
+                  pinnedChartSeries={diagFeed.pinnedChartSeries}
+                  onTogglePinChartTopic={diagFeed.togglePinChartTopic}
+                  onPinToChart={diagFeed.handlePinToChart}
+                  nowMs={diagFeed.diagSnapshot.nowMs}
+                  robots={robots}
+                />
+              )}
+            />
+          )}
+
+          <PerformStageSection
             S={S}
-            editor={editor}
-            activeShow={activeShow}
-            activeRobots={activeRobots}
-            formDuration={formDuration}
-            onFormDurationChange={setFormDuration}
-            obstacleMode={obstacleMode}
-            onToggleObstacleMode={() => setObstacleMode((v) => !v)}
-            onOpenMapDialog={() => setMapDlgOpen(true)}
-            onEditZonesShortcut={() => {
-              setPerformView('radar');
-              setZoneEditOpen(true);
-              navigate('perform');
-            }}
-            onOpenJsonFile={() => handleMenuFile('file-import-json')}
-            onExportJson={() => handleMenuFile('file-export-json')}
-            onExportPath={exportSelectedPath}
-            onNavigate={navigate}
+            view={view}
+            editMode={editMode}
+            replayActive={replayActive}
+            replayData={replayData}
+            replay={replay}
+            showPure={showPure}
+            showRunning={show.phase !== 'idle'}
+            tShowSeconds={show.tShowSeconds}
+            showDurationS={activeShow.durationShowUs / 1e6}
+            performView={performView}
+            onPerformViewChange={setPerformView}
+            view3D={view3D}
+            onView3DChange={setView3D}
+            camPreset={camPreset}
+            onCamPresetChange={setCamPreset}
+            followRobot={followRobot}
+            onFollowRobotChange={setFollowRobot}
+            showStageZones3D={showStageZones3D}
+            onToggleStageZones3D={() => setShowStageZones3D((v) => !v)}
+            showPerimeter3D={showPerimeter3D}
+            onTogglePerimeter3D={() => setShowPerimeter3D((v) => !v)}
+            zoomed={zoomed}
+            onToggleZoom={() => setZoomed((v) => !v)}
+            zoneEditOpen={zoneEditOpen}
+            onZoneEditOpenChange={setZoneEditOpen}
+            map={fieldMap.map}
+            unit={unit}
+            themeDark={themeDark}
+            teams={teams}
+            robots={robots}
             audioSync={audioSync}
             videoSync={videoSync}
             videoPanelStrings={videoPanelStrings}
-            externalImportStrings={externalImportStrings}
-            previewTimeS={preview.tS}
-            onSeekShowTime={(tS) => setPreview((p) => ({ ...p, tS }))}
-            footprintsByRobot={footprintsByRobot}
-            stage={fieldMap.map.sizeM}
-            stageZones={radarDispatch.stageZones}
-            locked={show.phase !== 'idle'}
-            onApplyExternalImport={handleApplyExternalImport}
-            fourIssues={fourIssues}
-            editorMsg={editorMsg}
+            radarDispatch={radarDispatch}
+            perimeter={perimeter}
+            componentPoses={mech.componentPosesMap()}
+            stage3DPerimeterOverlay={stage3DPerimeterOverlay}
+            stage3DRobotStatuses={stage3DRobotStatuses}
+            stage3DRobots={stage3DRobots}
+            stage3DEstopHaloCount={stage3DEstopHaloCount}
           />
-        </section>
-      ) : null}
 
-      {/* 遥测图表与状态栏已撤出演出视图（§3a:演出页=大舞台;状态数据在 机器 视图与预检面板） */}
-
-      {/* 机器视图（§1d-2:连接机器并查看机器状态——机队管理从演出页迁入,演出页保持清爽;
-          演出进行中也可见,作为逐机使能/急停/清急停的操作面） */}
-      {view === 'robots' && !editMode && !replayActive && (
-      <section className="panel robots-panel">
-        <div className="robots-mgmt">
-          <b className="rm-title">{S.rmTitle}</b>
-          <span className="rm-count">{S.rmCount(activeRobots.length, MAX_ROBOTS)}</span>
-          {backends.available && backends.backends.map((b) => (
-            <span key={b.which} className="backend-pill">
-              <span className="dot" data-on={b.running} style={{ color: 'var(--c5)' }} />
-              {b.which === 'sim' ? S.simLabel : b.which === 'radio' ? S.wsRadio : S.multidsLabel}
-              {b.running && <span className="backend-uptime">{b.uptimeSecs}s</span>}
-              <button onClick={() => backends.toggle(b.which)}>{b.running ? S.stop : S.start}</button>
-            </span>
-          ))}
-          <span className="spacer" />
-          <input
-            className="rm-team-input"
-            type="number"
-            min="1"
-            max="99999"
-            placeholder={S.rmTeamPh}
-            value={customTeam}
-            onChange={(e) => setCustomTeam(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') { addRobot(Number(customTeam)); setCustomTeam(''); }
-            }}
-            aria-label={S.rmTeamPh}
-          />
-          <button
-            className="rm-add"
-            disabled={activeRobots.length >= MAX_ROBOTS || !customTeam || activeRobots.includes(Number(customTeam))}
-            title={activeRobots.length >= MAX_ROBOTS ? S.rmMax : S.rmAddTip}
-            onClick={() => { addRobot(Number(customTeam)); setCustomTeam(''); }}
-          >
-            ＋ {S.rmAdd}
-          </button>
-          <button
-            className="rm-connect-all"
-            disabled={enabled.length === activeRobots.length && activeRobots.length > 0}
-            title={S.rmConnectAllTip}
-            onClick={() => {
-              const next = { ...targets };
-              for (const team of activeRobots) next[team] = { kind: 'sim' };
-              setTargets(next);
-              saveTargets(next);
-              setEnabled(activeRobots);
-            }}
-          >
-            {S.rmConnectAll}
-          </button>
-          <button disabled={enabled.length === 0} onClick={() => setEnabled([])}>{S.rmDisconnectAll}</button>
-        </div>
-        <div className="fleet">
-        {robots.map((r, i) => {
-          const ds = multiDs.robots.get(r.robot);
-          const tgt = targets[r.robot] ?? { kind: 'sim' as const };
-          return (
-            <div key={r.robot} className={`robot-card ${r.live ? '' : 'offline'}`} data-live={r.live}>
-              <button
-                className="card-remove"
-                title={S.rmRemove}
-                disabled={show.phase !== 'idle' || activeRobots.length <= 1}
-                onClick={() => removeRobot(r.robot)}
-              >
-                ✕
-              </button>
-              <div className="card-row-top">
-                <span className={`dot robot-dot-${(i % 6) + 1}`} data-on={r.live} />
-                <span className="card-team">{String(r.robot % 100).padStart(2, '0')}</span>
-                <span className={`card-state ${ds?.state === 'estopped' ? 'estop' : ''}`}>
-                  {dsStateText(ds, r.live, r.health?.showState, S)}
-                </span>
-                {r.rttMs > 0 && <span className="card-rtt" title="NT RTT">{r.rttMs.toFixed(0)}ms</span>}
-                <span className="card-hw" title={r.hardware ? `${S.hwRio(r.hardware.rioModel)} · ${S.hwImage(r.hardware.rioImage)}` : S.hwUnknown}>
-                  {r.hardware ? `🖥${r.hardware.rioModel.includes('2') ? '2' : '1'}` : ''}
-                </span>
-                {radioProfiles[r.robot] && (
-                  <span className="card-radio-tag" title={S.hwRadio(radioProfiles[r.robot]!.label)}>
-                    {radioProfiles[r.robot]!.label}
-                  </span>
-                )}
-                <button
-                  type="button"
-                  className="rf-inline-btn"
-                  disabled={show.phase !== 'idle' || anyRobotEnabled}
-                  title={show.phase !== 'idle' || anyRobotEnabled ? S.rfLockedNotice : S.rmFlashRadio}
-                  onClick={() => {
-                    setRadioTargetTeam(r.robot);
-                    navigate('radio');
-                  }}
-                >
-                  {S.rmFlashRadio}
-                </button>
-                <span className={`card-batt ${ds?.linked && ds.batteryVolts < 11 ? 'batt-critical' : ds?.linked && ds.batteryVolts < 11.5 ? 'batt-warn' : ''}`}>
-                  {ds?.linked ? `${ds.batteryVolts.toFixed(1)}V` : ''}
-                </span>
-              </div>
-              {r.live ? (
-                <div className="card-row-btns">
-                  {ds?.state === 'estopped' ? (
-                    <button onClick={() => multiDs.send({ type: 'clearEstop', team: r.robot })}>{S.clearEstop}</button>
-                  ) : (
-                    <>
-                      <button
-                        disabled={(dryTest || globalEstopLatched) && ds?.state !== 'enabled'}
-                        title={dryTest && ds?.state !== 'enabled' ? S.dryReason : undefined}
-                        onClick={() => multiDs.send({ type: ds?.state === 'enabled' ? 'disable' : 'enable', team: r.robot })}
-                      >
-                        {ds?.state === 'enabled' ? S.disable : S.enable}
-                      </button>
-                      <button className="estop-btn" onClick={() => multiDs.send({ type: 'estop', team: r.robot })}>
-                        ⏹ {S.estop}
-                      </button>
-                    </>
-                  )}
-                  <button className="card-disconnect" title={S.rmDisconnect} onClick={() => setEnabled((e) => e.filter((tt) => tt !== r.robot))}>
-                    {S.rmDisconnect}
-                  </button>
-                </div>
-              ) : (
-                <div className="card-row-conn">
-                  <select
-                    className="conn-target"
-                    value={tgt.kind}
-                    disabled={r.linked}
-                    onChange={(e) => {
-                      const kind = e.target.value;
-                      const next = { ...targets };
-                      next[r.robot] = kind === 'real' ? { kind: 'real', host: '', port: 5810 } : { kind: 'sim' };
-                      setTargets(next);
-                      saveTargets(next);
-                    }}
-                    aria-label={S.rmTarget}
-                  >
-                    <option value="sim">{S.rmSim}</option>
-                    <option value="real">{S.rmReal}</option>
-                  </select>
-                  {tgt.kind === 'real' && (
-                    <input
-                      className="conn-host"
-                      type="text"
-                      placeholder={S.rmHostPh}
-                      value={tgt.kind === 'real' ? tgt.host : ''}
-                      disabled={r.linked}
-                      onChange={(e) => {
-                        const cur = targets[r.robot];
-                        const next = { ...targets };
-                        next[r.robot] = { kind: 'real', host: e.target.value.trim(), port: cur?.kind === 'real' ? cur.port : 5810 };
-                        setTargets(next);
-                        saveTargets(next);
-                      }}
-                    />
-                  )}
-                  {r.linked ? (
-                    <button className="card-disconnect" onClick={() => setEnabled((e) => e.filter((tt) => tt !== r.robot))}>
-                      {S.rmDisconnect}
-                    </button>
-                  ) : (
-                    <button
-                      className="show-start card-connect"
-                      disabled={tgt.kind === 'real' && !tgt.host}
-                      onClick={() => setEnabled((e) => [...e, r.robot])}
-                    >
-                      {S.rmConnect}
-                    </button>
-                  )}
-                </div>
+          {replayData ? (
+            <ReplayBarSection
+              S={S}
+              replayData={replayData}
+              replay={replay}
+              mediaSyncSlot={(
+                <Suspense fallback={null}>
+                  <ReplayMediaPanelLazy
+                    replay={replay}
+                    replayData={replayData}
+                    audioTrack={audioSync.track}
+                    videoTrack={videoSync.track}
+                    i18n={S}
+                  />
+                </Suspense>
               )}
-            </div>
-          );
-        })}
-        </div>
-      </section>
-      )}
-
-      {/* 单台 Radio 一键刷写工作台（ADR-0032：OM5P / VH-109 / WCP V2 / Cudy TR1200） */}
-      {view === 'radio' && !editMode && !replayActive && (
-        <RadioFlasherPanel
-          active={true}
-          locked={show.phase !== 'idle' || anyRobotEnabled}
-          fleetTeams={activeRobots}
-          initialTeam={radioTargetTeam}
-          onRadioProgrammed={(team, rec) => {
-            setRadioProfiles((prev) => ({ ...prev, [team]: rec }));
-          }}
-        />
-      )}
-      <input
-        ref={editorFileRef}
-        type="file"
-        accept=".json,application/json"
-        style={{ display: 'none' }}
-        onChange={async (e) => {
-          const f = e.target.files?.[0];
-          if (!f) return;
-          const text = await f.text();
-          // 演出配置整包:提取 show 给编辑器,field 走场地导入链路
-          try {
-            const v = JSON.parse(text) as { type?: string; show?: unknown; field?: unknown };
-            if ((v.type === 'roboatc-show-bundle' || v.type === 'ghpaths-show-bundle') && v.show) {
-              const err = editor.loadJson(JSON.stringify(v.show));
-              if (v.field && fieldMap.importJson(JSON.stringify(v.field)) === null) {
-                setEditorMsg(err ?? S.edBundleLoaded);
-              } else {
-                setEditorMsg(err ?? S.edBundleLoaded);
-              }
-              // §10.24 / §10.11:读四要素槽位（含完整音视频轨 offsetS + cues），缺项警告即时可见
-              const b = v as { audio?: unknown; video?: unknown };
-              audioSync.replaceTrack(normalizeAudioTrack(b.audio));
-              videoSync.replaceTrack(normalizeVideoTrackConfig(b.video));
-              e.target.value = '';
-              return;
-            }
-          } catch { /* 非整包走裸 Show 路径 */ }
-          const err = editor.loadJson(text);
-          setEditorMsg(err ?? S.edLoaded);
-          e.target.value = '';
-        }}
-      />
-      </div>
-      <header className="session-transport" aria-label={S.wsPerform}>
-        {replayActive ? (
-          <span className="badge">{S.replayMode}</span>
-        ) : (
-          <span className={`badge ${show.phase === 'running' ? 'ok' : show.phase === 'held' ? 'warn' : ''}`}>
-            {show.phase === 'idle'
-              ? S.showNotStarted
-              : show.ended
-                ? S.showEnded
-                : show.phase === 'held'
-                  ? S.showPaused
-                  : S.showClock(show.tShowSeconds)}
-          </span>
-        )}
-        {recorder.recording && <span className="badge rec">{S.recording(recorder.lineCount)}</span>}
-        {globalEstopLatched && <span className="badge estop-badge">⛔ {S.sbEstopped}</span>}
-        {dryTest && <span className="badge dry-badge">🔒 {S.dryBadge}</span>}
-        <div className="spacer" />
-        {/* 排练速度明确选择;正式演出自动锁 1.0×。 */}
-        {!replayActive && (
-          <label className="rh-speed">{S.rhSpeed}
-            <select aria-label={S.rhSpeed} value={show.speed} disabled={show.phase !== 'idle' || showMode}
-              onChange={e => {
-                const rate = Number(e.target.value);
-                if (rate === 0.25 || rate === 0.5 || rate === 0.75 || rate === 1) show.setSpeed(rate);
-              }}>
-              {[0.25, 0.5, 0.75, 1].map(rate => <option key={rate} value={rate}>{rate}×</option>)}
-            </select>
-          </label>
-        )}
-        {replayActive ? (
-          <ReplayTransportControls S={S} replay={replay} />
-        ) : (
-          <>
-            {show.phase === 'idle' ? (!editMode && (view === 'perform' || view === 'checks') ? (
-              <button
-                className="show-start"
-                data-perimeter-ready={perimeterReady ? 'true' : 'false'}
-                disabled={dryTest || globalEstopLatched || !perimeterReady}
-                title={dryTest ? S.dryReason : globalEstopLatched ? S.stopAll : !perimeterReady ? S.pfGateBlockedTip : undefined}
-                onClick={() => startShow()}
-              >
-                {S.startShow}
-              </button>
-            ) : null) : (
-              <>
-                {show.phase === 'running' ? (
-                  <button onClick={() => show.hold()}>{S.holdShow}</button>
-                ) : show.ended ? null : (
-                  <button disabled={globalEstopLatched} onClick={() => show.resume()}>{S.resumeShow}</button>
-                )}
-                <button className="stop-all" onClick={stopShow}>
-                  {S.stopShow}
-                </button>
-              </>
-            )}
-
-          </>
-        )}
-        {updSession && !showMode && (
-          <button
-            className={`upd-badge ${updReady ? 'ready' : ''} ${show.phase !== 'idle' ? 'blocked' : ''}`}
-            title={show.phase !== 'idle' ? S.updBadgeBlocked : updReady ? S.updBadgeReady : `${S.updBadgeDownloading(updPct)} v${updSession.version}`}
-            disabled={show.phase !== 'idle'}
-            onClick={() => { if (show.phase === 'idle' && updReady) void updSession.installAndRestart(); }}
-          >
-            {updReady ? S.updBadgeReady : S.updBadgeDownloading(updPct)}
-          </button>
-        )}
-        {updManual && (
-          <span className={`badge ${updManual === 'fail' ? 'estop-badge' : 'ok'}`}>
-            {updManual === 'checking' ? S.updChecking : updManual === 'latest' ? S.updNone : S.updFailed}
-          </span>
-        )}
-        <button className="estop-btn global-estop" onClick={estopAll} title={S.stopAll}>
-          <span className="estop-symbol" aria-hidden="true" />{S.stopAll}<kbd>Space</kbd>
-        </button>
-      </header>
-      {ladderConfirm && (
-        <div className="prefs-overlay" onClick={() => setLadderConfirm(null)}>
-          <div className="prefs-card" role="dialog" aria-modal="true" aria-label={S.ladConfirmTitle} onClick={(e) => e.stopPropagation()}>
-            <h2>{S.ladConfirmTitle}</h2>
-            <p className="prefs-hint">{S.ladConfirmBody(ladderConfirm, Math.round(LADDER_SCALE[ladderConfirm] * 100))}</p>
-            <div className="prefs-options">
-              <button className="show-start" onClick={() => { changeLadder(ladderConfirm, 'up'); setLadderConfirm(null); }}>
-                {S.ladConfirmYes}
-              </button>
-              <button onClick={() => setLadderConfirm(null)}>{S.ladConfirmNo}</button>
-            </div>
-          </div>
-        </div>
-      )}
-      {ceremonyOpen && <LadderCeremony onDone={() => setCeremonyOpen(false)} />}
-      {connectOpen && (
-        <div className="prefs-overlay" onClick={() => setConnectOpen(false)}>
-          <div className="prefs-card" role="dialog" aria-modal="true" aria-label={S.mcTitle} onClick={(e) => e.stopPropagation()}>
-            <h2>{S.mcTitle}</h2>
-            <p className="prefs-hint">{S.mcHint}</p>
-            <div className="mc-robot-list">
-              {robots.map((r, i) => (
-                <div key={r.robot} className="mc-robot-row">
-                  <span className={`dot robot-dot-${(i % 6) + 1}`} data-on={r.live} />
-                  <span className="mc-robot-name">{String(r.robot % 100).padStart(2, '0')}</span>
-                  <span className="mc-robot-state">{r.live ? (r.linked ? 'DS' : 'NT') : '离线'}</span>
-                  {r.hardware && <span className="mc-robot-hw">{r.hardware.rioModel}</span>}
-                </div>
-              ))}
-            </div>
-            <div className="prefs-options">
-              <button className="show-start" onClick={() => { navigate('robots'); setConnectOpen(false); }}>
-                {S.mcManage}
-              </button>
-              <button onClick={() => setConnectOpen(false)}>{S.mcCancel}</button>
-            </div>
-          </div>
-        </div>
-      )}
-      {diagOpen && (
-        <div className="prefs-overlay" onClick={() => setDiagOpen(false)}>
-          <div className="prefs-card" role="dialog" aria-modal="true" aria-label={S.dgTitle} onClick={(e) => e.stopPropagation()}>
-            <h2>{S.dgTitle}</h2>
-            <p className="ai-cfg-label">{S.dgNoteLabel}</p>
-            <textarea
-              className="dg-note"
-              value={diagNote}
-              onChange={(e) => setDiagNote(e.target.value)}
-              placeholder={S.dgNotePh}
-              rows={3}
             />
-            <p className="prefs-hint dim">{S.dgScope}</p>
-            {diagMsg && <p className={`prefs-hint ${diagMsg === S.dgDone ? 'stat-ok' : 'stat-bad'}`}>{diagMsg}</p>}
-            <div className="prefs-options">
-              <button className="show-start" onClick={() => void doExportDiag()}>{S.dgExport}</button>
-              <button onClick={() => setDiagOpen(false)}>{S.dgCancel}</button>
-            </div>
-          </div>
+          ) : null}
+
+          {editMode && !replayActive ? (
+            <EditorWorkspaceSection
+              S={S}
+              editor={editor}
+              activeShow={activeShow}
+              activeRobots={activeRobots}
+              showRunning={show.phase !== 'idle'}
+              map={fieldMap.map}
+              unit={unit}
+              preview={preview}
+              onPreviewChange={setPreview}
+              previewGhosts={previewGhosts}
+              previewSepM={previewSepM}
+              formDuration={formDuration}
+              onFormDurationChange={setFormDuration}
+              obstacleMode={obstacleMode}
+              onToggleObstacleMode={() => setObstacleMode((v) => !v)}
+              onOpenMapDialog={() => setMapDlgOpen(true)}
+              onEditZonesShortcut={() => {
+                setPerformView('radar');
+                setZoneEditOpen(true);
+                navigate('perform');
+              }}
+              onOpenJsonFile={() => handleMenuFile('file-import-json')}
+              onExportJson={() => handleMenuFile('file-export-json')}
+              onExportPath={exportSelectedPath}
+              onNavigate={navigate}
+              audioSync={audioSync}
+              videoSync={videoSync}
+              videoPanelStrings={videoPanelStrings}
+              externalImportStrings={externalImportStrings}
+              footprintsByRobot={footprintsByRobot}
+              stageZones={radarDispatch.stageZones}
+              onApplyExternalImport={handleApplyExternalImport}
+              fourIssues={fourIssues}
+              editorMsg={editorMsg}
+            />
+          ) : null}
+
+          {/* 遥测图表与状态栏已撤出演出视图（§3a:演出页=大舞台;状态数据在 机器 视图与预检面板） */}
+          {view === 'robots' && !editMode && !replayActive && (
+            <RobotsFleetSection
+              S={S}
+              activeRobots={activeRobots}
+              robots={robots}
+              enabled={enabled}
+              targets={targets}
+              dsMap={multiDs.robots}
+              backends={backends}
+              customTeam={customTeam}
+              onCustomTeamChange={setCustomTeam}
+              onAddRobot={addRobot}
+              onRemoveRobot={removeRobot}
+              onTargetsChange={setTargets}
+              onEnabledChange={setEnabled}
+              showRunning={show.phase !== 'idle'}
+              anyRobotEnabled={anyRobotEnabled}
+              dryTest={dryTest}
+              globalEstopLatched={globalEstopLatched}
+              radioProfiles={radioProfiles}
+              onOpenRadioFlasher={(team) => {
+                setRadioTargetTeam(team);
+                navigate('radio');
+              }}
+              onSendMultiDs={multiDs.send}
+              onNavigate={navigate}
+            />
+          )}
+
+          {/* 单台 Radio 一键刷写工作台（ADR-0032：OM5P / VH-109 / WCP V2 / Cudy TR1200） */}
+          {view === 'radio' && !editMode && !replayActive && (
+            <RadioFlasherPanel
+              active={true}
+              locked={show.phase !== 'idle' || anyRobotEnabled}
+              fleetTeams={activeRobots}
+              initialTeam={radioTargetTeam}
+              onRadioProgrammed={(team, rec) => {
+                setRadioProfiles((prev) => ({ ...prev, [team]: rec }));
+              }}
+            />
+          )}
+          <input
+            ref={editorFileRef}
+            type="file"
+            accept=".json,application/json"
+            style={{ display: 'none' }}
+            onChange={async (e) => {
+              const f = e.target.files?.[0];
+              if (!f) return;
+              const text = await f.text();
+              // 演出配置整包:提取 show 给编辑器,field 走场地导入链路
+              try {
+                const v = JSON.parse(text) as { type?: string; show?: unknown; field?: unknown };
+                if ((v.type === 'roboatc-show-bundle' || v.type === 'ghpaths-show-bundle') && v.show) {
+                  const err = editor.loadJson(JSON.stringify(v.show));
+                  if (v.field && fieldMap.importJson(JSON.stringify(v.field)) === null) {
+                    setEditorMsg(err ?? S.edBundleLoaded);
+                  } else {
+                    setEditorMsg(err ?? S.edBundleLoaded);
+                  }
+                  // §10.24 / §10.11:读四要素槽位（含完整音视频轨 offsetS + cues），缺项警告即时可见
+                  const b = v as { audio?: unknown; video?: unknown };
+                  audioSync.replaceTrack(normalizeAudioTrack(b.audio));
+                  videoSync.replaceTrack(normalizeVideoTrackConfig(b.video));
+                  e.target.value = '';
+                  return;
+                }
+              } catch { /* 非整包走裸 Show 路径 */ }
+              const err = editor.loadJson(text);
+              setEditorMsg(err ?? S.edLoaded);
+              e.target.value = '';
+            }}
+          />
         </div>
-      )}
-      {firstRun && <FirstRunGuide onClose={() => setFirstRun(false)} />}
+        <SessionTransportBar
+          S={S}
+          view={view}
+          editMode={editMode}
+          replayActive={replayActive}
+          show={show}
+          showMode={showMode}
+          recording={recorder.recording}
+          recordedLineCount={recorder.lineCount}
+          globalEstopLatched={globalEstopLatched}
+          dryTest={dryTest}
+          perimeterReady={perimeterReady}
+          replay={replay}
+          updSession={updSession}
+          updPct={updPct}
+          updReady={updReady}
+          updManual={updManual}
+          onStartShow={() => startShow()}
+          onStopShow={stopShow}
+          onEstopAll={estopAll}
+        />
+        <WorkspaceModalsSection
+          S={S}
+          ladderConfirm={ladderConfirm}
+          onConfirmLadderUp={(level) => changeLadder(level, 'up')}
+          onCloseLadderConfirm={() => setLadderConfirm(null)}
+          ceremonyOpen={ceremonyOpen}
+          onCloseCeremony={() => setCeremonyOpen(false)}
+          connectOpen={connectOpen}
+          robots={robots}
+          onNavigate={navigate}
+          onCloseConnect={() => setConnectOpen(false)}
+          diagOpen={diagOpen}
+          diagNote={diagNote}
+          onDiagNoteChange={setDiagNote}
+          diagMsg={diagMsg}
+          onExportDiag={() => void doExportDiag()}
+          onCloseDiag={() => setDiagOpen(false)}
+          firstRun={firstRun}
+          onCloseFirstRun={() => setFirstRun(false)}
+        />
       </div>
-      {/* AI 侧栏（2026-08-30 重做:入口纯图标;顶边拖拽把手可上下调整对话区高度,高度记忆）
-          2026-09-23 用户指令:界面入口整体撤下（aiFeature 开关）——抽屉与 AiPanel 代码原样保留 */}
-      {aiUiOnStage && aiOpen && (
-        <aside
-          className="ai-drawer"
-          role="dialog"
-          aria-label={S.aiPanel}
-          style={aiPanelH ? { height: aiPanelH } : undefined}
-        >
-          <div
-            className="ai-resize"
-            role="separator"
-            aria-orientation="horizontal"
-            title={S.aiPanel}
-            onPointerDown={(e) => {
-              e.preventDefault();
-              (e.target as HTMLElement).setPointerCapture(e.pointerId);
-            }}
-            onPointerMove={(e) => {
-              if (e.buttons !== 1) return;
-              const h = Math.min(window.innerHeight, Math.max(280, window.innerHeight - e.clientY));
-              setAiPanelH(h);
-            }}
-            onPointerUp={() => {
-              try { localStorage.setItem('roboatc.ai.panelH', String(aiPanelH ?? window.innerHeight)); } catch { /* */ }
-            }}
-          >
-            <span className="ai-resize-grip" />
-          </div>
-          <AiPanel ctx={aiCtx} onClose={() => setAiOpen(false)} />
-        </aside>
-      )}
-      <Preferences
+      <AppOverlaysSection
+        S={S}
+        aiUiOnStage={aiUiOnStage}
+        aiOpen={aiOpen}
+        aiPanelH={aiPanelH}
+        onAiPanelHChange={setAiPanelH}
+        aiCtx={aiCtx}
+        onCloseAi={() => setAiOpen(false)}
         fieldMap={fieldMap}
-        open={prefsOpen}
+        prefsOpen={prefsOpen}
         updateBlocked={show.phase !== 'idle'}
-        onClose={() => setPrefsOpen(false)}
+        onClosePrefs={() => setPrefsOpen(false)}
         onRequestDryTestOff={() => { setPrefsOpen(false); setCeremonyOpen(true); }}
+        mapDlgOpen={mapDlgOpen}
+        onCloseMapDlg={() => setMapDlgOpen(false)}
       />
-      <FieldMapDialog fieldMap={fieldMap} open={mapDlgOpen} onClose={() => setMapDlgOpen(false)} />
     </main>
   );
 }

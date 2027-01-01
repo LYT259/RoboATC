@@ -1,19 +1,20 @@
 /**
- * console-slim-check —— 路线 4（Wave 2）静态契约 + 真实生产构建 3D 异步分包实测校验脚本。
+ * console-slim-check —— 路线 4（第二轮深度瘦身）静态契约 + 真实生产构建 3D 异步分包实测校验脚本。
  *
  * 验证内容（零磁盘残留，不生成临时 `.bundle.mjs`）：
  *  1. `Stage3DLazy.tsx` 静态契约：无顶层静态运行时 `Stage3D`/`three`/`@react-three/fiber` 依赖、
  *     仅经 `React.lazy(() => import('./Stage3D')...)` + `Suspense` 包装、纯中性灰 CSS token 无硬编码色值；
- *  2. `App.tsx` 与 `appSections/` 静态契约与无悬空引用：
- *     - `App.tsx` 已切至 `Stage3DLazy` 与 `appSections/*`，零静态运行时导入 `Stage3D`；
- *     - `appSections/*` 全部相对导入存在、零循环回指 `App.tsx`、保留原 DOM / 安全门禁 / Wave 2 插槽；
+ *  2. `App.tsx` 与 `appSections/` 第二轮深度模块化静态契约与无悬空引用：
+ *     - `App.tsx` 行数压至 ≤ 2,000 行，零静态运行时导入 `Stage3D`，完整接入全部 `appSections/*` 切片与懒加载面板；
+ *     - `appSections/*` 全部相对导入存在、零循环回指 `App.tsx`、零静态直连 `Stage3D`（仅 `PerformStageSection` 经 `Stage3DLazy` 懒加载）；
+ *     - 100% 保留原 DOM 结构、安全门禁、Wave 1 槽位及新增 Wave 2 槽位（`hotReloadSlot` / `rioLogPullSlot`）；
  *  3. 真实 Vite 生产构建分包与 3D 首屏剥离实测校验（内存 `write: false`）：
  *     - `Stage3D` 独立拆为非入口动态 chunk，且 `three`（含 `examples/jsm`）、`r3f-vendor`、`opencc`、
  *       `react-vendor`、`i18n-locales` 独立成包；
  *     - 入口主 chunk 传递静态依赖图零包含 `Stage3D` / `three` / `r3f-vendor`；
  *     - 生产 `index.html` 不对 `Stage3D` / `three` / `r3f-vendor` 发 `modulepreload`；
- *     - 入口主 chunk 经 `dynamicImports` 按需拉取 `Stage3D` 异步块及其依赖的 `three` + `r3f-vendor`（> 800 kB 剥离首屏）；
- *     - 入口主 chunk 体积较 `beta@9673622` 基线（1,268.89 kB）显著瘦身（< 750 kB，0 告警）；
+ *     - 入口主 chunk 经 `dynamicImports` 按需拉取 `Stage3D` 异步块及其依赖的 `three` + `r3f-vendor`（> 850 kB 剥离首屏）；
+ *     - 入口主 chunk 体积较 `beta@9673622` 基线（1,268.89 kB）显著瘦身（< 750 kB，0 分包告警）；
  *     - 全 chunk 依赖图零循环导入；`index.html` 引用资产零悬空。
  *
  * 运行：node apps/console/scripts/console-slim-check.mjs
@@ -30,6 +31,7 @@ const SECTIONS_DIR = join(SRC_DIR, 'appSections');
 const VITE_CONFIG_FILE = join(CONSOLE_DIR, 'vite.config.ts');
 
 const BASELINE_ENTRY_KB = 1268.89;
+const MAX_APP_LINES = 2000;
 
 let pass = 0;
 let fail = 0;
@@ -137,6 +139,7 @@ check('Stage3DLazy.tsx 文件存在', existsSync(lazyPath));
 const lazySrc = readFileSync(lazyPath, 'utf8');
 const stage3dSrc = readFileSync(stage3dPath, 'utf8');
 const appSrc = readFileSync(appPath, 'utf8');
+const appLineCount = appSrc.split('\n').length;
 
 const staticRuntimeStage3dImport = /(?:^|\n)\s*import\s+(?!type\b)[^;]*from\s+['"]\.\/Stage3D(?:\.tsx)?['"]/.test(lazySrc);
 const staticThreeImport = /(?:^|\n)\s*import\s+(?!type\b)[^;]*from\s+['"](?:three|@react-three\/fiber)[^'"]*['"]/.test(lazySrc);
@@ -159,17 +162,27 @@ check('透明透传 props 且导出类型与预加载方法', lazySrc.includes('
 check('Stage3D.tsx 未反向依赖 Stage3DLazy', stage3dHasNoBackRef);
 
 const appHasStaticStage3d = /(?:^|\n)\s*import\s+(?!type\b)[^;]*from\s+['"]\.\/Stage3D(?:\.tsx)?['"]/.test(appSrc);
-check('App.tsx 已切至 Stage3DLazy 且零静态导入 ./Stage3D', !appHasStaticStage3d && appSrc.includes("from './Stage3DLazy'") && appSrc.includes('<Stage3DLazy'));
+check(`App.tsx 行数收敛至 ≤ ${MAX_APP_LINES} 行`, appLineCount <= MAX_APP_LINES, `${appLineCount} 行`);
+check('App.tsx 零静态运行时导入 ./Stage3D 且经 PerformStageSection / Stage3DLazy 懒加载 3D', !appHasStaticStage3d && appSrc.includes('<PerformStageSection'));
 check(
-  'App.tsx 已接入全部 appSections 切片并保留 RadioFlasherPanel',
+  'App.tsx 已接入全部 appSections 切片并保留 RadioFlasherPanel 与懒加载面板',
   appSrc.includes("from './appSections'") &&
     appSrc.includes('<ProjectSetupSection') &&
-    appSrc.includes('<EditorInspectorSection') &&
+    appSrc.includes('<EditorWorkspaceSection') &&
     appSrc.includes('<PreflightChecksSection') &&
+    appSrc.includes('<LinkQualityDiagSlot') &&
+    appSrc.includes('<TopicBrowserDiagSlot') &&
+    appSrc.includes('<PerformStageSection') &&
+    appSrc.includes('<RobotsFleetSection') &&
+    appSrc.includes('<SessionTransportBar') &&
+    appSrc.includes('<WorkspaceModalsSection') &&
+    appSrc.includes('<AppOverlaysSection') &&
     appSrc.includes('<RecordingsOverviewSection') &&
     appSrc.includes('<ReplayBarSection') &&
-    appSrc.includes('<ReplayTransportControls') &&
-    appSrc.includes('<RadioFlasherPanel'),
+    appSrc.includes('<RadioFlasherPanel') &&
+    appSrc.includes('<ManagedSimSectionLazy') &&
+    appSrc.includes('<OscOutputPanelLazy') &&
+    appSrc.includes('<ReplayMediaPanelLazy'),
 );
 
 console.log('\n== 2. appSections/ 静态契约与无悬空引用检查 ==');
@@ -177,8 +190,18 @@ const sectionFiles = [
   'index.ts',
   'ProjectSetupSection.tsx',
   'EditorInspectorSection.tsx',
+  'EditorWorkspaceSection.tsx',
   'PreflightChecksSection.tsx',
+  'DiagnosticsSlotsSection.tsx',
+  'PerformStageSection.tsx',
+  'RobotsFleetSection.tsx',
+  'SessionTransportBar.tsx',
+  'AppModalsSection.tsx',
   'ReplayViewSection.tsx',
+  'exportHelpers.ts',
+  'useRobotFootprints.ts',
+  'useDispatchEstopAudit.ts',
+  'useDiagnosticsFeed.ts',
 ];
 const sectionContents = new Map();
 for (const f of sectionFiles) {
@@ -197,37 +220,43 @@ for (const [f, src] of sectionContents) {
     const resolved = resolveTsRelative(full, spec);
     if (!resolved) danglingImports.push(`${f} -> ${spec}`);
     if (/\/App(?:\.tsx)?$/.test(spec) || spec === '../App') circularToApp.push(`${f} -> ${spec}`);
-    if (/Stage3D/.test(spec)) directStage3dImport.push(`${f} -> ${spec}`);
+    if (/(?:^|\/)Stage3D(?:\.tsx)?$/.test(spec)) directStage3dImport.push(`${f} -> ${spec}`);
   }
 }
 check('appSections 全部相对导入均可解析（无悬空引用）', danglingImports.length === 0, danglingImports.join(', '));
 check('appSections 零反向依赖 App.tsx', circularToApp.length === 0, circularToApp.join(', '));
-check('appSections 不直接静态引入 Stage3D', directStage3dImport.length === 0, directStage3dImport.join(', '));
+check('appSections 零静态直连 Stage3D（仅允许经 Stage3DLazy 按需加载）', directStage3dImport.length === 0, directStage3dImport.join(', '));
 
 const projSrc = sectionContents.get('ProjectSetupSection.tsx') ?? '';
 check(
-  'ProjectSetupSection 保留 DOM 契约与 Wave 2 槽位',
+  'ProjectSetupSection 保留 DOM 契约与 Wave 2 槽位（含 hotReloadSlot）',
   projSrc.includes('data-testid="showcase-template-card"') &&
     projSrc.includes('data-testid="load-showcase-btn"') &&
     projSrc.includes('afterOverviewSlot') &&
     projSrc.includes('afterMediaSlot') &&
+    projSrc.includes('hotReloadSlot') &&
     projSrc.includes('footerSlot'),
 );
 
 const edSrc = sectionContents.get('EditorInspectorSection.tsx') ?? '';
+const edWsSrc = sectionContents.get('EditorWorkspaceSection.tsx') ?? '';
 check(
-  'EditorInspectorSection 保留 DOM 契约与 Wave 2 槽位',
+  'EditorInspectorSection / EditorWorkspaceSection 保留 DOM 契约与 Wave 2 槽位（含 hotReloadSlot）',
   edSrc.includes('<aside className="editor-inspector" aria-label={S.wsInspector}>') &&
     edSrc.includes('className="wp-event-editor"') &&
     edSrc.includes('className="formation-select"') &&
     edSrc.includes('className="inspector-aux-panels"') &&
     edSrc.includes('afterToolsSlot') &&
-    edSrc.includes('extraAuxPanelsSlot'),
+    edSrc.includes('hotReloadSlot') &&
+    edSrc.includes('extraAuxPanelsSlot') &&
+    edWsSrc.includes('className="editor-workspace"') &&
+    edWsSrc.includes('className="editor-bar local-preview"') &&
+    edWsSrc.includes('hotReloadSlot={hotReloadSlot}'),
 );
 
 const pfSrc = sectionContents.get('PreflightChecksSection.tsx') ?? '';
 check(
-  'PreflightChecksSection 保留安全门禁 DOM 契约与 Wave 2 槽位',
+  'PreflightChecksSection 保留安全门禁 DOM 契约与 Wave 2 槽位（含 rioLogPullSlot）',
   pfSrc.includes('<PreflightPanel') &&
     pfSrc.includes('<PerimeterCheckPanel') &&
     pfSrc.includes('className="ladder-bar"') &&
@@ -235,19 +264,77 @@ check(
     pfSrc.includes('disabled={showRunning || dryTest || globalEstopLatched}') &&
     pfSrc.includes('managedSimSlot') &&
     pfSrc.includes('oscOutputSlot') &&
+    pfSrc.includes('rioLogPullSlot') &&
     pfSrc.includes('linkQualitySlot') &&
     pfSrc.includes('topicBrowserSlot'),
 );
 
+const diagSlotsSrc = sectionContents.get('DiagnosticsSlotsSection.tsx') ?? '';
+check(
+  'DiagnosticsSlotsSection 保留懒加载面板、置顶 MechanismChart 与旧 TopicBrowser 兼容槽',
+  diagSlotsSrc.includes('LinkQualityPanelLazy') &&
+    diagSlotsSrc.includes('TopicBrowserPanelLazy') &&
+    diagSlotsSrc.includes('data-testid="tb-pinned-chart"') &&
+    diagSlotsSrc.includes('<MechanismChart') &&
+    diagSlotsSrc.includes('<TopicBrowser robots={robots} />'),
+);
+
+const performSrc = sectionContents.get('PerformStageSection.tsx') ?? '';
+check(
+  'PerformStageSection 保留雷达/2D/3D 切换、Stage3DLazy、3D 叠加层开关与 2D SVG 舞台契约',
+  performSrc.includes("from '../Stage3DLazy'") &&
+    performSrc.includes('<Stage3DLazy') &&
+    performSrc.includes('preloadStage3D') &&
+    performSrc.includes('className="canvas-bar"') &&
+    performSrc.includes('data-testid="stage3d-toggle-zones"') &&
+    performSrc.includes('data-testid="stage3d-toggle-perimeter"') &&
+    performSrc.includes('data-stage3d-estop-halos=') &&
+    performSrc.includes('<RadarDispatchView') &&
+    performSrc.includes('className="stage"'),
+);
+
+const robotsSrc = sectionContents.get('RobotsFleetSection.tsx') ?? '';
+check(
+  'RobotsFleetSection 保留机队管理、干测试/急停锁与 Radio 刷写锁安全门禁',
+  robotsSrc.includes('className="panel robots-panel"') &&
+    robotsSrc.includes('className="rm-connect-all"') &&
+    robotsSrc.includes('className="rf-inline-btn"') &&
+    robotsSrc.includes('disabled={showRunning || anyRobotEnabled}') &&
+    robotsSrc.includes("disabled={(dryTest || globalEstopLatched) && ds?.state !== 'enabled'}"),
+);
+
+const barSrc = sectionContents.get('SessionTransportBar.tsx') ?? '';
+check(
+  'SessionTransportBar 保留走带栏、动态巡边门禁与全局急停按键契约',
+  barSrc.includes('<header className="session-transport"') &&
+    barSrc.includes("data-perimeter-ready={perimeterReady ? 'true' : 'false'}") &&
+    barSrc.includes('disabled={dryTest || globalEstopLatched || !perimeterReady}') &&
+    barSrc.includes('className="estop-btn global-estop"') &&
+    barSrc.includes('<ReplayTransportControls'),
+);
+
+const modalsSrc = sectionContents.get('AppModalsSection.tsx') ?? '';
+check(
+  'AppModalsSection 保留安全阶梯弹窗、干测试仪式、诊断弹窗、AI 暗发布侧栏与偏好设置契约',
+  modalsSrc.includes('export function WorkspaceModalsSection') &&
+    modalsSrc.includes('export function AppOverlaysSection') &&
+    modalsSrc.includes('<LadderCeremony') &&
+    modalsSrc.includes('<FirstRunGuide') &&
+    modalsSrc.includes('className="ai-drawer"') &&
+    modalsSrc.includes('<Preferences') &&
+    modalsSrc.includes('<FieldMapDialog'),
+);
+
 const rpSrc = sectionContents.get('ReplayViewSection.tsx') ?? '';
 check(
-  'ReplayViewSection 保留录播/回放 DOM 契约与 Wave 2 槽位',
+  'ReplayViewSection 保留录播/回放 DOM 契约与 Wave 2 槽位（含 rioLogPullSlot）',
   rpSrc.includes('export function RecordingsOverviewSection') &&
     rpSrc.includes('export function ReplayBarSection') &&
     rpSrc.includes('export function ReplayTransportControls') &&
     rpSrc.includes('className="recordings-page"') &&
     rpSrc.includes('className="replay-bar"') &&
     rpSrc.includes('className="replay-speed"') &&
+    rpSrc.includes('rioLogPullSlot') &&
     rpSrc.includes('mediaSyncSlot') &&
     rpSrc.includes('afterReplayBarSlot') &&
     rpSrc.includes('extraExportsSlot'),
