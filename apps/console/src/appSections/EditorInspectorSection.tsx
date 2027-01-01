@@ -54,6 +54,8 @@ export interface EditorInspectorSectionProps {
   editorMsg: string | null;
   /** Wave 2 扩展槽位：紧随「编辑工具」折叠组之后 */
   afterToolsSlot?: ReactNode;
+  /** Wave 2 扩展槽位：外部路径热重载面板（供路线 1 零冲突懒挂载） */
+  hotReloadSlot?: ReactNode;
   /** Wave 2 扩展槽位：挂载在 `.inspector-aux-panels` 末尾（如机构卡点或 OSC 联动面板） */
   extraAuxPanelsSlot?: ReactNode;
 }
@@ -87,6 +89,7 @@ export function EditorInspectorSection({
   fourIssues,
   editorMsg,
   afterToolsSlot,
+  hotReloadSlot,
   extraAuxPanelsSlot,
 }: EditorInspectorSectionProps): JSX.Element {
   const selectedPathWp =
@@ -273,6 +276,7 @@ export function EditorInspectorSection({
           strings={externalImportStrings}
           onApplyImport={onApplyExternalImport}
         />
+        {hotReloadSlot}
         {extraAuxPanelsSlot}
       </div>
       {fourIssues.length > 0 && (

@@ -41,6 +41,8 @@ export interface PreflightChecksSectionProps {
   managedSimSlot?: ReactNode;
   /** Wave 2 扩展槽位：供路线 3 OSC 时间码输出面板挂载 */
   oscOutputSlot?: ReactNode;
+  /** Wave 2 扩展槽位：roboRIO `.wpilog` 日志一键拉取面板（供路线 2 零冲突懒挂载） */
+  rioLogPullSlot?: ReactNode;
   /** Wave 2 扩展槽位：诊断折叠区内，位于 TelemetryTable 之后（供路线 2 LinkQualityPanel 挂载） */
   linkQualitySlot?: ReactNode;
   /** Wave 2 扩展槽位：诊断折叠区内替换或增强默认 TopicBrowser（未传时原样渲染旧 TopicBrowser） */
@@ -66,6 +68,7 @@ export function PreflightChecksSection({
   onGoHome,
   managedSimSlot,
   oscOutputSlot,
+  rioLogPullSlot,
   linkQualitySlot,
   topicBrowserSlot,
 }: PreflightChecksSectionProps): JSX.Element {
@@ -119,6 +122,7 @@ export function PreflightChecksSection({
       </section>
       {managedSimSlot}
       {oscOutputSlot}
+      {rioLogPullSlot}
       <details className="diagnostic-details">
         <summary>{S.wsDiagnostics}</summary>
         <TelemetryTable robots={robots} dsMap={dsMap} />

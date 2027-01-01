@@ -30,6 +30,8 @@ export interface RecordingsOverviewSectionProps {
   onOpenSavedWpilog: (path: string) => void;
   /** Wave 2 扩展槽位：额外导出动作按钮 */
   extraExportsSlot?: ReactNode;
+  /** Wave 2 扩展槽位：roboRIO `.wpilog` 日志一键拉取面板（供路线 2 零冲突懒挂载） */
+  rioLogPullSlot?: ReactNode;
   /** Wave 2 扩展槽位：复盘页下方扩展诊断或媒体区 */
   extraSectionSlot?: ReactNode;
 }
@@ -50,6 +52,7 @@ export function RecordingsOverviewSection({
   onExportWpilog,
   onOpenSavedWpilog,
   extraExportsSlot,
+  rioLogPullSlot,
   extraSectionSlot,
 }: RecordingsOverviewSectionProps): JSX.Element {
   return (
@@ -95,6 +98,7 @@ export function RecordingsOverviewSection({
         )}
         {extraExportsSlot}
       </div>
+      {rioLogPullSlot}
       {extraSectionSlot}
       {parseError && (
         <p className="stat-bad" role="alert">
