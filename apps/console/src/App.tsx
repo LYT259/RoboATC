@@ -84,6 +84,7 @@ import { RadioFlasherPanel } from './RadioFlasherPanel';
 import { loadRadioProfiles, type SavedRadioRecord } from './radioProfile';
 import { openWithSystem, saveBytes } from './exportSave';
 import type { HotReloadApplyPayload, HotReloadRollbackPayload } from './usePathHotReload';
+import type { WpilogDiagnosticAttachment, WpilogReplayPayload } from './rioLogPull';
 
 const ReplayMediaPanelLazy = lazy(() =>
   import('./ReplayMediaBar').then((m) => ({ default: m.ReplayMediaPanel })),
@@ -96,6 +97,9 @@ const ManagedSimSectionLazy = lazy(() =>
 );
 const PathHotReloadSectionLazy = lazy(() =>
   import('./PathHotReloadBar').then((m) => ({ default: m.PathHotReloadSection })),
+);
+const RobotLogPullSectionLazy = lazy(() =>
+  import('./RobotLogPullPanel').then((m) => ({ default: m.RobotLogPullSection })),
 );
 // exportSave 按需动态导入(浏览器模式永不加载 Tauri 插件)
 
@@ -159,6 +163,9 @@ export function App() {
   const [connectOpen, setConnectOpen] = useState(false);
   const [diagNote, setDiagNote] = useState('');
   const [diagMsg, setDiagMsg] = useState<string | null>(null);
+  /** §10.6 附入诊断包的机器人端 WPILOG 列表（有界去重 ≤10 份） */
+  const [diagWpilogs, setDiagWpilogs] = useState<WpilogDiagnosticAttachment[]>([]);
+  const [rioLogNotice, setRioLogNotice] = useState<string | null>(null);
   /** ChatGPT 式自动更新（§10.13）:静默下载会话 + 进度 */
   const [updSession, setUpdSession] = useState<UpdateSessionBadge | null>(null);
   const [updPct, setUpdPct] = useState<number | null>(null);
@@ -941,6 +948,7 @@ export function App() {
       alarms: buildDiagAlarms(),
       userNote: diagNote,
       appVersion,
+      wpilogAttachments: diagWpilogs.length > 0 ? diagWpilogs : undefined,
       ...buildPostShowExtensions(),
     };
     const err = await exportDiagnostics(ctx);
@@ -1435,6 +1443,30 @@ export function App() {
                 })();
               }}
               onOpenSavedWpilog={(path) => void openWithSystem(path)}
+              rioLogPullSlot={(
+                <Suspense fallback={null}>
+                  <RobotLogPullSectionLazy
+                    S={S}
+                    initialTeam={activeRobots[0] ?? 8810}
+                    knownTeams={activeRobots}
+                    attachedDiagNames={diagWpilogs.map((d) => d.fileName)}
+                    notice={rioLogNotice}
+                    onOpenInReplay={(payload: WpilogReplayPayload) => {
+                      replay.loadText(payload.replayJsonl);
+                      setEditMode(false);
+                      setView('review');
+                      setRioLogNotice(S.rioLogLoadedReplayMsg(payload.fileName));
+                    }}
+                    onAttachToDiagnostics={(att: WpilogDiagnosticAttachment) => {
+                      setDiagWpilogs((prev) => {
+                        const next = [att, ...prev.filter((x) => x.fileName !== att.fileName)].slice(0, 10);
+                        setRioLogNotice(S.rioLogAttachedDiagMsg(att.fileName, next.length));
+                        return next;
+                      });
+                    }}
+                  />
+                </Suspense>
+              )}
             />
           )}
           {/* 规划 vs 实际偏差（§9.2 PP Telemetry 摘要形态:演出中实时最大偏差）——纯净页隐藏 */}
