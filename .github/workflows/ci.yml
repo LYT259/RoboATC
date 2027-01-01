@@ -132,8 +132,10 @@ jobs:
               sys.exit("Privacy gate failed: sensitive key/env files tracked:\n  " + "\n  ".join(bad_paths))
 
           # 3. Scan tracked text files for leaked absolute home paths or PEM private keys.
+          # Only exact FRC roboRIO factory system path /home/lvuser/ is allowlisted;
+          # all other /home/<user>/, /Users/<user>/, and Windows user paths stay blocked.
           home_path_re = re.compile(
-              r"/(?:Users|home)/[A-Za-z0-9._-]+/"
+              r"/(?:Users/[A-Za-z0-9._-]+|home/(?!lvuser/)[A-Za-z0-9._-]+)/"
               r"|[A-Za-z]:\\Users\\[A-Za-z0-9._-]+\\"
           )
           private_key_re = re.compile(r"-{5}BEGIN [A-Z ]*PRIVATE KEY-{5}")
