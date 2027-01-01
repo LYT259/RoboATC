@@ -771,3 +771,5 @@ export * from './showFile.ts';
 export * from './demoShowTemplate.ts';
 // §10.2 标准 OSC 1.0 时间码、QLab 兼容映射、急停 fail-closed 与调度状态机
 export * from './oscTimecode.ts';
+// §9.2 排练期路径热重载内容指纹、变更 diff、膨胀 OBB-SAT / 四区复核与严格 fail-closed 安全门
+export * from './hotReload.ts';
