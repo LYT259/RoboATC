@@ -283,34 +283,10 @@ try {
     errText.slice(0, 180),
   );
   await hrBar.locator('[data-testid="phr-clear-errors-btn"]').click();
-
-  // 1d. 开启自动模式 + 触发真实全场急停 → 自动模式仍被 evaluateHotReloadGate 硬拦截入 pending，绝不覆写轨迹
-  await hrBar.locator('[data-testid="phr-mode-auto"]').click();
-  await page.locator('.estop-btn.global-estop').click();
-  await page.waitForTimeout(200);
-
-  await page.evaluate((nextText) => {
-    window.__HR_MOCK_DISK__ = { name: 'stage_lead.json', text: nextText, mtime: Date.now() + 2000 };
-  }, blockedV4Json);
-  await hrBar.locator('[data-testid="phr-poll-now-btn"]').click();
-  await hrBar.locator('[data-testid="phr-gate-blocked-banner"]').waitFor({ state: 'visible', timeout: 5_000 });
-
-  const blockedBannerText = (await hrBar.locator('[data-testid="phr-gate-blocked-banner"]').textContent()) ?? '';
-  const applyDisabledInEstop = await hrBar.locator('[data-testid="phr-apply-9001"]').isDisabled();
-  const showDuringEstop = await page.evaluate(() => JSON.parse(localStorage.getItem('roboatc.show.autosave') ?? '{}'));
-  const wpDuringEstop = showDuringEstop.paths?.find((p) => p.robot === 9001)?.waypoints ?? [];
-  ok(
-    '全局急停下自动模式被安全门硬拦截：挂入 pending、显示「有新版待应用，请先停演进入空闲态」、禁用应用且未覆写轨迹',
-    blockedBannerText.includes('有新版待应用，请先停演进入空闲态') &&
-      applyDisabledInEstop === true &&
-      wpDuringEstop.length === 2 &&
-      Math.abs(wpDuringEstop[0].xM - -2.0) < 1e-5,
-    `banner=${blockedBannerText}, disabled=${applyDisabledInEstop}`,
-  );
   await ctx.close();
 
   // ============================================================
-  // 2. en-US 与 he-IL (RTL) 零中文残留与方向校验
+  // 2. en-US 与 he-IL (RTL) 零中文残留与方向校验（在触发共享 :5899 全局急停之前执行，Fixes #61）
   // ============================================================
   for (const localeCase of [
     { lang: 'en-US', navRegex: /Choreography/, expectedDir: 'ltr' },
@@ -359,6 +335,76 @@ try {
     );
     await lCtx.close();
   }
+
+  // ============================================================
+  // 3. 全局急停收尾验证：开启自动模式 + 触发真实全场急停 → 自动模式仍被 evaluateHotReloadGate 硬拦截入 pending，绝不覆写轨迹
+  //    （置末执行，避免向全量回归共享 :5899 multi-ds 污染同脚本前序空闲态步骤；套件结束后由 regression.mjs 统一复位）
+  // ============================================================
+  const estopCtx = await browser.newContext({ viewport: { width: 1100, height: 820 }, colorScheme: 'dark' });
+  await estopCtx.addInitScript(
+    ({ showSeed, initialDiskText }) => {
+      localStorage.setItem('roboatc.lang', 'zh-CN');
+      localStorage.setItem('roboatc.firstrun.v1', 'done');
+      localStorage.setItem('roboatc.audio.muted', 'on');
+      localStorage.setItem('roboatc.video.muted', 'on');
+      localStorage.setItem('roboatc.robots.active', '[9001,9002]');
+      localStorage.setItem('roboatc.show.autosave', JSON.stringify(showSeed));
+      localStorage.removeItem('roboatc.robots.footprints.v1');
+      window.__HR_MOCK_DISK__ = { name: 'stage_lead.json', text: initialDiskText, mtime: Date.now() };
+      window.showOpenFilePicker = async () => [
+        {
+          name: window.__HR_MOCK_DISK__.name,
+          kind: 'file',
+          async getFile() {
+            const d = window.__HR_MOCK_DISK__;
+            return {
+              name: d.name,
+              size: d.text.length,
+              lastModified: d.mtime,
+              async text() {
+                return d.text;
+              },
+            };
+          },
+        },
+      ];
+    },
+    { showSeed: initialShow, initialDiskText: safeV2Json },
+  );
+  const estopPage = await estopCtx.newPage();
+  estopPage.on('pageerror', (err) => pageErrors.push(`zh-CN-estop: ${err.message}`));
+
+  await estopPage.goto(`${BASE_URL}/?muteAudio=1&muteVideo=1`, { waitUntil: 'domcontentloaded' });
+  await estopPage.locator('.workspace-nav.rail').waitFor({ state: 'visible', timeout: 15_000 });
+  await estopPage.locator('.workspace-nav .rail-btn', { hasText: '路径编排' }).click();
+  const estopBar = estopPage.locator('[data-testid="path-hot-reload-bar"]');
+  await estopBar.waitFor({ state: 'visible', timeout: 12_000 });
+
+  await estopBar.locator('[data-testid="phr-watch-file-btn"]').click();
+  await estopBar.locator('[data-testid="phr-pending-card-9001"]').waitFor({ state: 'visible', timeout: 8_000 });
+  await estopBar.locator('[data-testid="phr-mode-auto"]').click();
+  await estopPage.locator('.estop-btn.global-estop').click();
+  await estopPage.waitForTimeout(250);
+
+  await estopPage.evaluate((nextText) => {
+    window.__HR_MOCK_DISK__ = { name: 'stage_lead.json', text: nextText, mtime: Date.now() + 2000 };
+  }, blockedV4Json);
+  await estopBar.locator('[data-testid="phr-poll-now-btn"]').click();
+  await estopBar.locator('[data-testid="phr-gate-blocked-banner"]').waitFor({ state: 'visible', timeout: 5_000 });
+
+  const blockedBannerText = (await estopBar.locator('[data-testid="phr-gate-blocked-banner"]').textContent()) ?? '';
+  const applyDisabledInEstop = await estopBar.locator('[data-testid="phr-apply-9001"]').isDisabled();
+  const showDuringEstop = await estopPage.evaluate(() => JSON.parse(localStorage.getItem('roboatc.show.autosave') ?? '{}'));
+  const wpDuringEstop = showDuringEstop.paths?.find((p) => p.robot === 9001)?.waypoints ?? [];
+  ok(
+    '全局急停下自动模式被安全门硬拦截：挂入 pending、显示「有新版待应用，请先停演进入空闲态」、禁用应用且未覆写轨迹',
+    blockedBannerText.includes('有新版待应用，请先停演进入空闲态') &&
+      applyDisabledInEstop === true &&
+      wpDuringEstop.length === 2 &&
+      Math.abs(wpDuringEstop[0].xM - -2.0) < 1e-5,
+    `banner=${blockedBannerText}, disabled=${applyDisabledInEstop}`,
+  );
+  await estopCtx.close();
 
   ok('全程零未捕获页面异常（pageerror=0）', pageErrors.length === 0, pageErrors.join('; '));
 } finally {
