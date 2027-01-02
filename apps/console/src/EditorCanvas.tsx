@@ -35,6 +35,7 @@ import {
   zoneToSvgPath,
 } from './stageZoneGeometry';
 import { StageZoneEditor, type ZoneDrawTool } from './StageZoneEditor';
+import './appSections/stageZones.css';
 import {
   resolveRobotFootprint,
   type FootprintsLookup,

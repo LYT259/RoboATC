@@ -159,35 +159,53 @@ export function useAppTauriBindings({
     return () => { disposed = true; un?.(); };
   }, []);
 
-  // 原生文件与偏好菜单
+  // 原生文件与偏好菜单（StrictMode disposed 守卫防止双注册）
   useEffect(() => {
     if (!isTauriShell()) return;
+    let disposed = false;
     let un: (() => void) | null = null;
     let unPrefs: (() => void) | null = null;
     void import('@tauri-apps/api/event').then(async (ev) => {
-      unPrefs = await ev.listen('menu:preferences', () => openPrefsRef.current());
-      un = await ev.listen<string>('menu:file', (e) => menuFileRef.current(e.payload));
+      const fnPrefs = await ev.listen('menu:preferences', () => openPrefsRef.current());
+      if (disposed) {
+        fnPrefs();
+        return;
+      }
+      unPrefs = fnPrefs;
+      const fnFile = await ev.listen<string>('menu:file', (e) => menuFileRef.current(e.payload));
+      if (disposed) {
+        fnFile();
+        return;
+      }
+      un = fnFile;
     });
-    return () => { un?.(); unPrefs?.(); };
+    return () => {
+      disposed = true;
+      un?.();
+      unPrefs?.();
+    };
   }, []);
 
-  // 原生菜单手动检查更新
+  // 原生菜单手动检查更新（StrictMode disposed 守卫防止双注册）
   useEffect(() => {
     if (!isTauriShell()) return;
+    let disposed = false;
     let unlisten: (() => void) | null = null;
     let timer: ReturnType<typeof setTimeout> | undefined;
     void import('@tauri-apps/api/event').then(async (ev) => {
-      unlisten = await ev.listen('menu:check-update', () => {
+      const fn = await ev.listen('menu:check-update', () => {
         setUpdManual('checking');
         void import('../updater').then(async (m) => {
           const r = await m.manualCheck();
+          if (disposed) return;
           if (r.status === 'found') {
             setUpdManual(null);
             const session = await m.checkAndAutoDownload((pct) => {
+              if (disposed) return;
               setUpdPct(pct);
               if (pct === 100) setUpdReady(true);
             });
-            if (session) {
+            if (session && !disposed) {
               setUpdSession({
                 version: session.info.version,
                 installAndRestart: session.installAndRestart,
@@ -196,11 +214,19 @@ export function useAppTauriBindings({
             return;
           }
           setUpdManual(r.status);
-          timer = setTimeout(() => setUpdManual(null), 5000);
+          timer = setTimeout(() => {
+            if (!disposed) setUpdManual(null);
+          }, 5000);
         });
       });
+      if (disposed) {
+        fn();
+        return;
+      }
+      unlisten = fn;
     });
     return () => {
+      disposed = true;
       unlisten?.();
       if (timer) clearTimeout(timer);
     };

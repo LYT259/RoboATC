@@ -640,46 +640,55 @@
 .editor-toolbar {
   display: flex;
   align-items: center;
-  gap: 6px;
-  min-height: 44px;
+  gap: 5px;
+  row-gap: 4px;
+  min-height: 40px;
   padding-block: 4px;
   flex: none;
   border-bottom: 1px solid var(--border);
-  flex-wrap: nowrap;
-  overflow-x: auto;
+  flex-wrap: wrap;
 }
 .editor-toolbar .editor-robot-tabs {
   margin-inline-end: auto;
-  overflow-x: auto;
+  overflow: visible;
   min-width: 0;
   gap: 3px;
-  flex-shrink: 1;
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
 }
 .editor-toolbar .editor-robot-tabs button {
-  min-height: 28px;
-  font-size: 12px;
+  min-height: 26px;
+  padding-block: 2px;
+  padding-inline: 6px;
+  font-size: 11.5px;
   flex: none;
 }
 .editor-toolbar > button {
-  font-size: 12px;
-  padding-block: 4px;
-  padding-inline: 8px;
-  min-height: 28px;
+  font-size: 11.5px;
+  padding-block: 3px;
+  padding-inline: 7px;
+  min-height: 26px;
   flex: none;
 }
 .editor-mode-seg { flex: none; }
+.editor-mode-seg button {
+  font-size: 11.5px;
+  padding-block: 2px;
+  padding-inline: 7px;
+  min-height: 26px;
+}
 .editor-toolbar-actions {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   flex: none;
-  margin-inline-start: 4px;
+  margin-inline-start: 2px;
 }
 .editor-toolbar-actions button {
-  min-height: 28px;
-  font-size: 12px;
-  padding-block: 3px;
-  padding-inline: 9px;
+  min-height: 26px;
+  font-size: 11.5px;
+  padding-block: 2px;
+  padding-inline: 8px;
   border: 1px solid var(--border);
   border-radius: 6px;
   background: var(--bg-panel);
@@ -951,22 +960,52 @@
 .perform-status-chips {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  flex-wrap: nowrap;
+  gap: 4px;
+  flex-wrap: wrap;
   min-width: 0;
+}
+/* 雷达一屏演控命令栏：允许紧凑换行 + 收紧芯片与冗余标签，保证 1440×900 深/浅/RTL 与 1100×820 零横向裁切 */
+.perform-stage-shell.is-radar .atc-topbar {
+  flex-wrap: wrap;
+  row-gap: 4px;
+  column-gap: 5px;
+  padding-block: 4px;
+  padding-inline: 8px;
+}
+.perform-stage-shell.is-radar .atc-topbar-label {
+  display: none;
+}
+.perform-stage-shell.is-radar .atc-topbar > .spacer {
+  flex: 1 1 8px;
+  min-width: 0;
+}
+.perform-stage-shell .audio-chip-expand-btn,
+.perform-stage-shell .video-chip-expand-btn {
+  max-width: 86px !important;
+  padding-block: 2px !important;
+  padding-inline: 5px !important;
+  font-size: 11px !important;
+}
+.perform-stage-shell .audio-mute-btn,
+.perform-stage-shell .video-blackout-btn,
+.perform-stage-shell .video-stage-open-btn {
+  padding-block: 2px !important;
+  padding-inline: 6px !important;
+  font-size: 11px !important;
 }
 .rt-pill {
   display: inline-flex;
   align-items: center;
-  height: 24px;
+  height: 22px;
   padding-block: 0;
-  padding-inline: 8px;
+  padding-inline: 6px;
   border-radius: 999px;
   border: 1px solid var(--border);
   background: var(--bg);
   color: var(--text-dim);
-  font-size: 11px;
-  font-weight: 550;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
   white-space: nowrap;
 }
 .rt-pill.is-ok {

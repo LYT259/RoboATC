@@ -33,6 +33,7 @@ import type { RobotState } from '../useRobots';
 import type { ReplayControl, ReplayData } from '../useReplay';
 import { FT_M, IN_M, gridStep, type UnitPref } from '../unitPref';
 import type { Strings } from '../ui-strings';
+import { offlineStandbyPose } from './useStage3DViewData';
 
 const RadarDispatchViewLazy = lazy(() =>
   import('../RadarDispatchView').then((m) => ({ default: m.RadarDispatchView })),
@@ -61,22 +62,6 @@ const RAD2DEG = 180 / Math.PI;
 /** 世界坐标 → SVG 屏幕坐标（世界 +y 向观众，SVG y 向下 → 翻转 y；航向随之取负） */
 function toScreen(x: number, y: number): string {
   return `${x.toFixed(3)},${(-y).toFixed(3)}`;
-}
-
-/** 计算离线未定位机器人的整齐待命坐标，避免全队重叠在 (0, 0) */
-function offlineStandbyPose(
-  index: number,
-  total: number,
-  widthM: number,
-  depthM: number,
-): { xM: number; yM: number; headingRad: number } {
-  const cols = Math.max(1, total);
-  const usableW = Math.max(2, widthM - 1.8);
-  const spacing = cols > 1 ? Math.min(1.45, usableW / (cols - 1)) : 0;
-  const startX = -((cols - 1) * spacing) / 2;
-  const xM = startX + index * spacing;
-  const yM = -depthM / 2 + Math.min(1.05, depthM * 0.14);
-  return { xM, yM, headingRad: Math.PI / 2 };
 }
 
 function RobotMarker({
@@ -312,17 +297,21 @@ export function PerformStageSection({
             className={`rt-pill ${runtimeStatus.oscEstopLatched ? 'is-bad' : runtimeStatus.oscConnected ? 'is-ok' : 'is-dim'}`}
             data-testid="perform-osc-badge"
             data-connected={runtimeStatus.oscConnected ? 'true' : 'false'}
+            title={runtimeStatus.oscConnected ? S.oscBadgeOnline : S.oscBadgeOffline}
           >
-            {runtimeStatus.oscConnected ? S.oscBadgeOnline : S.oscBadgeOffline}
+            OSC
           </span>
           <span
             className={`rt-pill ${runtimeStatus.keypadHidConnected ? 'is-ok' : 'is-dim'}`}
             data-testid="perform-keypad-badge"
             data-hid={runtimeStatus.keypadHidConnected ? 'true' : 'false'}
+            title={
+              runtimeStatus.keypadHidConnected && runtimeStatus.keypadDeviceName
+                ? S.keypadBadgeHid(runtimeStatus.keypadDeviceName)
+                : S.keypadBadgeReady
+            }
           >
-            {runtimeStatus.keypadHidConnected && runtimeStatus.keypadDeviceName
-              ? S.keypadBadgeHid(runtimeStatus.keypadDeviceName)
-              : S.keypadBadgeReady}
+            {runtimeStatus.keypadHidConnected ? 'HID' : 'F12'}
           </span>
         </>
       )}

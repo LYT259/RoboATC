@@ -45,6 +45,7 @@ export interface SessionTransportBarProps {
   recordedLineCount: number;
   globalEstopLatched: boolean;
   dryTest: boolean;
+  readonlyMode?: boolean;
   perimeterReady: boolean;
   startBlockedByPreflight?: boolean;
   startBlockedReason?: string | null;
@@ -68,6 +69,7 @@ export function SessionTransportBar({
   recordedLineCount,
   globalEstopLatched,
   dryTest,
+  readonlyMode = false,
   perimeterReady,
   startBlockedByPreflight = false,
   startBlockedReason = null,
@@ -83,16 +85,18 @@ export function SessionTransportBar({
   const showSpeedControl =
     !replayActive && (page === 'edit' || page === 'checks' || page === 'perform');
   const startDisabled =
-    dryTest || globalEstopLatched || !perimeterReady || startBlockedByPreflight;
-  const startTitle = dryTest
-    ? S.dryReason
-    : globalEstopLatched
-      ? S.stopAll
-      : !perimeterReady
-        ? S.pfGateBlockedTip
-        : startBlockedByPreflight
-          ? (startBlockedReason ?? S.pfStartBlockedTitle)
-          : undefined;
+    dryTest || globalEstopLatched || readonlyMode || !perimeterReady || startBlockedByPreflight;
+  const startTitle = readonlyMode
+    ? S.atcReadonlyBanner
+    : dryTest
+      ? S.dryReason
+      : globalEstopLatched
+        ? S.stopAll
+        : !perimeterReady
+          ? S.pfGateBlockedTip
+          : startBlockedByPreflight
+            ? (startBlockedReason ?? S.pfStartBlockedTitle)
+            : undefined;
 
   return (
     <header className="session-transport" aria-label={S.wsPerform}>

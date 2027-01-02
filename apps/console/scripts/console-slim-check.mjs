@@ -266,13 +266,13 @@ check(
 
 const pfSrc = sectionContents.get('PreflightChecksSection.tsx') ?? '';
 check(
-  'PreflightChecksSection 保留 2 列发车台、安全阶梯/干测试/回位门禁与 oscOutputSlot 契约',
+  'PreflightChecksSection 保留 2 列发车台、安全阶梯/干测试/只读/回位门禁与 oscOutputSlot 契约',
   pfSrc.includes('<PreflightPanel') &&
     pfSrc.includes('<PerimeterCheckPanel') &&
     pfSrc.includes('className="ladder-card"') &&
     pfSrc.includes('className="ladder-bar"') &&
     pfSrc.includes('className="rehearsal-panel"') &&
-    pfSrc.includes('disabled={showRunning || dryTest || globalEstopLatched}') &&
+    pfSrc.includes('disabled={showRunning || dryTest || globalEstopLatched || readonlyMode}') &&
     pfSrc.includes('oscOutputSlot'),
 );
 
@@ -320,10 +320,10 @@ check(
 
 const barSrc = sectionContents.get('SessionTransportBar.tsx') ?? '';
 check(
-  'SessionTransportBar 保留走带栏、动态巡边+预检硬门禁与全局急停按键契约',
+  'SessionTransportBar 保留走带栏、动态巡边+预检+只读硬门禁与全局急停按键契约',
   barSrc.includes('<header className="session-transport"') &&
     barSrc.includes("data-perimeter-ready={perimeterReady ? 'true' : 'false'}") &&
-    barSrc.includes('dryTest || globalEstopLatched || !perimeterReady || startBlockedByPreflight') &&
+    barSrc.includes('dryTest || globalEstopLatched || readonlyMode || !perimeterReady || startBlockedByPreflight') &&
     barSrc.includes('disabled={startDisabled}') &&
     barSrc.includes('className="estop-btn global-estop"') &&
     barSrc.includes('<ReplayTransportControls'),

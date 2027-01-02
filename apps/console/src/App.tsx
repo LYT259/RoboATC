@@ -3,6 +3,7 @@ import { fieldDisplayName } from './fieldName';
 import { aiUiEnabled } from './aiFeature';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  DEFAULT_FOOTPRINT,
   SHOWCASE_DEFAULT_TEAMS,
   buildShowcaseShowTemplate,
   upgradeToFourElements,
@@ -10,6 +11,7 @@ import {
   normalizeAudioTrack,
   normalizeVideoTrackConfig,
   defaultPerimeterPaths,
+  stageGeofence,
   type HotReloadShowPhase,
   type ImportedExternalPath,
   type StageObstacle,
@@ -309,16 +311,19 @@ export function App() {
   const radarEstopRef = useRef<((reason?: string, opts?: { notifyExternal?: boolean }) => void) | null>(null);
   const managedSimEstopRef = useRef<((reason: string) => void) | null>(null);
 
-  /** 全局急停（空格 / 任一急停按钮：停演 + multi-DS estopAll + 锁存雷达/OSC/托管模拟） */
+  /** 全局急停（空格 / 任一急停按钮：停演 + multi-DS estopAll + 0ms 同步 OSC /panic + 锁存雷达/托管模拟） */
   const estopAll = useCallback((): void => {
     if (showPhaseRef.current !== 'idle') showStopRef.current();
+    if (!oscService.getSnapshot().estopLatched) {
+      oscService.triggerEstop({ reason: 'global_estop_transport', notifyGlobal: false });
+    }
     if (readonlyLanRef.current) {
       radarEstopRef.current?.('global_estop_transport', { notifyExternal: true });
       return;
     }
     multiDsSendRef.current({ type: 'estopAll' });
     radarEstopRef.current?.('global_estop_transport', { notifyExternal: false });
-  }, []);
+  }, [oscService]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
@@ -576,6 +581,7 @@ export function App() {
   });
   radarEstopRef.current = radarDispatch.triggerGlobalEstop;
   const globalEstopLatched = anyEstop || radarDispatch.snapshot.estop.latched;
+  const readonlyStation = readonlyLanStation || radarDispatch.readonlyMode;
 
   const videoSync = useVideoSync({
     active: audioClockActive,
@@ -844,6 +850,7 @@ export function App() {
     replayActive,
     replay,
     footprintsByRobot,
+    stageSize: fieldMap.map.sizeM,
     showPerimeter3D,
     globalEstopLatched,
   });
@@ -1003,7 +1010,7 @@ export function App() {
           video: videoSync.track,
           perimeter: safePerimeter,
           ...(zonesMatchField ? { stageZones: radarDispatch.stageZones } : {}),
-          ...(editor.obstacles.length > 0 ? { obstacles: editor.obstacles } : {}),
+          obstacles: editor.obstacles,
         };
         downloadBlob(
           new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' }),
@@ -1182,7 +1189,7 @@ export function App() {
   }, [editMode, editor]);
 
   const startShow = (lock = true): void => {
-    if (dryTest || show.phase !== 'idle' || replayActive || globalEstopLatched) return;
+    if (readonlyStation || dryTest || show.phase !== 'idle' || replayActive || globalEstopLatched) return;
     if (lock && (!perimeterReady || startBlockedByPreflight)) return;
     if (recorder.lineCount > 0 && !recorder.exported) {
       const t = recorder.exportText();
@@ -1198,8 +1205,13 @@ export function App() {
     show.start();
   };
 
-  /** 真实安全低速「一键回位」：由当前位姿生成至起点的安全轨迹并通过碰撞/障碍/围栏 fail-closed 校验 */
+  /** 真实安全低速「一键回位」：由当前位姿生成至起点的安全轨迹并通过碰撞/障碍/内缩含保险杠围栏 fail-closed 校验 */
   const executeGoHome = useCallback((): { ok: boolean; message: string } => {
+    if (readonlyStation) {
+      const msg = S.goHomeUnsafe(S.atcReadonlyBanner);
+      setGoHomeNotice(msg);
+      return { ok: false, message: msg };
+    }
     if (show.phase !== 'idle') {
       const msg = S.goHomeUnsafe(S.tNoEditDuringShow);
       setGoHomeNotice(msg);
@@ -1226,9 +1238,22 @@ export function App() {
       setGoHomeNotice(msg);
       return { ok: false, message: msg };
     }
+    // 按全队含保险杠保守最大外廓内缩舞台围栏（优先消费自定义 fieldMap.map.geofence）
+    let maxLen = DEFAULT_FOOTPRINT.lengthM;
+    let maxWid = DEFAULT_FOOTPRINT.widthM;
+    for (const team of activeRobots) {
+      const fp = footprintsByRobot.get(team);
+      if (fp) {
+        if (fp.lengthM > maxLen) maxLen = fp.lengthM;
+        if (fp.widthM > maxWid) maxWid = fp.widthM;
+      }
+    }
+    const goHomeGeofence =
+      fieldMap.map.geofence ??
+      stageGeofence(fieldMap.map.sizeM, { lengthM: maxLen, widthM: maxWid });
     const plan = buildGoHomePaths(activeShow, poseMap, {
       speedMps: 0.35,
-      geofence: fieldMap.map.sizeM,
+      geofence: goHomeGeofence,
       obstacles: editor.obstacles,
       footprintsByRobot,
     });
@@ -1252,14 +1277,14 @@ export function App() {
     const okMsg = S.goHomeStarted(plan.durationS);
     setGoHomeNotice(okMsg);
     return { ok: true, message: okMsg };
-  }, [show, dryTest, globalEstopLatched, robots, activeShow, fieldMap.map.sizeM, editor.obstacles, footprintsByRobot, multiDs, S]);
+  }, [readonlyStation, show, dryTest, globalEstopLatched, robots, activeRobots, activeShow, fieldMap.map, editor.obstacles, footprintsByRobot, multiDs, S]);
 
   useEffect(() => {
     if (showMode && show.phase === 'idle') setShowMode(false);
   }, [showMode, show.phase]);
 
   const startRehearse = (): void => {
-    if (show.phase !== 'idle' || dryTest || globalEstopLatched) return;
+    if (readonlyStation || show.phase !== 'idle' || dryTest || globalEstopLatched) return;
     setPreview({ tS: 0, playing: false });
     sawRunRef.current = false;
     setRehearse(true);
@@ -1528,7 +1553,7 @@ export function App() {
                 perimeterReady={perimeterReady}
                 checks={preflightChecks}
                 perimeter={perimeter}
-                readonlyMode={readonlyLanStation || radarDispatch.readonlyMode}
+                readonlyMode={readonlyStation}
                 ladder={ladder}
                 showRunning={show.phase !== 'idle'}
                 dryTest={dryTest}
@@ -1555,7 +1580,7 @@ export function App() {
                       onTriggerGlobalEstop={estopAll}
                       service={oscService}
                       collapsible
-                      defaultCollapsed={false}
+                      defaultCollapsed={true}
                       i18n={S}
                     />
                   </Suspense>
@@ -1620,7 +1645,7 @@ export function App() {
                       audioTrack={audioSync.track}
                       videoTrack={videoSync.track}
                       collapsible
-                      defaultCollapsed={false}
+                      defaultCollapsed={true}
                       i18n={S}
                     />
                   </Suspense>
@@ -1804,9 +1829,7 @@ export function App() {
                 if ((v.type === 'roboatc-show-bundle' || v.type === 'ghpaths-show-bundle') && v.show) {
                   const err = editor.loadJson(JSON.stringify(v.show));
                   applyFieldAndZones(v.field, v.stageZones);
-                  if (Array.isArray(v.obstacles)) {
-                    editor.setObstacles(v.obstacles);
-                  }
+                  editor.setObstacles(Array.isArray(v.obstacles) ? v.obstacles : []);
                   setEditorMsg(err ?? S.edBundleLoaded);
                   audioSync.replaceTrack(normalizeAudioTrack(v.audio));
                   videoSync.replaceTrack(normalizeVideoTrackConfig(v.video));
@@ -1831,6 +1854,7 @@ export function App() {
           recordedLineCount={recorder.lineCount}
           globalEstopLatched={globalEstopLatched}
           dryTest={dryTest}
+          readonlyMode={readonlyStation}
           perimeterReady={perimeterReady}
           startBlockedByPreflight={startBlockedByPreflight}
           startBlockedReason={startHardReasons.length > 0 ? startHardReasons.join(' · ') : null}

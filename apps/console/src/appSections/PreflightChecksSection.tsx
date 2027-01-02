@@ -155,16 +155,16 @@ export function PreflightChecksSection({
             <div className="rehearsal-actions">
               <button
                 type="button"
-                disabled={showRunning || dryTest || globalEstopLatched}
-                title={dryTest ? S.dryReason : S.rhDeployTip}
+                disabled={showRunning || dryTest || globalEstopLatched || readonlyMode}
+                title={readonlyMode ? S.atcReadonlyBanner : dryTest ? S.dryReason : S.rhDeployTip}
                 onClick={onStartRehearse}
               >
                 {S.rhDeploy}
               </button>
               <button
                 type="button"
-                title={S.goHomeTip}
-                disabled={showRunning || liveCount === 0 || dryTest || globalEstopLatched}
+                title={readonlyMode ? S.atcReadonlyBanner : S.goHomeTip}
+                disabled={showRunning || liveCount === 0 || dryTest || globalEstopLatched || readonlyMode}
                 onClick={onGoHome}
               >
                 {S.goHome}

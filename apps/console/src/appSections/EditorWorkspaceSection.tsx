@@ -191,10 +191,6 @@ export function EditorWorkspaceSection({
 
           <div className="editor-toolbar-actions">
             <button type="button" onClick={onSaveBundle}>{S.wsSave}</button>
-            <button type="button" onClick={() => onNavigate('checks')}>
-              {S.wsToChecks}
-              <span aria-hidden="true"> ›</span>
-            </button>
           </div>
         </div>
 

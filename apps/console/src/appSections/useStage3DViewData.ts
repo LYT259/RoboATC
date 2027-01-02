@@ -16,6 +16,22 @@ import type {
   Stage3DPerimeterOverlayInput,
 } from '../Stage3DLazy';
 
+/** 计算离线未定位机器人的整齐待命坐标，2D 与 3D 共享，避免全队重叠在 (0, 0) */
+export function offlineStandbyPose(
+  index: number,
+  total: number,
+  widthM: number,
+  depthM: number,
+): { xM: number; yM: number; headingRad: number } {
+  const cols = Math.max(1, total);
+  const usableW = Math.max(2, widthM - 1.8);
+  const spacing = cols > 1 ? Math.min(1.45, usableW / (cols - 1)) : 0;
+  const startX = -((cols - 1) * spacing) / 2;
+  const xM = startX + index * spacing;
+  const yM = -depthM / 2 + Math.min(1.05, depthM * 0.14);
+  return { xM, yM, headingRad: Math.PI / 2 };
+}
+
 export interface UseStage3DViewDataOptions {
   activeRobots: number[];
   robots: RobotState[];
@@ -26,6 +42,7 @@ export interface UseStage3DViewDataOptions {
   replayActive: boolean;
   replay: ReplayControl;
   footprintsByRobot: Map<number, RobotFootprint>;
+  stageSize: { widthM: number; depthM: number };
   showPerimeter3D: boolean;
   globalEstopLatched: boolean;
 }
@@ -47,6 +64,7 @@ export function useStage3DViewData({
   replayActive,
   replay,
   footprintsByRobot,
+  stageSize,
   showPerimeter3D,
   globalEstopLatched,
 }: UseStage3DViewDataOptions): Stage3DViewData {
@@ -111,15 +129,16 @@ export function useStage3DViewData({
       }));
     }
     const radarByRobot = new Map(radarDispatch.snapshot.robots.map((rb) => [rb.robot, rb]));
-    return robots.map((r) => {
+    return robots.map((r, i) => {
       const rb = radarByRobot.get(r.robot);
       const simPose = perimeter.simulatedPoses.get(r.robot);
       const pose = r.pose ?? simPose ?? rb?.pose ?? null;
+      const fallback = offlineStandbyPose(i, robots.length, stageSize.widthM, stageSize.depthM);
       return {
         robot: r.robot,
-        xM: pose?.xM ?? 0,
-        yM: pose?.yM ?? 0,
-        headingRad: pose?.headingRad ?? 0,
+        xM: pose?.xM ?? fallback.xM,
+        yM: pose?.yM ?? fallback.yM,
+        headingRad: pose?.headingRad ?? fallback.headingRad,
         trail: r.trail,
         yieldMode: rb?.yieldState?.mode ?? null,
         footprint: footprintsByRobot.get(r.robot),
@@ -133,6 +152,8 @@ export function useStage3DViewData({
     radarDispatch.snapshot.robots,
     perimeter.simulatedPoses,
     footprintsByRobot,
+    stageSize.widthM,
+    stageSize.depthM,
   ]);
 
   const stage3DEstopHaloCount = useMemo(() => {

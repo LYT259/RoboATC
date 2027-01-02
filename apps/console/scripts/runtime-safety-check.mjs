@@ -517,8 +517,12 @@ ok('首次读取 zh-HK 按需懒派生并保留台港差异',
 // 9. runtime/* 跨页生命周期与动态懒加载门禁
 // ============================================================
 console.log('\n== 9. runtime/* 会话级跨页服务生命周期与懒加载校验 ==');
+const oscSvcSrc = readFileSync(join(SRC_DIR, 'runtime', 'oscService.ts'), 'utf8');
+ok(
+  'runtime/oscService.ts 静态复用主包 @roboatc/field-model（零 Vite 混合动静导入告警）',
+  !oscSvcSrc.includes("import('@roboatc/field-model')") && oscSvcSrc.includes("from '@roboatc/field-model'"),
+);
 for (const [svcFile, forbiddenHeavyMod] of [
-  ['oscService.ts', '@roboatc/field-model'],
   ['keypadService.ts', '../keypadMapping'],
   ['managedSimBridge.ts', '../managedSim'],
   ['hotReloadStore.ts', '../usePathHotReload'],
