@@ -196,47 +196,57 @@ export class HotReloadRuntimeStore {
     this.pollTimerIntervalMs = 0;
   }
 
-  /** 按需懒加载 `../usePathHotReload` 并实例化会话级 `PathHotReloadEngine` */
+  /** 按需懒加载 `../usePathHotReload` 并实例化会话级 `PathHotReloadEngine`（卸载时显式拒绝，失败清零可重试） */
   public async ensureLoaded(): Promise<PathHotReloadEngine> {
+    if (this.disposed) throw new Error('HotReloadRuntimeStore has been disposed');
     if (this.engine) return this.engine;
     if (!this.modPromise) {
-      this.modPromise = import('../usePathHotReload').then((m) => {
-        const engine = new m.PathHotReloadEngine({
-          show: this.context.show ?? EMPTY_SHOW,
-          safety: this.context.safety ?? DEFAULT_SAFETY,
-          footprintsByRobot: this.context.footprintsByRobot,
-          bumperOffsetsByRobot: this.context.bumperOffsetsByRobot,
-          stage: this.context.stage,
-          stageZones: this.context.stageZones,
-          marginM: this.context.marginM,
-          marginMode: this.context.marginMode,
-          applyMode: this.applyMode,
-          debounceMs: this.initOpts.debounceMs,
-          pollIntervalMs: this.initOpts.pollIntervalMs,
-          maxFileBytes: this.initOpts.maxFileBytes,
-          nowMs: this.initOpts.nowMs,
-          onApplyPath: this.context.onApplyPath,
-          onRollbackPath: this.context.onRollbackPath,
-          onShowChange: this.context.onShowChange,
-        });
-        engine.setPollingEnabled(this.pollingEnabled);
-        if (this.disposed) {
-          engine.dispose();
-          return m;
-        }
-        this.engine = engine;
-        this.engineUnsub = engine.subscribe((next) => {
-          if (this.disposed) return;
-          this.reconcilePolling(next);
+      this.modPromise = import('../usePathHotReload')
+        .then((m) => {
+          if (this.disposed) throw new Error('HotReloadRuntimeStore has been disposed');
+          const engine = new m.PathHotReloadEngine({
+            show: this.context.show ?? EMPTY_SHOW,
+            safety: this.context.safety ?? DEFAULT_SAFETY,
+            footprintsByRobot: this.context.footprintsByRobot,
+            bumperOffsetsByRobot: this.context.bumperOffsetsByRobot,
+            stage: this.context.stage,
+            stageZones: this.context.stageZones,
+            marginM: this.context.marginM,
+            marginMode: this.context.marginMode,
+            applyMode: this.applyMode,
+            debounceMs: this.initOpts.debounceMs,
+            pollIntervalMs: this.initOpts.pollIntervalMs,
+            maxFileBytes: this.initOpts.maxFileBytes,
+            nowMs: this.initOpts.nowMs,
+            onApplyPath: this.context.onApplyPath,
+            onRollbackPath: this.context.onRollbackPath,
+            onShowChange: this.context.onShowChange,
+          });
+          engine.setPollingEnabled(this.pollingEnabled);
+          if (this.disposed) {
+            engine.dispose();
+            throw new Error('HotReloadRuntimeStore has been disposed');
+          }
+          this.engine = engine;
+          this.engineUnsub = engine.subscribe((next) => {
+            if (this.disposed) return;
+            this.reconcilePolling(next);
+            this.emit();
+          });
+          this.reconcilePolling(engine.getSnapshot());
           this.emit();
+          return m;
+        })
+        .catch((err) => {
+          this.modPromise = null;
+          throw err;
         });
-        this.reconcilePolling(engine.getSnapshot());
-        this.emit();
-        return m;
-      });
     }
     await this.modPromise;
-    return this.engine!;
+    if (this.disposed || !this.engine) {
+      throw new Error('HotReloadRuntimeStore has been disposed');
+    }
+    return this.engine;
   }
 
   /** 同步最新外部 Show、安全门上下文与回调（引擎未加载时仅在门禁态实质变化时通知订阅者） */
@@ -446,6 +456,7 @@ export class HotReloadRuntimeStore {
     this.engineUnsub = null;
     this.engine?.dispose();
     this.engine = null;
+    this.modPromise = null;
     this.listeners.clear();
   }
 }

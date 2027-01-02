@@ -249,29 +249,38 @@ export class OscRuntimeService {
 
   public readonly getSnapshot = (): OscServiceSnapshot => this.snapshotCache;
 
-  /** 按需懒加载 `@roboatc/field-model` OSC 调度器（并发安全，仅加载一次） */
+  /** 按需懒加载 `@roboatc/field-model` OSC 调度器（并发安全，失败清零可重试） */
   public async ensureLoaded(): Promise<FieldModelOscModule> {
+    if (this.disposed) throw new Error('OscRuntimeService has been disposed');
     if (this.mod) return this.mod;
     if (!this.modPromise) {
-      this.modPromise = import('@roboatc/field-model').then((m) => {
-        this.mod = m;
-        if (!this.scheduler) {
-          this.scheduler = new m.OscTimecodeScheduler({
-            preset: this.target.preset,
-            fps: this.target.fps,
-            timecodeHz: this.target.timecodeHz,
-            useBundles: this.target.useBundles,
-            qlabWorkspaceId: this.target.qlabWorkspaceId || undefined,
-          });
-          if (this.estopLatched) {
-            this.scheduler.latchExternalEstop();
+      this.modPromise = import('@roboatc/field-model')
+        .then((m) => {
+          if (this.disposed) throw new Error('OscRuntimeService has been disposed');
+          this.mod = m;
+          if (!this.scheduler) {
+            this.scheduler = new m.OscTimecodeScheduler({
+              preset: this.target.preset,
+              fps: this.target.fps,
+              timecodeHz: this.target.timecodeHz,
+              useBundles: this.target.useBundles,
+              qlabWorkspaceId: this.target.qlabWorkspaceId || undefined,
+            });
+            if (this.estopLatched) {
+              this.scheduler.latchExternalEstop();
+            }
           }
-        }
-        this.emit();
-        return m;
-      });
+          this.emit();
+          return m;
+        })
+        .catch((err) => {
+          this.modPromise = null;
+          throw err;
+        });
     }
-    return this.modPromise;
+    const mod = await this.modPromise;
+    if (this.disposed) throw new Error('OscRuntimeService has been disposed');
+    return mod;
   }
 
   public setGlobalEstopHandler(fn: (() => void) | undefined): void {
@@ -491,32 +500,27 @@ export class OscRuntimeService {
 
   /**
    * 推进演出时钟 / 状态 / 卡点 / 外部急停同步：
-   *  - 外部急停激活时即使 `outputEnabled === false` 也立即同步锁存；
-   *  - 首次调用若尚未加载调度器，先处理同步急停锁存并在后台懒加载调度器。
+   *  - 上游首次进入急停（`estopActive` 或 `showState === 'estopped'`）时直接复用 `triggerEstop(notifyGlobal: false)`，
+   *    零异步等待、单次下发 UDP、完整记录 `/roboatc/estop` 与 `/panic` 监视日志，且不虚增 `suppressedByEstop`；
+   *  - 后续处于急停锁存态的常规 tick 才由调度器记入 `suppressedByEstop`。
    */
   public async tick(input: OscServiceTickInput): Promise<void> {
+    if (this.disposed) return;
     this.lastShowTimeS = input.showTimeS;
     this.lastShowState = input.showState;
 
-    if (input.estopActive && !this.estopLatched) {
-      this.estopLatched = true;
-      this.localEstopCount += 1;
-      this.scheduler?.latchExternalEstop();
-      if (this.ws && this.ws.readyState === WS_OPEN) {
-        this.ws.send(
-          JSON.stringify({
-            type: 'estop',
-            reason: 'upstream_global_estop',
-            showTimeS: input.showTimeS,
-            showId: input.showId,
-            qlabWorkspaceId: this.target.qlabWorkspaceId || undefined,
-          }),
-        );
-      }
-      this.emit();
+    const upstreamEstop = input.estopActive || input.showState === 'estopped';
+    if (upstreamEstop && !this.estopLatched) {
+      this.triggerEstop({
+        reason: 'upstream_global_estop',
+        showId: input.showId,
+        showTimeS: input.showTimeS,
+        notifyGlobal: false,
+      });
+      return;
     }
 
-    if (!this.outputEnabled && !input.estopActive) return;
+    if (!this.outputEnabled && !upstreamEstop) return;
 
     const mod = await this.ensureLoaded();
     if (this.disposed) return;
@@ -594,16 +598,32 @@ export class OscRuntimeService {
       this.appendMonitorMessages(out.messages, out.packets, transport);
     } else if (!this.monitorPaused) {
       const now = this.nowMs();
-      const entry: OscMonitorEntry = {
-        seq: this.logSeq++,
-        tsMs: now,
-        transport,
-        category: 'estop',
-        address: '/roboatc/estop',
-        summary: `/roboatc/estop (${reason})`,
-        bytes: 0,
-      };
-      this.monitorEntries = [entry, ...this.monitorEntries].slice(0, MAX_MONITOR_ENTRIES);
+      const added: OscMonitorEntry[] = [
+        {
+          seq: this.logSeq++,
+          tsMs: now,
+          transport,
+          category: 'estop',
+          address: '/roboatc/estop',
+          summary: `/roboatc/estop (${reason})`,
+          bytes: 0,
+        },
+      ];
+      if (this.target.preset === 'dual' || this.target.preset === 'qlab') {
+        const panicAddr = this.target.qlabWorkspaceId
+          ? `/workspace/${this.target.qlabWorkspaceId}/panic`
+          : '/panic';
+        added.push({
+          seq: this.logSeq++,
+          tsMs: now,
+          transport,
+          category: 'estop',
+          address: panicAddr,
+          summary: `${panicAddr} (${reason})`,
+          bytes: 0,
+        });
+      }
+      this.monitorEntries = [...added.reverse(), ...this.monitorEntries].slice(0, MAX_MONITOR_ENTRIES);
     }
 
     this.emit();

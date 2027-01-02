@@ -378,14 +378,48 @@ ok('本地 .wpilog 二进制经 parseWpilogBytes → parseReplayLog 无损回放
   wpiReplay.data.teams.includes(11019),
 );
 
-// useMech 判等
-const { areComponentPosesEqual } = await import('../src/useMech.ts');
+// useMech 判等 + 200ms 节流窗内跃变后进入稳态的尾随刷新断言（防末帧饿死）
+const { areComponentPosesEqual, createMechStore } = await import('../src/useMech.ts');
 const cpA = [{ name: 'turret', xM: 0, yM: 0, zM: 0.5, qx: 0, qy: 0, qz: 0, qw: 1 }];
 const cpB = [{ name: 'turret', xM: 0, yM: 0, zM: 0.5, qx: 0, qy: 0, qz: 0, qw: 1 }];
 const cpC = [{ name: 'turret', xM: 0, yM: 0, zM: 0.5, qx: 0, qy: 0, qz: 0.38, qw: 0.92 }];
 ok('useMech areComponentPosesEqual 识别相同/变更姿态',
   areComponentPosesEqual(cpA, cpB) === true && areComponentPosesEqual(cpA, cpC) === false,
 );
+let mechNowMs = 0;
+let mechFlushes = 0;
+const mechStore = createMechStore({
+  nowMs: () => mechNowMs,
+  throttleMs: 40,
+  onFlush: () => {
+    mechFlushes += 1;
+  },
+});
+// t=0ms 推初值 0 → 立即前缘刷新 1 次
+mechStore.push(8810, { channel: 'turretSpeedActual', value: 0 });
+const flushesAfterFirst = mechFlushes;
+// t=10ms 窗内跃变至 1200 → 预约尾随刷新，紧接着稳态持续输入 1200
+mechNowMs = 10;
+mechStore.push(8810, { channel: 'turretSpeedActual', value: 1200 });
+mechNowMs = 20;
+mechStore.push(8810, { channel: 'turretSpeedActual', value: 1200 });
+mechStore.setComponentPoses(8810, cpC);
+await new Promise((r) => setTimeout(r, 70));
+mechNowMs = 100;
+const flushesAfterTrailing = mechFlushes;
+// 稳态重复输入相同值与姿态：不再触发多余刷新
+mechStore.push(8810, { channel: 'turretSpeedActual', value: 1200 });
+mechStore.setComponentPoses(8810, cpC);
+await new Promise((r) => setTimeout(r, 50));
+ok('useMech 200ms 窗内跃变后进入稳态仍会触发尾随末帧刷新，且稳态后零空转',
+  flushesAfterFirst === 1 &&
+  flushesAfterTrailing === 2 &&
+  mechFlushes === 2 &&
+  mechStore.latest(8810).turretSpeedActual === 1200 &&
+  areComponentPosesEqual(mechStore.componentPoses(8810) ?? undefined, cpC),
+  `first=${flushesAfterFirst}, trailing=${flushesAfterTrailing}, steady=${mechFlushes}`,
+);
+mechStore.dispose();
 
 // useRecorder end() 精确刷新行数
 const recorderSrc = readFileSync(join(SRC_DIR, 'useRecorder.ts'), 'utf8');
@@ -575,6 +609,46 @@ ok('oscService 急停立即锁存、拦截测试卡点，且仅在双条件确�
 );
 oscSvc.dispose();
 
+// 9a-2. oscService 本地离线模式下上游 tick(estopActive: true) 记全监视日志且不虚增 suppressedByEstop
+const oscOffline = createOscService({ nowMs: () => 12_000 });
+let oscOfflineGlobalHits = 0;
+oscOffline.setGlobalEstopHandler(() => {
+  oscOfflineGlobalHits += 1;
+});
+await oscOffline.ensureLoaded();
+await oscOffline.tick({
+  showId: 'demo',
+  showState: 'running',
+  showTimeS: 2.0,
+  playing: true,
+  speedScale: 1.0,
+  estopActive: true,
+});
+const offSnapAfterEstop = oscOffline.getSnapshot();
+const hasEstopLog = offSnapAfterEstop.monitorEntries.some((e) => e.address === '/roboatc/estop');
+const hasPanicLog = offSnapAfterEstop.monitorEntries.some((e) => e.address === '/panic');
+// 急停锁存后的下一次常规 tick 才应计入 suppressedByEstop
+await oscOffline.tick({
+  showId: 'demo',
+  showState: 'running',
+  showTimeS: 2.5,
+  playing: true,
+  speedScale: 1.0,
+  estopActive: false,
+});
+const offSnapAfterSuppressed = oscOffline.getSnapshot();
+ok('oscService 上游 tick(estopActive:true) 完整记录 /roboatc/estop 与 /panic 日志且不虚增 suppressedByEstop',
+  offSnapAfterEstop.estopLatched === true &&
+  oscOfflineGlobalHits === 0 &&
+  hasEstopLog &&
+  hasPanicLog &&
+  offSnapAfterEstop.stats.estopsSent === 1 &&
+  offSnapAfterEstop.stats.suppressedByEstop === 0 &&
+  offSnapAfterSuppressed.stats.suppressedByEstop >= 1,
+  `estops=${offSnapAfterEstop.stats.estopsSent}, suppBefore=${offSnapAfterEstop.stats.suppressedByEstop}, suppAfter=${offSnapAfterSuppressed.stats.suppressedByEstop}`,
+);
+oscOffline.dispose();
+
 // 9b. keypadService：WebHID 跨页不断连 + 改键态 F12 不吞急停 + 只读机位权限隔离
 let hidReportHandler = null;
 let hidOpenCount = 0;
@@ -683,6 +757,7 @@ const unreachableTransport = {
   releaseHold: async () => ({ ok: false, networkError: true, error: 'offline' }),
   triggerCuePreview: async () => ({ ok: false, networkError: true, error: 'offline' }),
 };
+const beforeUnloadCountBeforeSim = (winListeners.get('beforeunload') ?? []).length;
 const simBridge = createManagedSimBridge({
   initialTeams: [9001, 9002],
   allowFallback: true,
@@ -695,6 +770,7 @@ const simBridge = createManagedSimBridge({
 });
 const unsubSimPanel = simBridge.subscribe(() => {});
 const startedSim = await simBridge.start();
+const beforeUnloadCountActiveSim = (winListeners.get('beforeunload') ?? []).length;
 // 模拟切离 project 页（面板卸载退订）
 unsubSimPanel();
 receivedComponentPoses.length = 0;
@@ -715,6 +791,24 @@ ok('managedSimBridge 在面板未挂载时响应外层 globalEstopLatched 立即
   simBridge.getSnapshot().postEstopHold === true,
 );
 await simBridge.dispose();
+const beforeUnloadCountAfterDispose = (winListeners.get('beforeunload') ?? []).length;
+ok('managedSimBridge.dispose() 精确解绑 beforeunload 监听零泄漏',
+  beforeUnloadCountActiveSim === beforeUnloadCountBeforeSim + 1 &&
+  beforeUnloadCountAfterDispose === beforeUnloadCountBeforeSim,
+  `before=${beforeUnloadCountBeforeSim}, active=${beforeUnloadCountActiveSim}, after=${beforeUnloadCountAfterDispose}`,
+);
+// 卸载竞态：dispose 期间并发 ensureLoaded 显式抛错而非返回 null 崩空指针
+const simRace = createManagedSimBridge({ allowFallback: true, transport: unreachableTransport });
+const simLoadP = simRace.ensureLoaded();
+const simDisposeP = simRace.dispose();
+let simRaceRejected = false;
+try {
+  await simLoadP;
+} catch (err) {
+  simRaceRejected = /disposed/i.test(String(err));
+}
+await simDisposeP;
+ok('managedSimBridge 卸载竞态下 ensureLoaded 显式拒绝而非返回 null', simRaceRejected);
 
 // 9d. hotReloadStore：跨页保留句柄、待应用队列与回滚栈 + 演出期自动模式 fail-closed 拦截
 const baseShow = {
@@ -783,6 +877,17 @@ ok('回编排切回 idle 后可一键回滚上一版路径快照',
   rollbackRes?.ok === true && hrStore.getSnapshot().rollbackCount === 0,
 );
 hrStore.dispose();
+// 卸载竞态：hotReloadStore.dispose() 后或并发 ensureLoaded 显式拒绝而非返回 null
+const hrRace = createHotReloadStore({ initialContext: { show: baseShow } });
+const hrLoadP = hrRace.ensureLoaded();
+hrRace.dispose();
+let hrRaceRejected = false;
+try {
+  await hrLoadP;
+} catch (err) {
+  hrRaceRejected = /disposed/i.test(String(err));
+}
+ok('hotReloadStore 卸载竞态下 ensureLoaded 显式拒绝而非返回 null', hrRaceRejected);
 await resetAllRuntimeServicesForTest();
 
 console.log(`\n结果: ${pass} 通过 / ${fail} 失败`);

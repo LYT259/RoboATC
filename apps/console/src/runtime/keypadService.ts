@@ -195,25 +195,34 @@ export class KeypadRuntimeService {
 
   public readonly getSnapshot = (): KeypadServiceSnapshot => this.snapshotCache;
 
-  /** 按需懒加载完整 `keypadMapping` 模块并规范化本地存储的自定义键位 */
+  /** 按需懒加载完整 `keypadMapping` 模块并规范化本地存储的自定义键位（卸载拒绝、失败清零可重试） */
   public async ensureLoaded(): Promise<KeypadMappingModule> {
+    if (this.disposed) throw new Error('KeypadRuntimeService has been disposed');
     if (this.mod) return this.mod;
     if (!this.modPromise) {
-      this.modPromise = import('../keypadMapping').then((m) => {
-        this.mod = m;
-        try {
-          const raw = localStorage.getItem(KEYPAD_BINDINGS_STORAGE_KEY);
-          this.bindings = raw
-            ? m.normalizeKeypadBindings(JSON.parse(raw))
-            : m.cloneDefaultBindings();
-        } catch {
-          this.bindings = m.cloneDefaultBindings();
-        }
-        this.emit();
-        return m;
-      });
+      this.modPromise = import('../keypadMapping')
+        .then((m) => {
+          if (this.disposed) throw new Error('KeypadRuntimeService has been disposed');
+          this.mod = m;
+          try {
+            const raw = localStorage.getItem(KEYPAD_BINDINGS_STORAGE_KEY);
+            this.bindings = raw
+              ? m.normalizeKeypadBindings(JSON.parse(raw))
+              : m.cloneDefaultBindings();
+          } catch {
+            this.bindings = m.cloneDefaultBindings();
+          }
+          this.emit();
+          return m;
+        })
+        .catch((err) => {
+          this.modPromise = null;
+          throw err;
+        });
     }
-    return this.modPromise;
+    const mod = await this.modPromise;
+    if (this.disposed) throw new Error('KeypadRuntimeService has been disposed');
+    return mod;
   }
 
   /** 绑定会话级调度目标（可在页面切换或角色变更时热更新，绝不中断已连 WebHID） */

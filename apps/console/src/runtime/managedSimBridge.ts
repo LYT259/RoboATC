@@ -84,7 +84,7 @@ export class ManagedSimRuntimeBridge {
   private ctrlUnsub: (() => void) | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private pollIntervalMode: ManagedSimBackendMode | null = null;
-  private unloadBound = false;
+  private unloadHandler: (() => void) | null = null;
   private disposed = false;
 
   private readonly initOpts: ManagedSimBridgeOptions;
@@ -183,9 +183,8 @@ export class ManagedSimRuntimeBridge {
   }
 
   private bindUnloadOnce(): void {
-    if (this.unloadBound || typeof window === 'undefined') return;
-    this.unloadBound = true;
-    window.addEventListener('beforeunload', () => {
+    if (this.unloadHandler || typeof window === 'undefined') return;
+    const handler = (): void => {
       const snap = this.ctrl?.getSnapshot();
       if (snap && snap.state === 'running' && snap.backendMode === 'managed_http') {
         const url = `http://${snap.config.ports.host}:${snap.config.ports.controlPort}/stop`;
@@ -195,41 +194,60 @@ export class ManagedSimRuntimeBridge {
           /* ignore */
         }
       }
-    });
+    };
+    this.unloadHandler = handler;
+    window.addEventListener('beforeunload', handler);
   }
 
-  /** 按需懒加载 `../managedSim` 并初始化会话级控制器 */
+  private unbindUnload(): void {
+    if (this.unloadHandler && typeof window !== 'undefined') {
+      window.removeEventListener('beforeunload', this.unloadHandler);
+    }
+    this.unloadHandler = null;
+  }
+
+  /** 按需懒加载 `../managedSim` 并初始化会话级控制器（卸载时显式拒绝，失败清零可重试） */
   public async ensureLoaded(): Promise<ManagedSimController> {
+    if (this.disposed) throw new Error('ManagedSimRuntimeBridge has been disposed');
     if (this.ctrl) return this.ctrl;
     if (!this.modPromise) {
-      this.modPromise = import('../managedSim').then((m) => {
-        this.mod = m;
-        const ctrl = new m.ManagedSimController({
-          initialConfig: m.createDefaultManagedSimConfig({
-            teams: this.initOpts.initialTeams,
-            allowFallback: this.initOpts.allowFallback,
-            ports: this.initOpts.ports,
-          }),
-          transport: this.initOpts.transport,
-        });
-        if (this.disposed) return m;
-        this.ctrl = ctrl;
-        this.ctrlUnsub = ctrl.subscribe((next) => {
-          if (this.disposed) return;
-          this.reconcilePolling(next);
-          this.pushTelemetryToSinks(next);
+      this.modPromise = import('../managedSim')
+        .then((m) => {
+          if (this.disposed) throw new Error('ManagedSimRuntimeBridge has been disposed');
+          this.mod = m;
+          const ctrl = new m.ManagedSimController({
+            initialConfig: m.createDefaultManagedSimConfig({
+              teams: this.initOpts.initialTeams,
+              allowFallback: this.initOpts.allowFallback,
+              ports: this.initOpts.ports,
+            }),
+            transport: this.initOpts.transport,
+          });
+          if (this.disposed) throw new Error('ManagedSimRuntimeBridge has been disposed');
+          this.ctrl = ctrl;
+          this.ctrlUnsub = ctrl.subscribe((next) => {
+            if (this.disposed) return;
+            this.reconcilePolling(next);
+            this.pushTelemetryToSinks(next);
+            this.emit();
+          });
+          this.bindUnloadOnce();
+          if (this.safety.globalEstopLatched && !ctrl.getSnapshot().estopLatched) {
+            void ctrl.estop('external_global_estop');
+          }
           this.emit();
+          return m;
+        })
+        .catch((err) => {
+          this.modPromise = null;
+          throw err;
         });
-        this.bindUnloadOnce();
-        if (this.safety.globalEstopLatched && !ctrl.getSnapshot().estopLatched) {
-          void ctrl.estop('external_global_estop');
-        }
-        this.emit();
-        return m;
-      });
     }
     await this.modPromise;
-    return this.ctrl!;
+    if (this.disposed || !this.ctrl) {
+      throw new Error('ManagedSimRuntimeBridge has been disposed');
+    }
+    return this.ctrl;
   }
 
   /** 注册全局遥测与急停汇出回调（切页期间持续喂给 useMech / Stage3D） */
@@ -350,12 +368,14 @@ export class ManagedSimRuntimeBridge {
   public async dispose(): Promise<void> {
     this.disposed = true;
     this.stopPolling();
+    this.unbindUnload();
     this.ctrlUnsub?.();
     this.ctrlUnsub = null;
     if (this.ctrl && this.ctrl.getSnapshot().state !== 'idle') {
       await this.ctrl.stop({ ...DEFAULT_SAFETY, readonlyMode: false }).catch(() => {});
     }
     this.ctrl = null;
+    this.modPromise = null;
     this.listeners.clear();
   }
 }
