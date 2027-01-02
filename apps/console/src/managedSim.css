@@ -6,24 +6,35 @@
    ============================================================ */
 
 .msim-section-wrap {
-  max-width: 1160px;
-  margin: 18px auto 0;
+  max-inline-size: 1160px;
+  margin-block-start: 18px;
+  margin-inline: auto;
+}
+
+.msim-section-wrap.is-embedded {
+  max-inline-size: none;
+  margin-block-start: 0;
+  margin-inline: 0;
 }
 
 .msim-panel {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 12px 14px;
+  padding-block: 12px;
+  padding-inline: 14px;
   background: var(--bg-panel);
   border: 1px solid var(--border);
   border-radius: 10px;
   color: var(--text);
   font-size: 12.5px;
+  min-inline-size: 0;
 }
 
-.msim-panel.is-compact {
-  padding: 9px 11px;
+.msim-panel.is-compact,
+.msim-panel.is-embedded {
+  padding-block: 9px;
+  padding-inline: 11px;
   gap: 8px;
 }
 
@@ -257,8 +268,8 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding-top: 8px;
-  border-top: 1px solid var(--border);
+  padding-block-start: 8px;
+  border-block-start: 1px solid var(--border);
 }
 
 .msim-cue-head {
@@ -348,9 +359,10 @@
 
 .msim-table th,
 .msim-table td {
-  padding: 5px 8px;
+  padding-block: 5px;
+  padding-inline: 8px;
   text-align: start;
-  border-bottom: 1px solid var(--border);
+  border-block-end: 1px solid var(--border);
   white-space: nowrap;
 }
 
@@ -361,7 +373,7 @@
 }
 
 .msim-table tbody tr:last-child td {
-  border-bottom: none;
+  border-block-end: none;
 }
 
 .msim-table tbody tr.is-estopped td {

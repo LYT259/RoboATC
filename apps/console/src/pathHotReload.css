@@ -15,6 +15,9 @@
   flex-direction: column;
   gap: 8px;
   font-size: 12px;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  box-sizing: border-box;
 }
 
 .phr-bar.is-compact {
@@ -33,6 +36,7 @@
   justify-content: space-between;
   gap: 8px;
   flex-wrap: wrap;
+  min-inline-size: 0;
 }
 
 .phr-title-group {
@@ -40,6 +44,8 @@
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
+  min-inline-size: 0;
+  max-inline-size: 100%;
 }
 
 .phr-title {
@@ -54,6 +60,8 @@
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
+  min-inline-size: 0;
+  max-inline-size: 100%;
 }
 
 .phr-mono {
@@ -81,6 +89,9 @@
   background: var(--bg-elev);
   color: var(--text-dim);
   white-space: nowrap;
+  max-inline-size: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .phr-pill.is-ok {
@@ -175,6 +186,8 @@
   background: var(--seg-track);
   border: 1px solid var(--border);
   gap: 2px;
+  flex-wrap: wrap;
+  max-inline-size: 100%;
 }
 
 .phr-seg button {
@@ -214,6 +227,15 @@
   background: var(--bg-deep);
   color: var(--text);
   font-size: 11px;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.phr-watch-name {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .phr-watch-chip.is-pending {
@@ -281,6 +303,7 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-inline-size: 0;
 }
 
 .phr-card.is-risk {
@@ -294,6 +317,7 @@
   justify-content: space-between;
   gap: 8px;
   flex-wrap: wrap;
+  min-inline-size: 0;
 }
 
 .phr-card-meta {
@@ -301,12 +325,19 @@
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.phr-card-meta strong {
+  overflow-wrap: anywhere;
 }
 
 .phr-metrics {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
   gap: 6px;
+  min-inline-size: 0;
 }
 
 .phr-metric {
@@ -318,6 +349,7 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
+  min-inline-size: 0;
 }
 
 .phr-metric.is-bad {
@@ -388,6 +420,8 @@
   flex-wrap: wrap;
   font-size: 11px;
   color: var(--text-dim);
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
 }
 
 .phr-spacer {

@@ -138,6 +138,23 @@
   background: var(--bad-soft);
 }
 
+.ro-btn-collapse {
+  padding-inline: 7px;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.ro-panel.is-collapsed {
+  gap: 6px;
+}
+
+.ro-collapse-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
 .ro-seg {
   display: inline-flex;
   align-items: center;
