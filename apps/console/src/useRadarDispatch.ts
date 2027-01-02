@@ -90,6 +90,7 @@ import {
   deriveEffectiveEstopState,
   pickSwitchTargetPoint,
 } from './radarDispatch/protocolSnapshot';
+import { getKeypadService, type KeypadDispatchSink } from './runtime/keypadService';
 
 export { MOCK_DISPATCH_PARAMS, checkAssignPriorityGuard, deriveEffectiveEstopState };
 export type {
@@ -131,7 +132,13 @@ export function useRadarDispatch({
   onExternalClearGlobalEstop,
 }: UseRadarDispatchOptions): RadarDispatchApi {
   const [role, setRoleState] = useState<DispatchViewRole>(initialRole);
-  const [dataSource, setDataSource] = useState<DispatchDataSource>(initialDataSource);
+  const [dataSource, setDataSourceState] = useState<DispatchDataSource>(initialDataSource);
+  // 仅当用户显式点选切回本地模拟演示时才锁定停留在 mock；实连机队上线后默认自动联切 live
+  const manualMockOverrideRef = useRef<boolean>(false);
+  const setDataSource = useCallback((next: DispatchDataSource) => {
+    manualMockOverrideRef.current = next === 'mock';
+    setDataSourceState(next);
+  }, []);
   const [mockRunning, setMockRunning] = useState<boolean>(true);
   const [stageZones, setStageZones] = useState<StageZoneConfig>(() => loadStoredZones(fieldMap));
   const [selectedRobot, setSelectedRobot] = useState<RobotId>(activeTeams[0] ?? 9001);
@@ -202,6 +209,29 @@ export function useRadarDispatch({
   });
   const latestSnapshotRef = useRef<LanMonitorSnapshot | null>(null);
   const prevShowPhaseRef = useRef(showPhase);
+  const readonlyModeRef = useRef<boolean>(isLanReadonlyRole(role));
+  readonlyModeRef.current = isLanReadonlyRole(role);
+  const terminalIdRef = useRef<string>(terminalId);
+  terminalIdRef.current = terminalId;
+  const selectedRobotRef = useRef<RobotId>(selectedRobot);
+  selectedRobotRef.current = selectedRobot;
+
+  // 当存在真实活跃实连机器人（NT4 在线 / multi-DS 已建链 / 已上报调度帧）且用户未手动锁回模拟沙箱时，智能联切 live；
+  // 无实连机器人时默认停留在明确标注的本地模拟沙箱，避免误破坏离线演练与既有冒烟。
+  const hasActiveLiveRobot = useMemo(() => {
+    if (liveRobots.some((r) => r.live)) return true;
+    for (const st of dsMap.values()) {
+      if (st.linked) return true;
+    }
+    return Boolean(dispatchReportsRef?.current && dispatchReportsRef.current.size > 0);
+  }, [dispatchReportsRef, dsMap, liveRobots]);
+
+  useEffect(() => {
+    if (role !== 'master') return;
+    if (hasActiveLiveRobot && !manualMockOverrideRef.current && dataSource === 'mock') {
+      setDataSourceState('live');
+    }
+  }, [dataSource, hasActiveLiveRobot, role, showPhase]);
 
   // 真实 NT4 DispatchController 状态机（@roboatc/show-protocol/src/dispatch）
   const liveCtrlRef = useRef<DispatchController>(new DispatchController({ clearConfirmMs: 100 }));
@@ -1311,6 +1341,35 @@ export function useRadarDispatch({
     },
     [assignPriority, cancelIntakeAndSwitchTask, clearSingleStop, commitAck, stopSingleRobot, triggerGlobalEstop],
   );
+
+  // 将会话级物理按键板 / 宏键盘 + WebHID 常驻服务接到当前调度状态（切 2D/3D 或换页绝不断开 WebHID 与 F12 急停）
+  const executeKeypadCommandRef = useRef(executeKeypadCommand);
+  executeKeypadCommandRef.current = executeKeypadCommand;
+  const keypadSink = useMemo<KeypadDispatchSink>(
+    () => ({
+      get readonlyMode() {
+        return readonlyModeRef.current;
+      },
+      get terminalId() {
+        return terminalIdRef.current;
+      },
+      get selectedRobot() {
+        return selectedRobotRef.current;
+      },
+      getRobots: () => latestSnapshotRef.current?.robots ?? [],
+      getConflicts: () => latestSnapshotRef.current?.activeConflicts ?? [],
+      getDispatches: () => latestSnapshotRef.current?.activeDispatches ?? [],
+      selectRobot: (robot: RobotId) => setSelectedRobot(robot),
+      executeKeypadCommand: (cmd: KeypadDispatchCommand) => executeKeypadCommandRef.current(cmd),
+    }),
+    [],
+  );
+
+  useEffect(() => {
+    const svc = getKeypadService();
+    svc.setDispatchSink(keypadSink);
+    svc.startListening();
+  }, [keypadSink, role]);
 
   /** 同步权威动态巡边自检结果到雷达快照并即时下推 5900 lan-monitor */
   const syncPerimeterSummary = useCallback(
