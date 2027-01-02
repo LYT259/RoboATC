@@ -992,3 +992,23 @@ test('边界回归：非有限采样参数安全回退 + 非零起步时刻保�
   );
   assert.ok(zAuditA.violations[0]!.tShowS > 6.5);
 });
+
+test('FRC_FIELD_PRESETS 包含 frc2026（16.541×8.069m）预设且 SE(2) 居中变换可逆', () => {
+  const p2026 = FRC_FIELD_PRESETS.frc2026;
+  assert.equal(p2026.lengthM, 16.541);
+  assert.equal(p2026.widthM, 8.069);
+
+  const t = createFieldCenterToStageTransform(p2026.lengthM, p2026.widthM);
+  const center = applyCoordinateTransformToPoint(p2026.lengthM / 2, p2026.widthM / 2, t);
+  assert.ok(Math.abs(center.xM) < 1e-12);
+  assert.ok(Math.abs(center.yM) < 1e-12);
+
+  const corner = applyCoordinateTransformToPoint(0, 0, t);
+  assert.ok(Math.abs(corner.xM + p2026.lengthM / 2) < 1e-12);
+  assert.ok(Math.abs(corner.yM + p2026.widthM / 2) < 1e-12);
+
+  const inv = inverseCoordinateTransform(t);
+  const back = applyCoordinateTransformToPoint(corner.xM, corner.yM, inv);
+  assert.ok(Math.abs(back.xM) < 1e-12);
+  assert.ok(Math.abs(back.yM) < 1e-12);
+});

@@ -88,6 +88,8 @@ export type Matrix3x3 = readonly [
 
 /** 官方 FRC 赛季场地尺寸预设（米，用于 FRC 左下角原点 → RoboATC 舞台中心原点映射） */
 export const FRC_FIELD_PRESETS = {
+  /** 2026 FRC 官方场地（16.541 × 8.069 m） */
+  frc2026: { lengthM: 16.541, widthM: 8.069 },
   /** 2025 FRC 官方场地（Reefscape，690.876 in × 317.0 in） */
   frc2025: { lengthM: 17.548, widthM: 8.052 },
   /** 2024 FRC 官方场地（Crescendo，651.22 in × 323.25 in） */

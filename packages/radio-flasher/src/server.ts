@@ -6,9 +6,9 @@
  */
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, join, resolve, sep } from 'node:path';
 import { detectConnectedRadio } from './detect.ts';
 import { findExternalAp51Flash } from './drivers/openMeshOm5p.ts';
 import { tcpProbe } from './httpClient.ts';
@@ -29,11 +29,69 @@ import type {
 } from './types.ts';
 import { RADIO_CATALOG, VIVID_5GHZ_CHANNELS, VIVID_6GHZ_CHANNELS } from './types.ts';
 
+/** 暂存固件默认过期时间（1 小时；服务启动、上传检查、任务结束与关闭时自动清理过期文件） */
+export const DEFAULT_STAGING_MAX_AGE_MS = 60 * 60 * 1000;
+
 export interface RadioServerOptions {
   port?: number;
   mockMode?: boolean;
   initialMockModel?: RadioModelId;
   runnerOptions?: JobRunnerOptions;
+  /** 可选覆盖固件暂存目录（默认 `<tmpdir>/roboatc-radio-firmware`） */
+  stagingDir?: string;
+  /** 暂存固件过期阈值（毫秒，默认 1 小时） */
+  stagingMaxAgeMs?: number;
+}
+
+export interface CleanupStagedFirmwareOptions {
+  maxAgeMs?: number;
+  nowMs?: number;
+  /** 正在运行中的任务所引用的暂存文件绝对路径集合，清理时跳过 */
+  keepPaths?: ReadonlySet<string>;
+}
+
+/**
+ * 清理暂存固件目录中已过期的常规文件（安全防路径穿越，不跟随符号链接，永不抛异常中断主流程）。
+ * 返回本次清理删除的文件数量。
+ */
+export function cleanupStagedFirmwareDir(
+  dir: string,
+  opts: CleanupStagedFirmwareOptions = {},
+): number {
+  const maxAgeMs =
+    typeof opts.maxAgeMs === 'number' && Number.isFinite(opts.maxAgeMs) && opts.maxAgeMs >= 0
+      ? opts.maxAgeMs
+      : DEFAULT_STAGING_MAX_AGE_MS;
+  const nowMs =
+    typeof opts.nowMs === 'number' && Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
+  const root = resolve(dir);
+  const rootPrefix = root.endsWith(sep) ? root : `${root}${sep}`;
+
+  let entries: string[];
+  try {
+    if (lstatSync(root).isSymbolicLink()) return 0;
+    entries = readdirSync(root);
+  } catch {
+    return 0;
+  }
+
+  let removed = 0;
+  for (const name of entries) {
+    const full = resolve(root, name);
+    if (!full.startsWith(rootPrefix)) continue;
+    if (opts.keepPaths?.has(full)) continue;
+    try {
+      const st = lstatSync(full);
+      if (!st.isFile()) continue;
+      if (maxAgeMs === 0 || nowMs - st.mtimeMs >= maxAgeMs) {
+        rmSync(full, { force: true });
+        removed += 1;
+      }
+    } catch {
+      // 并发删除或瞬时不可读直接跳过
+    }
+  }
+  return removed;
 }
 
 export interface RadioServerHandle {
@@ -104,8 +162,48 @@ export async function startRadioFlasherServer(
       : {}),
   });
 
-  const stagingDir = join(os.tmpdir(), 'roboatc-radio-firmware');
+  const stagingDir = resolve(opts.stagingDir ?? join(os.tmpdir(), 'roboatc-radio-firmware'));
+  const stagingRootPrefix = stagingDir.endsWith(sep) ? stagingDir : `${stagingDir}${sep}`;
+  const stagingMaxAgeMs =
+    typeof opts.stagingMaxAgeMs === 'number' && Number.isFinite(opts.stagingMaxAgeMs) && opts.stagingMaxAgeMs >= 0
+      ? opts.stagingMaxAgeMs
+      : DEFAULT_STAGING_MAX_AGE_MS;
   mkdirSync(stagingDir, { recursive: true });
+  cleanupStagedFirmwareDir(stagingDir, { maxAgeMs: stagingMaxAgeMs });
+
+  /** 记录由本服务启动的刷写任务关联的暂存固件路径（仅限 stagingDir 内文件，绝不误删用户自有文件） */
+  const stagedByJob = new Map<string, string>();
+  const resolveIfStaged = (filePath: string | undefined): string | null => {
+    if (!filePath) return null;
+    const abs = resolve(filePath);
+    return abs.startsWith(stagingRootPrefix) ? abs : null;
+  };
+  const sweepExpiredStaged = (): void => {
+    cleanupStagedFirmwareDir(stagingDir, {
+      maxAgeMs: stagingMaxAgeMs,
+      keepPaths: new Set(stagedByJob.values()),
+    });
+  };
+  const onJobUpdate = (snap: RadioFlashJob): void => {
+    if (snap.state === 'running') return;
+    const stagedPath = stagedByJob.get(snap.id);
+    stagedByJob.delete(snap.id);
+    const keepPaths = new Set(stagedByJob.values());
+    if (
+      stagedPath &&
+      !keepPaths.has(stagedPath) &&
+      (snap.state === 'succeeded' || snap.state === 'cancelled')
+    ) {
+      try {
+        const st = lstatSync(stagedPath);
+        if (st.isFile()) rmSync(stagedPath, { force: true });
+      } catch {
+        // 已被清理则忽略
+      }
+    }
+    cleanupStagedFirmwareDir(stagingDir, { maxAgeMs: stagingMaxAgeMs, keepPaths });
+  };
+  runner.on('update', onJobUpdate);
 
   const server = http.createServer(async (req, res) => {
     const origin = req.headers.origin;
@@ -213,6 +311,7 @@ export async function startRadioFlasherServer(
         }
         let filePath = typeof body.filePath === 'string' ? body.filePath.trim() : '';
         if (!filePath && typeof body.fileBase64 === 'string' && typeof body.fileName === 'string') {
+          sweepExpiredStaged();
           const safeName = basename(body.fileName).replace(/[^a-zA-Z0-9._-]/g, '_');
           filePath = join(stagingDir, `${Date.now()}-${safeName}`);
           writeFileSync(filePath, Buffer.from(body.fileBase64, 'base64'));
@@ -262,6 +361,10 @@ export async function startRadioFlasherServer(
         }
 
         const job = runner.startJob(reqPayload);
+        const stagedPath = resolveIfStaged(reqPayload.firmwarePath);
+        if (stagedPath) {
+          stagedByJob.set(job.id, stagedPath);
+        }
         sendJson(202, { job });
         return;
       }
@@ -394,6 +497,9 @@ export async function startRadioFlasherServer(
     runner,
     mockRadio,
     close: async () => {
+      runner.off('update', onJobUpdate);
+      stagedByJob.clear();
+      cleanupStagedFirmwareDir(stagingDir, { maxAgeMs: stagingMaxAgeMs });
       if (mockRadio) await mockRadio.close();
       await new Promise<void>((resolve, reject) => {
         server.close((err) => (err ? reject(err) : resolve()));

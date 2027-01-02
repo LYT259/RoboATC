@@ -13,10 +13,30 @@
  */
 import { execSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, mkdtempSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+/** 必须从 Contents/MacOS/ 迁入 Contents/Resources/ 的全部 Node CJS sidecar（与 prepare-sidecars.mjs 及 tauri.conf.json 对齐） */
+const SIDECAR_CJS_FILES = ['roboatc-sim.cjs', 'roboatc-multids.cjs', 'roboatc-radio.cjs'];
+
+/** 核对 sidecar 迁移清单与 prepare-sidecars.mjs / tauri.conf.json 严格一致，防新增 sidecar 漏迁致签名解包失败 */
+function assertSidecarManifestConsistent(rootDir, tauriConf) {
+  const prepPath = join(rootDir, 'scripts', 'prepare-sidecars.mjs');
+  const prepSrc = readFileSync(prepPath, 'utf8');
+  const prepCjs = [...prepSrc.matchAll(/name:\s*['"]([^'"]+\.cjs)['"]/g)].map((m) => m[1]);
+  const confCjs = (tauriConf?.bundle?.externalBin ?? [])
+    .map((entry) => basename(String(entry)))
+    .filter((name) => name.endsWith('.cjs'));
+  const expected = [...new Set([...prepCjs, ...confCjs])].sort();
+  const actual = [...SIDECAR_CJS_FILES].sort();
+  if (JSON.stringify(expected) !== JSON.stringify(actual)) {
+    throw new Error(
+      `make-release.mjs sidecar 清单漂移：期望 ${JSON.stringify(expected)}（源自 prepare-sidecars.mjs + tauri.conf.json），实际 ${JSON.stringify(actual)}`,
+    );
+  }
+}
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const OUT = join(ROOT, 'dist', 'release');
@@ -65,6 +85,7 @@ function syncHomebrewCask(ver, dmgSha256) {
 // 1) 版本号写入 tauri.conf（package 与 tauri.conf 的 version 同步）
 const confPath = join(ROOT, 'apps', 'console', 'src-tauri', 'tauri.conf.json');
 const conf = JSON.parse(readFileSync(confPath, 'utf8'));
+assertSidecarManifestConsistent(ROOT, conf);
 conf.version = version;
 writeFileSync(confPath, JSON.stringify(conf, null, 2));
 console.log(`版本 → ${version}`);
@@ -97,13 +118,18 @@ if (!existsSync(builtApp)) throw new Error(`构建产物缺失: ${builtApp}`);
 // app 严格校验必挂("subcomponent not signed")。Resources/ 里它们只是哈希密封的资源;
 // sidecar 由 bundled node 解释执行,不靠执行位/所在目录(lib.rs 已做 Resources 回退查找)。
 const resDir = join(builtApp, 'Contents', 'Resources');
+const macosDir = join(builtApp, 'Contents', 'MacOS');
 mkdirSync(resDir, { recursive: true });
-for (const f of ['roboatc-sim.cjs', 'roboatc-multids.cjs']) {
-  const from = join(builtApp, 'Contents', 'MacOS', f);
+for (const f of SIDECAR_CJS_FILES) {
+  const from = join(macosDir, f);
   if (existsSync(from)) {
     renameSync(from, join(resDir, f));
     console.log(`sidecar 挪位 → Resources/${f}（MacOS/ 只留内嵌签名的 Mach-O）`);
   }
+}
+const leftoverCjs = existsSync(macosDir) ? readdirSync(macosDir).filter((f) => f.endsWith('.cjs')) : [];
+if (leftoverCjs.length > 0) {
+  throw new Error(`Contents/MacOS/ 仍有未迁移的 .cjs sidecar（会触发 xattr 签名解包失败）: ${leftoverCjs.join(', ')}`);
 }
 
 // 注入浅/深双外观 AppIcon 目录（Assets.car + CFBundleIconName），让
