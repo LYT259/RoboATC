@@ -80,7 +80,7 @@ import { useAudioSync } from './useAudioSync';
 import { useVideoSync } from './useVideoSync';
 import { videoPanelStringsFromI18n } from './VideoTrackPanel';
 import { externalImportStringsFromI18n } from './ExternalImportPanel';
-import { RadioFlasherPanel } from './RadioFlasherPanel';
+import { RadioFlasherPanelLazy } from './RadioFlasherPanelLazy';
 import { loadRadioProfiles, type SavedRadioRecord } from './radioProfile';
 import { openWithSystem, saveBytes } from './exportSave';
 import type { HotReloadApplyPayload, HotReloadRollbackPayload } from './usePathHotReload';
@@ -1736,7 +1736,7 @@ export function App() {
 
           {/* 单台 Radio 一键刷写工作台（ADR-0032：OM5P / VH-109 / WCP V2 / Cudy TR1200） */}
           {view === 'radio' && !editMode && !replayActive && (
-            <RadioFlasherPanel
+            <RadioFlasherPanelLazy
               active={true}
               locked={show.phase !== 'idle' || anyRobotEnabled}
               fleetTeams={activeRobots}

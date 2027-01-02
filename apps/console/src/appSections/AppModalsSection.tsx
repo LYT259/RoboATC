@@ -5,16 +5,22 @@
  *  - `WorkspaceModalsSection` 位于 `.app-col` 内（安全阶梯确认、解除干测试仪式、文件连接弹窗、诊断包导出弹窗、首启引导）；
  *  - `AppOverlaysSection` 位于 `<main className="app">` 直接子层（AI 暗发布侧栏、`Preferences`、`FieldMapDialog`）。
  */
+import { lazy, Suspense } from 'react';
 import type { WorkspacePage } from '../Workspace';
 import type { RobotState } from '../useRobots';
 import type { FieldMapApi } from '../useFieldMap';
 import { LADDER_SCALE, type LadderLevel } from '../useLadder';
 import { LadderCeremony } from '../LadderCeremony';
 import { FirstRunGuide } from '../FirstRunGuide';
-import { AiPanel } from '../AiPanel';
-import { Preferences } from '../Preferences';
-import { FieldMapDialog } from '../FieldMapDialog';
+import { PreferencesLazy } from '../PreferencesLazy';
 import type { Strings } from '../ui-strings';
+
+const AiPanelLazy = lazy(() =>
+  import('../AiPanel').then((m) => ({ default: m.AiPanel })),
+);
+const FieldMapDialogLazy = lazy(() =>
+  import('../FieldMapDialog').then((m) => ({ default: m.FieldMapDialog })),
+);
 
 export interface WorkspaceModalsSectionProps {
   S: Strings;
@@ -209,17 +215,23 @@ export function AppOverlaysSection({
           >
             <span className="ai-resize-grip" />
           </div>
-          <AiPanel ctx={aiCtx} onClose={onCloseAi} />
+          <Suspense fallback={null}>
+            <AiPanelLazy ctx={aiCtx} onClose={onCloseAi} />
+          </Suspense>
         </aside>
       )}
-      <Preferences
+      <PreferencesLazy
         fieldMap={fieldMap}
         open={prefsOpen}
         updateBlocked={updateBlocked}
         onClose={onClosePrefs}
         onRequestDryTestOff={onRequestDryTestOff}
       />
-      <FieldMapDialog fieldMap={fieldMap} open={mapDlgOpen} onClose={onCloseMapDlg} />
+      {mapDlgOpen && (
+        <Suspense fallback={null}>
+          <FieldMapDialogLazy fieldMap={fieldMap} open={mapDlgOpen} onClose={onCloseMapDlg} />
+        </Suspense>
+      )}
     </>
   );
 }
