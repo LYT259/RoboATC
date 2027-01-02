@@ -6,6 +6,7 @@
  */
 import { useSyncExternalStore } from 'react';
 import { persistedSet } from './appStorage';
+import { setWindowTheme } from './tauriBridge';
 
 export type ThemePref = 'auto' | 'light' | 'dark';
 export type ResolvedTheme = 'light' | 'dark';
@@ -43,9 +44,11 @@ export function resolvedTheme(pref: ThemePref = getThemePref()): ResolvedTheme {
 /** 把解析态写到根节点——main.tsx 水合前后调用,避免主题闪变并同步水合真值 */
 export function applyTheme(): void {
   if (typeof document === 'undefined') return;
-  const r = resolvedTheme();
+  const pref = getThemePref();
+  const r = resolvedTheme(pref);
   document.documentElement.dataset.theme = r;
   document.documentElement.style.colorScheme = r;
+  void setWindowTheme(pref);
 }
 
 /** 持续应用（幂等）:偏好变更 + 系统深浅变更(auto 时)都即时生效 */

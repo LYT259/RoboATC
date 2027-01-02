@@ -140,10 +140,14 @@ try {
 
   await page.goto(`${BASE_URL}/`, { waitUntil: 'domcontentloaded' });
   await page.locator('.workspace-nav.rail').waitFor({ state: 'visible', timeout: 15_000 });
+  // Wave 2 Phase B：托管仿真收拢至「机器 → 托管仿真」子页签
+  await page.locator('[data-testid="nav-robots"]').click();
+  await page.locator('[data-testid="robots-tab-sim"]').waitFor({ state: 'visible', timeout: 10_000 });
+  await page.locator('[data-testid="robots-tab-sim"]').click();
 
   const panel = page.locator('[data-testid="managed-sim-panel"]');
   await panel.waitFor({ state: 'visible', timeout: 12_000 });
-  ok('ManagedSimPanel 懒加载挂载至项目准备页 afterOverviewSlot', await panel.isVisible());
+  ok('ManagedSimPanel 懒加载挂载至机队枢纽托管仿真子页签', await panel.isVisible());
 
   // 填入隔离控制端口与隔离 NT4 起始口，选 2 台机器人后一键启动
   await page.locator('[data-testid="msim-ctrl-port-input"]').fill(String(boundCtrlPort));
@@ -221,14 +225,15 @@ try {
     `live=${estopLiveOk}, cueDis=${cueDisabledInEstop}, clearDis=${clearDisabledByUpstream}, hint=${upstreamHintVisible}`,
   );
 
-  // 切至「现场演控」两步解除上游全局急停，再切回「项目准备」验证运行态与仿真急停未丢失且绝不自动清除
-  await page.locator('.workspace-nav .rail-btn', { hasText: /现场演控|Perform/ }).click();
+  // 切至「现场演控」两步解除上游全局急停，再切回「机器 → 托管仿真」验证运行态与仿真急停未丢失且绝不自动清除
+  await page.locator('[data-testid="nav-perform"]').click();
   await page.locator('.atc-estop-clear-req').waitFor({ state: 'visible', timeout: 8_000 });
   await page.locator('.atc-estop-clear-req').click();
   await page.locator('.atc-inline-actions button.show-start').click();
   await page.waitForTimeout(200);
 
-  await page.locator('.workspace-nav .rail-btn', { hasText: /项目准备|Project/ }).click();
+  await page.locator('[data-testid="nav-robots"]').click();
+  await page.locator('[data-testid="robots-tab-sim"]').click();
   await panel.waitFor({ state: 'visible', timeout: 8_000 });
   const persistedState = await panel.getAttribute('data-msim-state');
   const persistedEstop = await panel.getAttribute('data-msim-estop');
@@ -292,6 +297,9 @@ try {
   const dryPage = await dryCtx.newPage();
   dryPage.on('pageerror', (err) => pageErrors.push(`drytest: ${err.message}`));
   await dryPage.goto(`${BASE_URL}/`, { waitUntil: 'domcontentloaded' });
+  await dryPage.locator('[data-testid="nav-robots"]').waitFor({ state: 'visible', timeout: 12_000 });
+  await dryPage.locator('[data-testid="nav-robots"]').click();
+  await dryPage.locator('[data-testid="robots-tab-sim"]').click();
   await dryPage.locator('[data-testid="managed-sim-panel"]').waitFor({ state: 'visible', timeout: 12_000 });
   const startBlockedByDry = await dryPage.locator('[data-testid="msim-start-btn"]').isDisabled();
   const estopEnabledInDry = !(await dryPage.locator('[data-testid="msim-estop-btn"]').isDisabled());
@@ -317,6 +325,9 @@ try {
     const lp = await langCtx.newPage();
     lp.on('pageerror', (err) => pageErrors.push(`${lang}: ${err.message}`));
     await lp.goto(`${BASE_URL}/`, { waitUntil: 'domcontentloaded' });
+    await lp.locator('[data-testid="nav-robots"]').waitFor({ state: 'visible', timeout: 12_000 });
+    await lp.locator('[data-testid="nav-robots"]').click();
+    await lp.locator('[data-testid="robots-tab-sim"]').click();
     await lp.locator('[data-testid="managed-sim-panel"]').waitFor({ state: 'visible', timeout: 12_000 });
     const dir = await lp.evaluate(() => document.documentElement.getAttribute('dir') || 'ltr');
     const title = (await lp.locator('[data-testid="managed-sim-panel"] .msim-title').textContent())?.trim() ?? '';

@@ -158,7 +158,11 @@ try {
   await masterPage.goto(`${baseUrl}/?view=robots&lanRole=master&dataSource=live&dsPort=${DS_CONTROL_PORT}`);
   await masterPage.locator('.rail').waitFor({ timeout: 15000 });
 
-  // 连接 2 台真实 fake-robot，确保多机在线 + DS 电压正常
+  // 连接 2 台隔离仿真 fake-robot（9031/9032 位于默认仿真号段 9001–9009 之外，先显式切换本机仿真再一键连接）
+  const switchSimBtn = masterPage.locator('[data-testid="rm-switch-all-sim"]');
+  if ((await switchSimBtn.count()) >= 1) {
+    await switchSimBtn.click();
+  }
   await masterPage.locator('.rm-connect-all').click();
   const liveOk = await waitUntil(async () => (await masterPage.locator('.robot-card[data-live="true"]').count()) >= 2, 10000);
   ok('主控连上 2 台真实 fake-robot（9031 / 9032）', Boolean(liveOk));

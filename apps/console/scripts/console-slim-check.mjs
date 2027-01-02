@@ -165,10 +165,10 @@ const appHasStaticStage3d = /(?:^|\n)\s*import\s+(?!type\b)[^;]*from\s+['"]\.\/S
 check(`App.tsx 行数收敛至 ≤ ${MAX_APP_LINES} 行`, appLineCount <= MAX_APP_LINES, `${appLineCount} 行`);
 check('App.tsx 零静态运行时导入 ./Stage3D 且经 PerformStageSection / Stage3DLazy 懒加载 3D', !appHasStaticStage3d && appSrc.includes('<PerformStageSection'));
 check(
-  'App.tsx 已接入全部 appSections 切片并保留 RadioFlasherPanel 与懒加载面板',
+  'App.tsx 已接入全部 appSections 切片并保留 RadioFlasherPanelLazy 与懒加载工作区/面板',
   appSrc.includes("from './appSections'") &&
     appSrc.includes('<ProjectSetupSection') &&
-    appSrc.includes('<EditorWorkspaceSection') &&
+    appSrc.includes('<EditorWorkspaceSectionLazy') &&
     appSrc.includes('<PreflightChecksSection') &&
     appSrc.includes('<LinkQualityDiagSlot') &&
     appSrc.includes('<TopicBrowserDiagSlot') &&
@@ -179,10 +179,11 @@ check(
     appSrc.includes('<AppOverlaysSection') &&
     appSrc.includes('<RecordingsOverviewSection') &&
     appSrc.includes('<ReplayBarSection') &&
-    appSrc.includes('<RadioFlasherPanel') &&
+    appSrc.includes('<RadioFlasherPanelLazy') &&
     appSrc.includes('<ManagedSimSectionLazy') &&
     appSrc.includes('<OscOutputPanelLazy') &&
-    appSrc.includes('<ReplayMediaPanelLazy'),
+    appSrc.includes('<ReplayMediaPanelLazy') &&
+    appSrc.includes('<SectionErrorBoundary'),
 );
 
 console.log('\n== 2. appSections/ 静态契约与无悬空引用检查 ==');
@@ -202,6 +203,10 @@ const sectionFiles = [
   'useRobotFootprints.ts',
   'useDispatchEstopAudit.ts',
   'useDiagnosticsFeed.ts',
+  'useStage3DViewData.ts',
+  'usePreflightGate.ts',
+  'useAppTauriBindings.ts',
+  'buildAppAiContext.ts',
 ];
 const sectionContents = new Map();
 for (const f of sectionFiles) {
@@ -229,20 +234,24 @@ check('appSections 零静态直连 Stage3D（仅允许经 Stage3DLazy 按需加�
 
 const projSrc = sectionContents.get('ProjectSetupSection.tsx') ?? '';
 check(
-  'ProjectSetupSection 保留 DOM 契约与 Wave 2 槽位（含 hotReloadSlot）',
+  'ProjectSetupSection 保留 1 屏双栏总览与示范演出入口契约',
   projSrc.includes('data-testid="showcase-template-card"') &&
     projSrc.includes('data-testid="load-showcase-btn"') &&
-    projSrc.includes('afterOverviewSlot') &&
-    projSrc.includes('afterMediaSlot') &&
-    projSrc.includes('hotReloadSlot') &&
-    projSrc.includes('footerSlot'),
+    projSrc.includes('<ProjectOverview') &&
+    projSrc.includes('fourStatus=') &&
+    projSrc.includes('rightColumnExtra='),
 );
 
 const edSrc = sectionContents.get('EditorInspectorSection.tsx') ?? '';
 const edWsSrc = sectionContents.get('EditorWorkspaceSection.tsx') ?? '';
 check(
-  'EditorInspectorSection / EditorWorkspaceSection 保留 DOM 契约与 Wave 2 槽位（含 hotReloadSlot）',
+  'EditorInspectorSection / EditorWorkspaceSection 保留 4 标签检查器、三模式画布工具栏与 hotReloadSlot 契约',
   edSrc.includes('<aside className="editor-inspector" aria-label={S.wsInspector}>') &&
+    edSrc.includes('data-testid="inspector-tab-path"') &&
+    edSrc.includes('data-testid="inspector-tab-import"') &&
+    edSrc.includes('data-testid="inspector-tab-audio"') &&
+    edSrc.includes('data-testid="inspector-tab-video"') &&
+    edSrc.includes('<ExternalImportPanelLazy') &&
     edSrc.includes('className="wp-event-editor"') &&
     edSrc.includes('className="formation-select"') &&
     edSrc.includes('className="inspector-aux-panels"') &&
@@ -250,38 +259,36 @@ check(
     edSrc.includes('hotReloadSlot') &&
     edSrc.includes('extraAuxPanelsSlot') &&
     edWsSrc.includes('className="editor-workspace"') &&
+    edWsSrc.includes('data-testid="editor-mode-zones"') &&
     edWsSrc.includes('className="editor-bar local-preview"') &&
     edWsSrc.includes('hotReloadSlot={hotReloadSlot}'),
 );
 
 const pfSrc = sectionContents.get('PreflightChecksSection.tsx') ?? '';
 check(
-  'PreflightChecksSection 保留安全门禁 DOM 契约与 Wave 2 槽位（含 rioLogPullSlot）',
+  'PreflightChecksSection 保留 2 列发车台、安全阶梯/干测试/只读/回位门禁与 oscOutputSlot 契约',
   pfSrc.includes('<PreflightPanel') &&
     pfSrc.includes('<PerimeterCheckPanel') &&
+    pfSrc.includes('className="ladder-card"') &&
     pfSrc.includes('className="ladder-bar"') &&
     pfSrc.includes('className="rehearsal-panel"') &&
-    pfSrc.includes('disabled={showRunning || dryTest || globalEstopLatched}') &&
-    pfSrc.includes('managedSimSlot') &&
-    pfSrc.includes('oscOutputSlot') &&
-    pfSrc.includes('rioLogPullSlot') &&
-    pfSrc.includes('linkQualitySlot') &&
-    pfSrc.includes('topicBrowserSlot'),
+    pfSrc.includes('disabled={showRunning || dryTest || globalEstopLatched || readonlyMode}') &&
+    pfSrc.includes('oscOutputSlot'),
 );
 
 const diagSlotsSrc = sectionContents.get('DiagnosticsSlotsSection.tsx') ?? '';
 check(
-  'DiagnosticsSlotsSection 保留懒加载面板、置顶 MechanismChart 与旧 TopicBrowser 兼容槽',
+  'DiagnosticsSlotsSection 保留懒加载链路/Topic 诊断槽与置顶 MechanismChart（已移除冗余旧 TopicBrowser）',
   diagSlotsSrc.includes('LinkQualityPanelLazy') &&
     diagSlotsSrc.includes('TopicBrowserPanelLazy') &&
     diagSlotsSrc.includes('data-testid="tb-pinned-chart"') &&
     diagSlotsSrc.includes('<MechanismChart') &&
-    diagSlotsSrc.includes('<TopicBrowser robots={robots} />'),
+    !diagSlotsSrc.includes("from '../TopicBrowser'"),
 );
 
 const performSrc = sectionContents.get('PerformStageSection.tsx') ?? '';
 check(
-  'PerformStageSection 保留雷达/2D/3D 切换、Stage3DLazy、3D 叠加层开关与 2D SVG 舞台契约',
+  'PerformStageSection 保留雷达/2D/3D 切换、懒加载 RadarDispatchView / Stage3DLazy、3D 叠加层开关与 2D SVG 舞台契约',
   performSrc.includes("from '../Stage3DLazy'") &&
     performSrc.includes('<Stage3DLazy') &&
     performSrc.includes('preloadStage3D') &&
@@ -289,14 +296,22 @@ check(
     performSrc.includes('data-testid="stage3d-toggle-zones"') &&
     performSrc.includes('data-testid="stage3d-toggle-perimeter"') &&
     performSrc.includes('data-stage3d-estop-halos=') &&
-    performSrc.includes('<RadarDispatchView') &&
+    performSrc.includes('<RadarDispatchViewLazy') &&
+    performSrc.includes('commandBarLeadingSlot=') &&
+    performSrc.includes('fillContainer') &&
     performSrc.includes('className="stage"'),
 );
 
 const robotsSrc = sectionContents.get('RobotsFleetSection.tsx') ?? '';
 check(
-  'RobotsFleetSection 保留机队管理、干测试/急停锁与 Radio 刷写锁安全门禁',
+  'RobotsFleetSection 保留 3 子页签机队枢纽（机队/托管仿真/链路诊断）与干测试/急停/Radio 刷写安全门禁',
   robotsSrc.includes('className="panel robots-panel"') &&
+    robotsSrc.includes('data-testid="robots-tab-fleet"') &&
+    robotsSrc.includes('data-testid="robots-tab-sim"') &&
+    robotsSrc.includes('data-testid="robots-tab-diag"') &&
+    robotsSrc.includes('managedSimSlot') &&
+    robotsSrc.includes('linkQualitySlot') &&
+    robotsSrc.includes('topicBrowserSlot') &&
     robotsSrc.includes('className="rm-connect-all"') &&
     robotsSrc.includes('className="rf-inline-btn"') &&
     robotsSrc.includes('disabled={showRunning || anyRobotEnabled}') &&
@@ -305,24 +320,26 @@ check(
 
 const barSrc = sectionContents.get('SessionTransportBar.tsx') ?? '';
 check(
-  'SessionTransportBar 保留走带栏、动态巡边门禁与全局急停按键契约',
+  'SessionTransportBar 保留走带栏、动态巡边+预检+只读硬门禁与全局急停按键契约',
   barSrc.includes('<header className="session-transport"') &&
     barSrc.includes("data-perimeter-ready={perimeterReady ? 'true' : 'false'}") &&
-    barSrc.includes('disabled={dryTest || globalEstopLatched || !perimeterReady}') &&
+    barSrc.includes('dryTest || globalEstopLatched || readonlyMode || !perimeterReady || startBlockedByPreflight') &&
+    barSrc.includes('disabled={startDisabled}') &&
     barSrc.includes('className="estop-btn global-estop"') &&
     barSrc.includes('<ReplayTransportControls'),
 );
 
 const modalsSrc = sectionContents.get('AppModalsSection.tsx') ?? '';
 check(
-  'AppModalsSection 保留安全阶梯弹窗、干测试仪式、诊断弹窗、AI 暗发布侧栏与偏好设置契约',
+  'AppModalsSection 保留懒加载安全阶梯/首启向导/AI/偏好/场地弹窗与非阻塞排练笔记浮层契约',
   modalsSrc.includes('export function WorkspaceModalsSection') &&
     modalsSrc.includes('export function AppOverlaysSection') &&
-    modalsSrc.includes('<LadderCeremony') &&
-    modalsSrc.includes('<FirstRunGuide') &&
+    modalsSrc.includes('<LadderCeremonyLazy') &&
+    modalsSrc.includes('<FirstRunGuideLazy') &&
+    modalsSrc.includes('data-testid="rehearsal-note-overlay"') &&
     modalsSrc.includes('className="ai-drawer"') &&
-    modalsSrc.includes('<Preferences') &&
-    modalsSrc.includes('<FieldMapDialog'),
+    modalsSrc.includes('<PreferencesLazy') &&
+    modalsSrc.includes('<FieldMapDialogLazy'),
 );
 
 const rpSrc = sectionContents.get('ReplayViewSection.tsx') ?? '';

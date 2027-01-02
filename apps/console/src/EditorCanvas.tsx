@@ -35,6 +35,7 @@ import {
   zoneToSvgPath,
 } from './stageZoneGeometry';
 import { StageZoneEditor, type ZoneDrawTool } from './StageZoneEditor';
+import './appSections/stageZones.css';
 import {
   resolveRobotFootprint,
   type FootprintsLookup,
@@ -42,7 +43,7 @@ import {
 } from './usePathEditor';
 import { useI18n } from './i18n';
 import { FieldBackdrop, FieldGrid } from './FieldBackdrop';
-import type { UnitPref } from './unitPref';
+import { gridStep, type UnitPref } from './unitPref';
 
 /** 预演幽灵机器人（半透明;由 App 按演出时钟采样 poseOnPathAt 喂入） */
 export interface PreviewGhost {
@@ -87,6 +88,7 @@ export function EditorCanvas({
   selectedZoneId: controlledSelectedZoneId,
   onSelectedZoneIdChange,
   showZoneEditorOverlay = true,
+  gridScaleLabel,
 }: {
   editor: PathEditor;
   running: boolean;
@@ -123,6 +125,8 @@ export function EditorCanvas({
   onSelectedZoneIdChange?: (id: string | null) => void;
   /** 在 zones 模式下是否于画布右上角内嵌可折叠 StageZoneEditor 浮层（默认 true） */
   showZoneEditorOverlay?: boolean;
+  /** 可选本地化网格比例尺文案（缺省自动按当前语言推导） */
+  gridScaleLabel?: string;
 }): JSX.Element {
   const { S } = useI18n();
   const fieldMap = map ?? DEFAULT_FIELD_MAP;
@@ -496,7 +500,7 @@ export function EditorCanvas({
         </g>
       )}
 
-      <FieldGrid w={w} d={d} unit={unit} />
+      <FieldGrid w={w} d={d} unit={unit} gridScaleLabel={gridScaleLabel ?? S.gridScale(gridStep(unit).label)} />
       <rect x={-w / 2} y={-d / 2} width={w} height={d} className="stage-border" pointerEvents="none" />
       <rect
         x={-fence.widthM / 2}

@@ -1,23 +1,27 @@
 /**
- * EditorWorkspaceSection —— 路径编排主工作区零行为变更抽离切片（路线 4 · 第二轮抽离）。
+ * EditorWorkspaceSection —— ③「编排工作室」一屏工作面（Wave 2 · Phase B）。
  *
- * 100% 保持原 `App.tsx` `<section className="editor-workspace">` 内工具栏、画布、时间轴、
- * 本地预演走带条与右侧 `EditorInspectorSection` 的完整 DOM 结构、className 与无障碍属性，
- * 并透传 Wave 2 `hotReloadSlot` 供路线 1 零冲突挂载热重载面板。
+ * 取消 92px 独立 `.workspace-header`，将机器人切换、画布模式分段（路径/障碍走廊/舞台四区）、
+ * 走廊切换、撤销重做、保存工程与前往检查融合进 44px 单行一体化工具栏；
+ * 画布直嵌 `EditorCanvas` 舞台四区编辑模式（`canvasMode="zones"`），传入本地化网格比例尺与真实外廓。
  */
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import type { FieldMap, ImportedExternalPath, RobotFootprint, Show, StageZoneConfig } from '@roboatc/field-model';
 import type { WorkspacePage } from '../Workspace';
 import type { PathEditor } from '../usePathEditor';
-import { EditorCanvas } from '../EditorCanvas';
+import { EditorCanvas, type EditorCanvasMode } from '../EditorCanvas';
 import { ShowTimeline } from '../ShowTimeline';
+import { formatRobotLabel } from '../robotLabel';
+import { gridStep, type UnitPref } from '../unitPref';
 import type { AudioSyncApi } from '../useAudioSync';
 import type { VideoSyncApi } from '../useVideoSync';
 import type { VideoTrackPanelStrings } from '../VideoTrackPanel';
-import type { ExternalImportStrings } from '../ExternalImportPanel';
-import type { UnitPref } from '../unitPref';
 import type { Strings } from '../ui-strings';
-import { EditorInspectorSection, type PathExportFormat } from './EditorInspectorSection';
+import {
+  EditorInspectorSection,
+  type InspectorTab,
+  type PathExportFormat,
+} from './EditorInspectorSection';
 
 export interface PreviewState {
   tS: number;
@@ -39,34 +43,33 @@ export interface EditorWorkspaceSectionProps {
   showRunning: boolean;
   map: FieldMap;
   unit: UnitPref;
+  canvasMode: EditorCanvasMode;
+  onCanvasModeChange: (mode: EditorCanvasMode) => void;
+  inspectorTab: InspectorTab;
+  onInspectorTabChange: (tab: InspectorTab) => void;
   preview: PreviewState;
   onPreviewChange: (updater: PreviewState | ((prev: PreviewState) => PreviewState)) => void;
   previewGhosts: PreviewGhost[];
   previewSepM: number;
   formDuration: number;
   onFormDurationChange: (durationS: number) => void;
-  obstacleMode: boolean;
-  onToggleObstacleMode: () => void;
   onOpenMapDialog: () => void;
-  onEditZonesShortcut: () => void;
+  onSaveBundle: () => void;
   onOpenJsonFile: () => void;
   onExportJson: () => void;
   onExportPath: (fmt: PathExportFormat) => void;
   onNavigate: (page: WorkspacePage) => void;
   audioSync: AudioSyncApi;
   videoSync: VideoSyncApi;
-  videoPanelStrings: VideoTrackPanelStrings;
-  externalImportStrings: ExternalImportStrings;
+  videoPanelStrings?: VideoTrackPanelStrings;
   footprintsByRobot: Map<number, RobotFootprint>;
   stageZones: StageZoneConfig;
+  onStageZonesChange: (next: StageZoneConfig) => void;
   onApplyExternalImport: (imported: ImportedExternalPath) => void;
   fourIssues: string[];
   editorMsg: string | null;
-  /** Wave 2 扩展槽位：外部路径热重载面板（供路线 1 零冲突懒挂载） */
   hotReloadSlot?: ReactNode;
-  /** Wave 2 扩展槽位：透传给右侧检查器 `afterToolsSlot` */
   afterToolsSlot?: ReactNode;
-  /** Wave 2 扩展槽位：透传给右侧检查器 `extraAuxPanelsSlot` */
   extraAuxPanelsSlot?: ReactNode;
 }
 
@@ -78,16 +81,18 @@ export function EditorWorkspaceSection({
   showRunning,
   map,
   unit,
+  canvasMode,
+  onCanvasModeChange,
+  inspectorTab,
+  onInspectorTabChange,
   preview,
   onPreviewChange,
   previewGhosts,
   previewSepM,
   formDuration,
   onFormDurationChange,
-  obstacleMode,
-  onToggleObstacleMode,
   onOpenMapDialog,
-  onEditZonesShortcut,
+  onSaveBundle,
   onOpenJsonFile,
   onExportJson,
   onExportPath,
@@ -95,9 +100,9 @@ export function EditorWorkspaceSection({
   audioSync,
   videoSync,
   videoPanelStrings,
-  externalImportStrings,
   footprintsByRobot,
   stageZones,
+  onStageZonesChange,
   onApplyExternalImport,
   fourIssues,
   editorMsg,
@@ -105,6 +110,8 @@ export function EditorWorkspaceSection({
   afterToolsSlot,
   extraAuxPanelsSlot,
 }: EditorWorkspaceSectionProps): JSX.Element {
+  const [showCorridor, setShowCorridor] = useState(false);
+
   return (
     <section className="editor-workspace">
       <div className="editor-center">
@@ -113,15 +120,60 @@ export function EditorWorkspaceSection({
             {[...editor.show.paths].sort((a, b) => a.robot - b.robot).map((p, i) => (
               <button
                 key={p.robot}
+                type="button"
                 className={editor.selectedRobot === p.robot ? 'active' : ''}
                 onClick={() => { editor.selectRobot(p.robot); editor.selectWaypoint(null); }}
               >
                 <span className={`dot robot-dot-${(i % 6) + 1}`} data-on={editor.selectedRobot === p.robot} />
-                {String(p.robot % 100).padStart(2, '0')}
+                {formatRobotLabel(p.robot)}
               </button>
             ))}
           </div>
+
+          <span className="seg editor-mode-seg" role="group" aria-label={S.wsEdit}>
+            <button
+              type="button"
+              data-testid="editor-mode-paths"
+              className={canvasMode === 'paths' ? 'on' : ''}
+              aria-pressed={canvasMode === 'paths'}
+              onClick={() => onCanvasModeChange('paths')}
+            >
+              {S.edModePaths}
+            </button>
+            <button
+              type="button"
+              data-testid="editor-mode-obstacles"
+              className={canvasMode === 'obstacles' ? 'on' : ''}
+              aria-pressed={canvasMode === 'obstacles'}
+              onClick={() => onCanvasModeChange('obstacles')}
+            >
+              {S.edModeObstacles}
+            </button>
+            <button
+              type="button"
+              data-testid="editor-mode-zones"
+              className={canvasMode === 'zones' ? 'on' : ''}
+              aria-pressed={canvasMode === 'zones'}
+              onClick={() => onCanvasModeChange('zones')}
+            >
+              {S.edModeZones}
+            </button>
+          </span>
+
+          {canvasMode !== 'zones' && (
+            <button
+              type="button"
+              data-testid="editor-corridor-toggle"
+              className={`editor-corridor-toggle ${showCorridor ? 'active' : ''}`}
+              aria-pressed={showCorridor}
+              onClick={() => setShowCorridor((v) => !v)}
+            >
+              {S.edCorridor}
+            </button>
+          )}
+
           <button
+            type="button"
             disabled={!editor.canUndo}
             title={S.edUndoTip}
             onClick={() => editor.undo()}
@@ -129,14 +181,19 @@ export function EditorWorkspaceSection({
             {S.edUndo}
           </button>
           <button
+            type="button"
             disabled={!editor.canRedo}
             title={S.edRedoTip}
             onClick={() => editor.redo()}
           >
             {S.edRedo}
           </button>
-          <span className="vsep" />
+
+          <div className="editor-toolbar-actions">
+            <button type="button" onClick={onSaveBundle}>{S.wsSave}</button>
+          </div>
         </div>
+
         <div className="editor-canvas-wrap">
           <EditorCanvas
             editor={editor}
@@ -145,11 +202,19 @@ export function EditorWorkspaceSection({
             unit={unit}
             ghosts={previewGhosts}
             obstacles={editor.obstacles}
-            obstacleMode={obstacleMode}
+            canvasMode={canvasMode}
+            obstacleMode={canvasMode === 'obstacles'}
             onToggleObstacle={editor.toggleObstacle}
             stageZones={stageZones}
+            onStageZonesChange={onStageZonesChange}
+            footprintsByRobot={footprintsByRobot}
+            hideCorridorToggle
+            showCorridor={showCorridor}
+            onShowCorridorChange={setShowCorridor}
+            gridScaleLabel={S.gridScale(gridStep(unit).label)}
           />
         </div>
+
         <ShowTimeline
           editor={editor}
           playheadTShowUs={preview.tS * 1e6}
@@ -158,13 +223,16 @@ export function EditorWorkspaceSection({
           waveformPeaks={audioSync.waveformPeaks}
           videoTrack={videoSync.track}
         />
+
         <div className="editor-bar local-preview">
           <span className="local-preview-label">{S.wsLocalPreview}</span>
-          {/* 仿真预演（计划书 Phase 3）:本地动画排练——不经 NT/DS/录制 */}
           {preview.playing ? (
-            <button onClick={() => onPreviewChange((p) => ({ ...p, playing: false }))}>{S.pvPause}</button>
+            <button type="button" onClick={() => onPreviewChange((p) => ({ ...p, playing: false }))}>
+              {S.pvPause}
+            </button>
           ) : (
             <button
+              type="button"
               disabled={showRunning}
               onClick={() =>
                 onPreviewChange((p) => ({
@@ -176,26 +244,29 @@ export function EditorWorkspaceSection({
               {S.pvPlay}
             </button>
           )}
-          <button onClick={() => onPreviewChange({ tS: 0, playing: false })} title={S.pvReset}>⟲</button>
+          <button type="button" onClick={() => onPreviewChange({ tS: 0, playing: false })} title={S.pvReset}>
+            ⟲
+          </button>
           <span className={`pv-readout ${previewSepM < 1.05 ? 'stat-bad' : ''}`}>
             {S.pvTime(preview.tS, activeShow.durationShowUs / 1e6)}
             {Number.isFinite(previewSepM) ? ` · ${S.pvLiveSep(previewSepM)}` : ''}
           </span>
-          <span className="vsep" />
         </div>
         <p className="editor-guidance">{S.edHint} · {S.wsLocalHint}</p>
       </div>
+
       <EditorInspectorSection
         S={S}
+        activeTab={inspectorTab}
+        onTabChange={onInspectorTabChange}
+        canvasMode={canvasMode}
+        onCanvasModeChange={onCanvasModeChange}
         editor={editor}
         activeShow={activeShow}
         activeRobots={activeRobots}
         formDuration={formDuration}
         onFormDurationChange={onFormDurationChange}
-        obstacleMode={obstacleMode}
-        onToggleObstacleMode={onToggleObstacleMode}
         onOpenMapDialog={onOpenMapDialog}
-        onEditZonesShortcut={onEditZonesShortcut}
         onOpenJsonFile={onOpenJsonFile}
         onExportJson={onExportJson}
         onExportPath={onExportPath}
@@ -203,7 +274,6 @@ export function EditorWorkspaceSection({
         audioSync={audioSync}
         videoSync={videoSync}
         videoPanelStrings={videoPanelStrings}
-        externalImportStrings={externalImportStrings}
         previewTimeS={preview.tS}
         onSeekShowTime={(tS) => onPreviewChange((p) => ({ ...p, tS }))}
         footprintsByRobot={footprintsByRobot}

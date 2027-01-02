@@ -26,6 +26,7 @@ import { JA } from './strings-ja';
 import { detectLang, isLang, langInfo, type Lang, type LangPref } from './langs';
 import { deriveZhTW, deriveZhHK } from './traditional';
 import { persistedSet } from './appStorage';
+import { syncNativeMenu } from './tauriBridge';
 
 export type { Lang, LangPref };
 export { LANGUAGES, detectLang, isLang, langInfo } from './langs';
@@ -110,6 +111,7 @@ export function I18nProvider({ children }: { children: ReactNode }): JSX.Element
     document.documentElement.lang = lang;
     // RTL 语言（he-IL）由 dir 属性驱动 CSS 逻辑属性镜像;画布侧显式锁 ltr,见 styles.css
     document.documentElement.dir = langInfo(lang).dir;
+    void syncNativeMenu(lang);
   }, [pack, lang]);
 
   return <Ctx.Provider value={{ lang, pref, setPref, S: pack }}>{children}</Ctx.Provider>;

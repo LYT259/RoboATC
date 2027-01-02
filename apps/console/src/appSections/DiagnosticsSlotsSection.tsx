@@ -1,16 +1,14 @@
 /**
- * DiagnosticsSlotsSection —— 开演检查诊断折叠区懒加载槽位切片（路线 4 · 第二轮抽离）。
+ * DiagnosticsSlotsSection —— 「机队与联调 → 链路与诊断」懒加载槽位切片（Wave 2 · Phase B）。
  *
- * 保持 `LinkQualityPanel` / `TopicBrowserPanel` 按需动态分包，100% 保留原 DOM 结构、
- * `data-testid="tb-pinned-chart"`、`MechanismChart` 置顶曲线区与旧版 `TopicBrowser` 兼容槽。
+ * 保持 `LinkQualityPanel` / `TopicBrowserPanel` 按需动态分包，保留置顶 `MechanismChart`
+ * (`data-testid="tb-pinned-chart"`)；已移除重复的旧版硬编码假通道 `<TopicBrowser />`。
  */
 import { lazy, Suspense } from 'react';
 import type { RobotId } from '@roboatc/show-protocol';
-import { TopicBrowser } from '../PreflightPanel';
 import { MechanismChart, type MechSeries } from '../MechanismChart';
 import type { FleetLinkSummary } from '../linkQuality';
 import type { PinToChartPayload, TopicEntry } from '../topicBrowserModel';
-import type { RobotState } from '../useRobots';
 import type { Strings } from '../ui-strings';
 
 const LinkQualityPanelLazy = lazy(() =>
@@ -61,7 +59,6 @@ export interface TopicBrowserDiagSlotProps {
   onTogglePinChartTopic: (topicName: string) => void;
   onPinToChart: (payload: PinToChartPayload) => void;
   nowMs: number;
-  robots: RobotState[];
 }
 
 export function TopicBrowserDiagSlot({
@@ -75,7 +72,6 @@ export function TopicBrowserDiagSlot({
   onTogglePinChartTopic,
   onPinToChart,
   nowMs,
-  robots,
 }: TopicBrowserDiagSlotProps): JSX.Element {
   return (
     <div className="lq-diag-stack">
@@ -118,7 +114,6 @@ export function TopicBrowserDiagSlot({
           i18n={S}
         />
       </Suspense>
-      <TopicBrowser robots={robots} />
     </div>
   );
 }

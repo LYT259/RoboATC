@@ -1,11 +1,17 @@
 /**
- * PerformStageSection —— 现场演控主舞台与回放 2D/3D/雷达视图切换切片（路线 4 · 第二轮抽离）。
+ * PerformStageSection —— ⑤「现场演控」与活跃回放 2D/3D/雷达一屏工作面（Wave 2 · Phase B）。
  *
- * 100% 保持原 `App.tsx` `.canvas-bar`、紧凑音视频条、`RadarDispatchView`、
- * `Stage3DLazy` 3D 舞台容器（含全部 `data-stage3d-*` 属性与相机/叠加层切换）及 2D SVG 舞台的
- * 完整 DOM 结构、className、无障碍属性与 3D 异步懒加载边界（零静态导入 `Stage3D`）。
+ * 关键升级：
+ *  - 取消 92px 页头与两整行独立音视频横幅，融合为单行 44px 空管命令栏；
+ *  - 雷达视图直接将视图切换 + 紧凑音视频芯片（`chipMode`）+ 常驻 OSC/F12 按键板徽章注入
+ *    `RadarDispatchView` 的 `commandBarLeadingSlot`/`commandBarStatusSlot` + `fillContainer`，
+ *    实现 100% 一屏零竖滚、急停坞 0 裁切；
+ *  - 修复 2D 舞台名牌描边炸裂（配合 `styles.css` `stroke: none`）、离线未定位机器整齐待命排布、
+ *    2D/3D 全面消费真实含保险杠外廓 `footprintsByRobot` 与 `formatRobotLabel(team)`；
+ *  - 保留全部 5 个 `data-stage3d-*` 属性与 3D 异步懒加载边界（零静态导入 `Stage3D`）。
  */
-import { DEFAULT_FOOTPRINT, type FieldMap } from '@roboatc/field-model';
+import { lazy, Suspense, useMemo } from 'react';
+import { DEFAULT_FOOTPRINT, type FieldMap, type RobotFootprint } from '@roboatc/field-model';
 import type { MechComponentPose, RobotId } from '@roboatc/show-protocol';
 import type { WorkspacePage } from '../Workspace';
 import {
@@ -17,17 +23,39 @@ import {
   type Stage3DPerimeterOverlayInput,
 } from '../Stage3DLazy';
 import { FieldBackdrop, FieldGrid } from '../FieldBackdrop';
-import { RadarDispatchView } from '../RadarDispatchView';
-import { AudioTrackPanel } from '../AudioTrackPanel';
-import { VideoTrackPanel, type VideoTrackPanelStrings } from '../VideoTrackPanel';
+import type { VideoTrackPanelProps, VideoTrackPanelStrings } from '../VideoTrackPanel';
+import { formatRobotLabel } from '../robotLabel';
 import type { AudioSyncApi } from '../useAudioSync';
 import type { VideoSyncApi } from '../useVideoSync';
 import type { RadarDispatchApi } from '../useRadarDispatch';
 import type { PerimeterVerificationApi } from '../usePerimeterVerification';
 import type { RobotState } from '../useRobots';
 import type { ReplayControl, ReplayData } from '../useReplay';
-import { FT_M, IN_M, type UnitPref } from '../unitPref';
+import { FT_M, IN_M, gridStep, type UnitPref } from '../unitPref';
 import type { Strings } from '../ui-strings';
+import { offlineStandbyPose } from './useStage3DViewData';
+
+const RadarDispatchViewLazy = lazy(() =>
+  import('../RadarDispatchView').then((m) => ({ default: m.RadarDispatchView })),
+);
+const AudioTrackPanelLazy = lazy(() =>
+  import('../AudioTrackPanel').then((m) => ({ default: m.AudioTrackPanel })),
+);
+const VideoTrackPanelLazy = lazy(() =>
+  import('../VideoTrackPanel').then((m) => ({
+    default: function VideoTrackChipInner({
+      S,
+      strings,
+      ...rest
+    }: Omit<VideoTrackPanelProps, 'strings'> & {
+      S: Strings;
+      strings?: VideoTrackPanelStrings;
+    }) {
+      const resolved = useMemo(() => strings ?? m.videoPanelStringsFromI18n(S), [strings, S]);
+      return <m.VideoTrackPanel {...rest} strings={resolved} />;
+    },
+  })),
+);
 
 const RAD2DEG = 180 / Math.PI;
 
@@ -41,6 +69,7 @@ function RobotMarker({
   x,
   y,
   headingRad,
+  footprint,
   trail,
   live,
   dim,
@@ -51,6 +80,7 @@ function RobotMarker({
   x: number;
   y: number;
   headingRad: number;
+  footprint?: RobotFootprint;
   trail: Array<{ x: number; y: number }> | null;
   live: boolean;
   dim: boolean;
@@ -58,35 +88,31 @@ function RobotMarker({
   /** 对比场幽灵（虚线轮廓,不画轨迹） */
   ghost?: boolean;
 }): JSX.Element {
-  const fw = DEFAULT_FOOTPRINT.widthM / 2;
-  const fl = DEFAULT_FOOTPRINT.lengthM / 2;
+  const fp = footprint && footprint.lengthM > 0.1 && footprint.widthM > 0.1 ? footprint : DEFAULT_FOOTPRINT;
+  const fw = fp.widthM / 2;
+  const fl = fp.lengthM / 2;
   const headingDeg = -headingRad * RAD2DEG;
-  // MK5i Swerve 框架底盘（2026-08-30 用户指令:无中间部分,只留四边框架 + 四角轮组）
-  const pod = 0.17;                       // 轮组边长(米)
-  const podX = fl - pod / 2 - 0.04;       // 轮组中心:贴前后梁
-  const podY = fw - pod / 2 - 0.04;       // 贴左右梁
+  const pod = Math.min(0.17, Math.min(fl, fw) * 0.45);
+  const podX = Math.max(0.05, fl - pod / 2 - 0.04);
+  const podY = Math.max(0.05, fw - pod / 2 - 0.04);
   return (
     <g className={`robot-layer robot-${(index % 6) + 1} ${live ? '' : 'idle'} ${dim ? 'dimmed' : ''} ${ghost ? 'replay-ghost' : ''}`}>
       {trail && !ghost && trail.length > 1 && (
         <polyline points={trail.map((p) => toScreen(p.x, p.y)).join(' ')} className="trail" />
       )}
       <g transform={`translate(${x} ${-y}) rotate(${headingDeg})`}>
-        {/* 四边框架(描边不填充,长轴沿局部 +x 即航向) */}
         <rect x={-fl} y={-fw} width={fl * 2} height={fw * 2} rx={0.04} className="robot-body" />
-        {/* 四角 swerve 轮组（2026-08-30 用户指令:圆形轮,非方块） */}
         {([[1, 1], [1, -1], [-1, 1], [-1, -1]] as const).map(([sx, sy]) => (
           <circle key={`${sx}${sy}`} cx={sx * podX} cy={sy * podY} r={pod / 2} className="robot-pod" />
         ))}
-        {/* 航向指示：车头短线（局部 +x 端） */}
         <line x1={fl} y1={0} x2={fl + 0.3} y2={0} className="heading" />
       </g>
-      {/* 名牌压在底盘框架中心（2026-08-30 用户指令:字样在机器上面而非旁边）;不随航向旋转,保持可读 */}
       <g transform={`translate(${x} ${-y})`} className={`robot-nameplate np-${(index % 6) + 1}`}>
-        <text y={-0.09} textAnchor="middle" className="np-check" fill={live ? 'var(--ok)' : 'var(--text-faint)'}>
+        <text y={-0.09} textAnchor="middle" className="np-check" stroke="none" fill={live ? 'var(--ok)' : 'var(--text-faint)'}>
           {live ? '✓' : '✗'}
         </text>
-        <text y={0.27} textAnchor="middle" className="np-name">
-          {String(robot % 100).padStart(2, '0')}
+        <text y={0.27} textAnchor="middle" className="np-name" stroke="none">
+          {formatRobotLabel(robot)}
         </text>
       </g>
     </g>
@@ -95,10 +121,16 @@ function RobotMarker({
 
 export type PerformViewMode = 'radar' | '2d' | '3d';
 
+export interface PerformRuntimeStatus {
+  oscConnected: boolean;
+  oscEstopLatched: boolean;
+  keypadHidConnected: boolean;
+  keypadDeviceName: string | null;
+}
+
 export interface PerformStageSectionProps {
   S: Strings;
-  view: Exclude<WorkspacePage, 'edit'>;
-  editMode: boolean;
+  page: WorkspacePage;
   replayActive: boolean;
   replayData: ReplayData | null;
   replay: ReplayControl;
@@ -127,11 +159,13 @@ export interface PerformStageSectionProps {
   themeDark: boolean;
   teams: number[];
   robots: RobotState[];
+  footprintsByRobot: Map<number, RobotFootprint>;
   audioSync: AudioSyncApi;
   videoSync: VideoSyncApi;
-  videoPanelStrings: VideoTrackPanelStrings;
+  videoPanelStrings?: VideoTrackPanelStrings;
   radarDispatch: RadarDispatchApi;
   perimeter: PerimeterVerificationApi;
+  runtimeStatus?: PerformRuntimeStatus;
   componentPoses: Map<RobotId, MechComponentPose[]>;
   stage3DPerimeterOverlay: Stage3DPerimeterOverlayInput | null;
   stage3DRobotStatuses: Map<RobotId, Robot3DStatusLike>;
@@ -141,8 +175,7 @@ export interface PerformStageSectionProps {
 
 export function PerformStageSection({
   S,
-  view,
-  editMode,
+  page,
   replayActive,
   replayData,
   replay,
@@ -171,57 +204,133 @@ export function PerformStageSection({
   themeDark,
   teams,
   robots,
+  footprintsByRobot,
   audioSync,
   videoSync,
   videoPanelStrings,
   radarDispatch,
   perimeter,
+  runtimeStatus,
   componentPoses,
   stage3DPerimeterOverlay,
   stage3DRobotStatuses,
   stage3DRobots,
   stage3DEstopHaloCount,
-}: PerformStageSectionProps): JSX.Element {
+}: PerformStageSectionProps): JSX.Element | null {
+  const isPerformOrReplay = page === 'perform' || replayActive;
+  if (!isPerformOrReplay) return null;
+
   const { widthM: w, depthM: d } = map.sizeM;
+  const isRadar = !replayActive && page === 'perform' && performView === 'radar';
+  const is3D = replayActive ? view3D : performView === '3d';
+  const is2D = replayActive ? !view3D : performView === '2d';
+
+  const hasAudio = Boolean(audioSync.track.ref || audioSync.track.cues.length > 0);
+  const hasVideo = Boolean(
+    videoSync.track.ref ||
+      videoSync.track.cues.length > 0 ||
+      videoSync.stage.open ||
+      videoSync.stage.connected,
+  );
+
+  const viewSwitcher = (
+    <span className="seg" role="group" aria-label={S.t2d3dSwitch}>
+      {!replayActive && (
+        <button
+          type="button"
+          className={performView === 'radar' ? 'on' : ''}
+          aria-pressed={performView === 'radar'}
+          onClick={() => onPerformViewChange('radar')}
+        >
+          {S.atcViewRadar}
+        </button>
+      )}
+      <button
+        type="button"
+        className={(replayActive ? !view3D : performView === '2d') ? 'on' : ''}
+        aria-pressed={replayActive ? !view3D : performView === '2d'}
+        onClick={() => { onView3DChange(false); if (!replayActive) onPerformViewChange('2d'); }}
+      >
+        {S.view2D}
+      </button>
+      <button
+        type="button"
+        className={(replayActive ? view3D : performView === '3d') ? 'on' : ''}
+        aria-pressed={replayActive ? view3D : performView === '3d'}
+        onPointerEnter={() => { void preloadStage3D(); }}
+        onFocus={() => { void preloadStage3D(); }}
+        onClick={() => { onView3DChange(true); if (!replayActive) onPerformViewChange('3d'); }}
+      >
+        {S.view3D}
+      </button>
+    </span>
+  );
+
+  const liveStatusChips = !replayActive && !showPure ? (
+    <div className="perform-status-chips">
+      {hasAudio && (
+        <Suspense fallback={null}>
+          <AudioTrackPanelLazy
+            audio={audioSync}
+            tShowSeconds={tShowSeconds}
+            showDurationS={showDurationS}
+            locked={showRunning}
+            chipMode
+          />
+        </Suspense>
+      )}
+      {hasVideo && (
+        <Suspense fallback={null}>
+          <VideoTrackPanelLazy
+            S={S}
+            video={videoSync}
+            tShowSeconds={tShowSeconds}
+            locked={showRunning}
+            chipMode
+            strings={videoPanelStrings}
+          />
+        </Suspense>
+      )}
+      {runtimeStatus && (
+        <>
+          <span
+            className={`rt-pill ${runtimeStatus.oscEstopLatched ? 'is-bad' : runtimeStatus.oscConnected ? 'is-ok' : 'is-dim'}`}
+            data-testid="perform-osc-badge"
+            data-connected={runtimeStatus.oscConnected ? 'true' : 'false'}
+            title={runtimeStatus.oscConnected ? S.oscBadgeOnline : S.oscBadgeOffline}
+          >
+            OSC
+          </span>
+          <span
+            className={`rt-pill ${runtimeStatus.keypadHidConnected ? 'is-ok' : 'is-dim'}`}
+            data-testid="perform-keypad-badge"
+            data-hid={runtimeStatus.keypadHidConnected ? 'true' : 'false'}
+            title={
+              runtimeStatus.keypadHidConnected && runtimeStatus.keypadDeviceName
+                ? S.keypadBadgeHid(runtimeStatus.keypadDeviceName)
+                : S.keypadBadgeReady
+            }
+          >
+            {runtimeStatus.keypadHidConnected ? 'HID' : 'F12'}
+          </span>
+        </>
+      )}
+    </div>
+  ) : null;
 
   return (
-    <>
-      {/* canvas-bar + 画布 + 图表只属演出视图（§1d:机器视图不再夹着画布）;纯净页只留画布 */}
-      {(view === 'perform' || replayActive) && !editMode && !showPure && (
+    <div className={`perform-stage-shell ${replayActive ? 'is-replay' : ''} ${isRadar ? 'is-radar' : ''}`}>
+      {/* 2D / 3D 与活跃回放使用 44px 单行工作站命令栏；雷达视图已直接融合入 RadarDispatchView 单行顶栏 */}
+      {!isRadar && !showPure && (
         <div className="canvas-bar">
-          <span className="seg" role="group" aria-label={S.t2d3dSwitch}>
-            {!replayActive && (
-              <button
-                className={performView === 'radar' ? 'on' : ''}
-                aria-pressed={performView === 'radar'}
-                onClick={() => onPerformViewChange('radar')}
-              >
-                {S.atcViewRadar}
-              </button>
-            )}
-            <button
-              className={(replayActive ? !view3D : performView === '2d') ? 'on' : ''}
-              aria-pressed={replayActive ? !view3D : performView === '2d'}
-              onClick={() => { onView3DChange(false); if (!replayActive) onPerformViewChange('2d'); }}
-            >
-              {S.view2D}
-            </button>
-            <button
-              className={(replayActive ? view3D : performView === '3d') ? 'on' : ''}
-              aria-pressed={replayActive ? view3D : performView === '3d'}
-              onPointerEnter={() => { void preloadStage3D(); }}
-              onFocus={() => { void preloadStage3D(); }}
-              onClick={() => { onView3DChange(true); if (!replayActive) onPerformViewChange('3d'); }}
-            >
-              {S.view3D}
-            </button>
-          </span>
-          {(replayActive ? view3D : performView === '3d') && (
+          {viewSwitcher}
+          {is3D && (
             <>
               <span className="seg" role="group">
                 {(['overview', 'side', 'follow'] as const).map((p) => (
                   <button
                     key={p}
+                    type="button"
                     className={`cam-preset ${camPreset === p ? 'on' : ''}`}
                     onClick={() => onCamPresetChange(p)}
                   >
@@ -236,7 +345,7 @@ export function PerformStageSection({
                   onChange={(e) => onFollowRobotChange(Number(e.target.value))}
                 >
                   {robots.map((r) => (
-                    <option key={r.robot} value={r.robot}>{String(r.robot % 100).padStart(2, '0')}</option>
+                    <option key={r.robot} value={r.robot}>{formatRobotLabel(r.robot)}</option>
                   ))}
                 </select>
               )}
@@ -262,39 +371,37 @@ export function PerformStageSection({
               </span>
             </>
           )}
+          <div className="canvas-bar-trailing">
+            {liveStatusChips}
+          </div>
         </div>
       )}
-      {!replayActive && !editMode && view === 'perform' && !showPure && (audioSync.track.ref || audioSync.track.cues.length > 0) && (
-        <AudioTrackPanel
-          audio={audioSync}
-          tShowSeconds={tShowSeconds}
-          showDurationS={showDurationS}
-          locked={showRunning}
-          compact
-        />
+
+      {isRadar && (
+        <Suspense
+          fallback={
+            <div className="panel-lazy-skeleton" role="status" aria-busy="true">
+              {S.atcViewRadar}…
+            </div>
+          }
+        >
+          <RadarDispatchViewLazy
+            dispatch={radarDispatch}
+            perimeter={perimeter}
+            map={map}
+            unit={unit}
+            zoomed={zoomed}
+            onToggleZoom={onToggleZoom}
+            zoneEditOpen={zoneEditOpen}
+            onZoneEditOpenChange={onZoneEditOpenChange}
+            commandBarLeadingSlot={!showPure ? viewSwitcher : undefined}
+            commandBarStatusSlot={liveStatusChips}
+            fillContainer
+          />
+        </Suspense>
       )}
-      {!replayActive && !editMode && view === 'perform' && !showPure && (videoSync.track.ref || videoSync.track.cues.length > 0 || videoSync.stage.open || videoSync.stage.connected) && (
-        <VideoTrackPanel
-          video={videoSync}
-          tShowSeconds={tShowSeconds}
-          locked={showRunning}
-          compact
-          strings={videoPanelStrings}
-        />
-      )}
-      {!replayActive && !editMode && view === 'perform' && performView === 'radar' && (
-        <RadarDispatchView
-          dispatch={radarDispatch}
-          perimeter={perimeter}
-          map={map}
-          unit={unit}
-          zoomed={zoomed}
-          onToggleZoom={onToggleZoom}
-          zoneEditOpen={zoneEditOpen}
-          onZoneEditOpenChange={onZoneEditOpenChange}
-        />
-      )}
-      {(replayActive ? view3D : performView === '3d') && !editMode && (view === 'perform' || replayActive) ? (
+
+      {is3D && (
         <section
           className={`stage-wrap ${zoomed ? 'big' : ''}`}
           data-stage3d-zones={showStageZones3D ? 'on' : 'off'}
@@ -315,8 +422,13 @@ export function PerformStageSection({
             conflicts={replayActive ? null : radarDispatch.snapshot.activeConflicts}
             robotStatuses={replayActive ? null : stage3DRobotStatuses}
             robots={stage3DRobots}
+            loadingLabel={S.st3dLoading}
+            loadingHint={S.st3dLoadingHint}
+            errorLabel={S.st3dLoadError}
+            retryLabel={S.st3dRetry}
           />
           <button
+            type="button"
             className="stage-zoom"
             title={zoomed ? S.zbShrink : S.zbExpand}
             onClick={onToggleZoom}
@@ -324,20 +436,14 @@ export function PerformStageSection({
             {zoomed ? '⤡' : '⛶'}
           </button>
         </section>
-      ) : null}
+      )}
 
-      {(replayActive ? !view3D : performView === '2d') && !editMode && (view === 'perform' || replayActive) && (
+      {is2D && (
         <section className={`stage-wrap ${zoomed ? 'big' : ''}`}>
-          {/* viewBox 四周留标注边（§2a:舞台长宽尺寸直接标在边框上——没导入底图也知道台子多大） */}
           <svg viewBox={`${-w / 2 - 0.7} ${-d / 2 - 0.75} ${w + 1.4} ${d + 1.35}`} className="stage">
-            {/* 场地底图 + AprilTag（ADR-0008 §8.8;导入后替换纯矢量舞台）。
-                §3b:未导入底图时不再画方格纸/围栏——演出视图只留舞台边框+尺寸标注(干净大舞台);
-                方格纸只在编辑器画布(EditorCanvas)作为工作台参考 */}
             <FieldBackdrop map={map} />
             <rect x={-w / 2} y={-d / 2} width={w} height={d} className="stage-border" />
-            {/* 方格纸（2026-08-30 用户指令:2D 也要方格;单位随偏好,切换即时生效） */}
-            <FieldGrid w={w} d={d} unit={unit} />
-            {/* 舞台尺寸标注（§2a:上缘=宽,左缘=深;随米/英尺偏好换算） */}
+            <FieldGrid w={w} d={d} unit={unit} gridScaleLabel={S.gridScale(gridStep(unit).label)} />
             <text x={0} y={-d / 2 - 0.22} textAnchor="middle" className="grid-label">
               {(unit === 'm' ? w : unit === 'ft' ? w / FT_M : w / IN_M).toFixed(1)} {unit}
             </text>
@@ -350,7 +456,6 @@ export function PerformStageSection({
             >
               {(unit === 'm' ? d : unit === 'ft' ? d / FT_M : d / IN_M).toFixed(1)} {unit}
             </text>
-            {/* 编排路径不在演出 2D 视图画（2026-08-30 用户指令:删不知名轨迹,大舞台只留机器人;路径只在编辑器画布显示） */}
             {replayActive && replayData && replay.compare
               ? [...replay.comparePosesAtCursor.entries()].map(([robot, p]) => {
                   const idx = replayData.teams.indexOf(robot);
@@ -361,6 +466,7 @@ export function PerformStageSection({
                       x={p.xM}
                       y={p.yM}
                       headingRad={p.headingRad}
+                      footprint={footprintsByRobot.get(robot)}
                       trail={null}
                       live
                       dim={false}
@@ -381,6 +487,7 @@ export function PerformStageSection({
                       x={p.xM}
                       y={p.yM}
                       headingRad={p.headingRad}
+                      footprint={footprintsByRobot.get(robot)}
                       trail={trail}
                       live
                       dim={false}
@@ -388,25 +495,29 @@ export function PerformStageSection({
                     />
                   );
                 })
-              : robots.map((r: RobotState, i: number) => (
-                  /* 2D 演出视图不画尾迹（2026-08-30 用户指令:删机器旁的灰色轨迹）;回放视图的已走轨迹保留 */
-                  <RobotMarker
-                    key={r.robot}
-                    robot={r.robot}
-                    x={r.pose?.xM ?? 0}
-                    y={r.pose?.yM ?? 0}
-                    headingRad={r.pose?.headingRad ?? 0}
-                    trail={null}
-                    live={r.live}
-                    dim={false}
-                    index={i}
-                  />
-                ))}
+              : robots.map((r: RobotState, i: number) => {
+                  const fallback = offlineStandbyPose(i, robots.length, w, d);
+                  return (
+                    <RobotMarker
+                      key={r.robot}
+                      robot={r.robot}
+                      x={r.pose?.xM ?? fallback.xM}
+                      y={r.pose?.yM ?? fallback.yM}
+                      headingRad={r.pose?.headingRad ?? fallback.headingRad}
+                      footprint={footprintsByRobot.get(r.robot)}
+                      trail={null}
+                      live={r.live}
+                      dim={false}
+                      index={i}
+                    />
+                  );
+                })}
           </svg>
           {!replayActive && replay.parseError && (
             <p className="hint warn-text">{S.hintParseFail(replay.parseError)}</p>
           )}
           <button
+            type="button"
             className="stage-zoom"
             title={zoomed ? S.zbShrink : S.zbExpand}
             onClick={onToggleZoom}
@@ -415,6 +526,6 @@ export function PerformStageSection({
           </button>
         </section>
       )}
-    </>
+    </div>
   );
 }

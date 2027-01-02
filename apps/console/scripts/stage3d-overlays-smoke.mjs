@@ -62,15 +62,15 @@ const ppPathJson = JSON.stringify({
   version: '2025.0',
   waypoints: [
     {
-      anchor: { x: 2.0, y: 4.0 },
+      anchor: { x: 2.0, y: 1.5 },
       prevControl: null,
-      nextControl: { x: 3.5, y: 4.0 },
+      nextControl: { x: 3.5, y: 1.5 },
       isLocked: false,
       linkedName: null,
     },
     {
-      anchor: { x: 6.0, y: 4.0 },
-      prevControl: { x: 4.5, y: 4.0 },
+      anchor: { x: 6.0, y: 1.5 },
+      prevControl: { x: 4.5, y: 1.5 },
       nextControl: null,
       isLocked: false,
       linkedName: null,
@@ -128,9 +128,12 @@ try {
   await page.goto(`${BASE_URL}/?muteAudio=1&muteVideo=1`);
   await page.locator('.rail').waitFor({ timeout: 12000 });
 
-  // 1. 在项目准备页伴读外部 settings.json + .path 导入到 #9001，绑定真实保险杠尺寸
+  // 1. 在路径编排「导入」标签伴读外部 settings.json + .path 导入到 #9001，绑定真实保险杠尺寸
+  await page.locator('[data-testid="nav-edit"]').click();
+  await page.locator('.editor-bar').waitFor({ state: 'visible', timeout: 8000 });
+  await page.locator('[data-testid="inspector-tab-import"]').click();
   const importPanel = page.locator('[data-testid="external-import-panel"]').first();
-  await importPanel.waitFor({ state: 'visible', timeout: 8000 });
+  await importPanel.waitFor({ state: 'visible', timeout: 10000 });
   await importPanel.locator('[data-testid="external-import-path-input"]').setInputFiles([
     pathFile,
     settingsFile,
@@ -151,7 +154,15 @@ try {
   await page.getByRole('button', { name: '结束演出' }).click();
   await page.waitForTimeout(300);
 
-  // 3. 在雷达调度页触发 YOLO 视觉改线冲突预测并等待冲突/让行态形成
+  // 3. 在雷达调度页锁定本地模拟源并展开演练抽屉，触发 YOLO 视觉改线冲突预测并等待冲突/让行态形成
+  const mockSourceBtn = page.locator('.atc-topbar .seg button', { hasText: /本地模拟|模拟演练|Simulated/ }).first();
+  if ((await mockSourceBtn.count()) >= 1) {
+    await mockSourceBtn.click();
+  }
+  const scenarioDrawerToggle = page.locator('.atc-sim-scenarios.is-collapsed .atc-drawer-toggle');
+  if ((await scenarioDrawerToggle.count()) >= 1) {
+    await scenarioDrawerToggle.first().click();
+  }
   const simScenarioBtns = page.locator('.atc-scenario-keys button');
   if ((await simScenarioBtns.count()) >= 1) {
     await simScenarioBtns.first().click();

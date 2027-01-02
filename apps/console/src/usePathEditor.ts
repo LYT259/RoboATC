@@ -66,6 +66,7 @@ export interface PathEditor extends EditorState {
   applyFormation: (kind: FormationKind, durationS?: number) => void;
   smoothAll: () => void;
   toggleObstacle: (xM: number, yM: number) => void;
+  setObstacles: (obstacles: StageObstacle[]) => void;
   loadDemo: () => void;
   syncRobots: (teams: RobotId[]) => void;
   importRobotPath: (path: RobotShowPath) => void;
@@ -355,6 +356,7 @@ export type PathEditorAction =
   | { type: 'APPLY_FORMATION'; kind: FormationKind; durationS: number }
   | { type: 'SMOOTH_ALL' }
   | { type: 'TOGGLE_OBSTACLE'; xM: number; yM: number }
+  | { type: 'SET_OBSTACLES'; obstacles: StageObstacle[] }
   | { type: 'LOAD_DEMO' }
   | { type: 'SYNC_ROBOTS'; teams: RobotId[] }
   | { type: 'IMPORT_ROBOT_PATH'; path: RobotShowPath }
@@ -488,6 +490,21 @@ export function pathEditorReducer(state: PathEditorCoreState, action: PathEditor
           : [...state.obstacles, { id: `ob-${Date.now()}`, xM: action.xM, yM: action.yM, widthM: 1, depthM: 1 }],
       };
     }
+    case 'SET_OBSTACLES':
+      return {
+        ...state,
+        obstacles: action.obstacles.filter(
+          (o) =>
+            o &&
+            typeof o.id === 'string' &&
+            Number.isFinite(o.xM) &&
+            Number.isFinite(o.yM) &&
+            Number.isFinite(o.widthM) &&
+            o.widthM > 0 &&
+            Number.isFinite(o.depthM) &&
+            o.depthM > 0,
+        ),
+      };
     case 'LOAD_DEMO': {
       const teams = state.show.paths.map((p) => p.robot);
       return teams.length > 7 ? state : commitShow(state, createDemoShow(teams), { selectedWaypoint: null });
@@ -616,6 +633,7 @@ export function usePathEditor(
       applyFormation: (kind: FormationKind, durationS = 60) => dispatch({ type: 'APPLY_FORMATION', kind, durationS }),
       smoothAll: fire('SMOOTH_ALL'),
       toggleObstacle: (xM: number, yM: number) => dispatch({ type: 'TOGGLE_OBSTACLE', xM, yM }),
+      setObstacles: (obstacles: StageObstacle[]) => dispatch({ type: 'SET_OBSTACLES', obstacles }),
       loadDemo: fire('LOAD_DEMO'),
       syncRobots: (teams: RobotId[]) => dispatch({ type: 'SYNC_ROBOTS', teams }),
       importRobotPath: (path: RobotShowPath) => dispatch({ type: 'IMPORT_ROBOT_PATH', path }),

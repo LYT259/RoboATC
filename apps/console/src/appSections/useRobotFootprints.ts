@@ -93,6 +93,7 @@ export interface RobotFootprintsApi {
   footprintsByRobot: Map<number, RobotFootprint>;
   footprintMetaByRobot: Map<number, DiagRobotFootprintEntry>;
   recordImportedFootprint: (imported: ImportedExternalPath) => void;
+  setRobotFootprint: (team: number, footprint: RobotFootprint) => void;
 }
 
 export function useRobotFootprints(): RobotFootprintsApi {
@@ -133,5 +134,41 @@ export function useRobotFootprints(): RobotFootprintsApi {
     });
   }, []);
 
-  return { footprintsByRobot, footprintMetaByRobot, recordImportedFootprint };
+  const setRobotFootprint = useCallback((team: number, footprint: RobotFootprint): void => {
+    if (!Number.isInteger(team) || team < 1 || team > 99999) return;
+    if (!Number.isFinite(footprint.lengthM) || !Number.isFinite(footprint.widthM)) return;
+    const clamped: RobotFootprint = {
+      lengthM: Math.round(Math.min(3.0, Math.max(0.15, footprint.lengthM)) * 100) / 100,
+      widthM: Math.round(Math.min(3.0, Math.max(0.15, footprint.widthM)) * 100) / 100,
+    };
+    setFootprintsByRobot((prev) => {
+      const next = new Map(prev);
+      next.set(team, clamped);
+      const obj: Record<string, RobotFootprint> = {};
+      for (const [k, v] of next.entries()) obj[String(k)] = v;
+      persistedSet(FOOTPRINTS_STORAGE_KEY, JSON.stringify(obj));
+      return next;
+    });
+    setFootprintMetaByRobot((prev) => {
+      const next = new Map(prev);
+      const existing = prev.get(team);
+      next.set(team, {
+        robot: team,
+        lengthM: clamped.lengthM,
+        widthM: clamped.widthM,
+        bumperOffsetM: existing?.bumperOffsetM ?? null,
+        source: 'robot-profile',
+        sourceDetail: 'manual-override',
+        holonomic: existing?.holonomic ?? null,
+        massKg: existing?.massKg ?? null,
+        maxDriveSpeedMps: existing?.maxDriveSpeedMps ?? null,
+      });
+      const obj: Record<string, DiagRobotFootprintEntry> = {};
+      for (const [k, v] of next.entries()) obj[String(k)] = v;
+      persistedSet(FOOTPRINT_META_STORAGE_KEY, JSON.stringify(obj));
+      return next;
+    });
+  }, []);
+
+  return { footprintsByRobot, footprintMetaByRobot, recordImportedFootprint, setRobotFootprint };
 }

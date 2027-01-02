@@ -68,10 +68,9 @@ ok('报告含标题', md.includes('# RoboATC 演后复盘报告'));
 ok('报告含事件流', md.includes('- ') && /start|ended/.test(md));
 ok('报告含电池表', md.includes('| 机器人 | 最低电压 | 结束电压 |'));
 
-// ---- 3. 遥测数值表 ----
-await page.getByRole('button', { name: '开演检查' }).click();
-// 数值表在「诊断」折叠块里——先展开 details 再断言
-await page.locator('.diagnostic-details summary', { hasText: '诊断详情' }).click();
+// ---- 3. 遥测数值表（Wave 2 Phase B：收拢至「机器 → 链路与诊断」子页签） ----
+await page.locator('[data-testid="nav-robots"]').click();
+await page.locator('[data-testid="robots-tab-diag"]').click();
 await page.locator('.telemetry-table').waitFor();
 const rows = await page.locator('.telemetry-table tbody tr').count();
 ok(`数值表 ${rows} 行`, rows === 6);

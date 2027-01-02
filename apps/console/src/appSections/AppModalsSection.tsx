@@ -1,20 +1,25 @@
 /**
- * AppModalsSection —— 应用弹窗集合与顶层浮层/AI 侧栏零行为变更抽离切片（路线 4 · 第二轮抽离）。
+ * AppModalsSection —— 应用弹窗集合与顶层浮层/AI 侧栏切片（Wave 2 · Phase B）。
  *
- * 严格保持原 DOM 归属层级：
- *  - `WorkspaceModalsSection` 位于 `.app-col` 内（安全阶梯确认、解除干测试仪式、文件连接弹窗、诊断包导出弹窗、首启引导）；
- *  - `AppOverlaysSection` 位于 `<main className="app">` 直接子层（AI 暗发布侧栏、`Preferences`、`FieldMapDialog`）。
+ * 严格保持原 DOM 归属层级，全部低频弹窗与侧栏按需懒加载：
+ *  - `WorkspaceModalsSection` 位于 `.app-col` 内（安全阶梯确认、解除干测试仪式、文件连接弹窗、诊断包导出弹窗、非阻塞排练笔记弹层、首启引导）；
+ *  - `AppOverlaysSection` 位于 `<main className="app">` 直接子层（AI 暗发布侧栏、`PreferencesLazy`、`FieldMapDialogLazy`）。
  */
 import { lazy, Suspense } from 'react';
 import type { WorkspacePage } from '../Workspace';
 import type { RobotState } from '../useRobots';
 import type { FieldMapApi } from '../useFieldMap';
 import { LADDER_SCALE, type LadderLevel } from '../useLadder';
-import { LadderCeremony } from '../LadderCeremony';
-import { FirstRunGuide } from '../FirstRunGuide';
+import { formatRobotLabel } from '../robotLabel';
 import { PreferencesLazy } from '../PreferencesLazy';
 import type { Strings } from '../ui-strings';
 
+const LadderCeremonyLazy = lazy(() =>
+  import('../LadderCeremony').then((m) => ({ default: m.LadderCeremony })),
+);
+const FirstRunGuideLazy = lazy(() =>
+  import('../FirstRunGuide').then((m) => ({ default: m.FirstRunGuide })),
+);
 const AiPanelLazy = lazy(() =>
   import('../AiPanel').then((m) => ({ default: m.AiPanel })),
 );
@@ -39,6 +44,12 @@ export interface WorkspaceModalsSectionProps {
   diagMsg: string | null;
   onExportDiag: () => void;
   onCloseDiag: () => void;
+  noteOpen?: boolean;
+  noteDraft?: string;
+  noteTimeS?: number;
+  onNoteDraftChange?: (text: string) => void;
+  onSubmitNote?: () => void;
+  onCloseNote?: () => void;
   firstRun: boolean;
   onCloseFirstRun: () => void;
 }
@@ -60,6 +71,12 @@ export function WorkspaceModalsSection({
   diagMsg,
   onExportDiag,
   onCloseDiag,
+  noteOpen = false,
+  noteDraft = '',
+  noteTimeS = 0,
+  onNoteDraftChange,
+  onSubmitNote,
+  onCloseNote,
   firstRun,
   onCloseFirstRun,
 }: WorkspaceModalsSectionProps): JSX.Element {
@@ -71,15 +88,19 @@ export function WorkspaceModalsSection({
             <h2>{S.ladConfirmTitle}</h2>
             <p className="prefs-hint">{S.ladConfirmBody(ladderConfirm, Math.round(LADDER_SCALE[ladderConfirm] * 100))}</p>
             <div className="prefs-options">
-              <button className="show-start" onClick={() => { onConfirmLadderUp(ladderConfirm); onCloseLadderConfirm(); }}>
+              <button type="button" className="show-start" onClick={() => { onConfirmLadderUp(ladderConfirm); onCloseLadderConfirm(); }}>
                 {S.ladConfirmYes}
               </button>
-              <button onClick={onCloseLadderConfirm}>{S.ladConfirmNo}</button>
+              <button type="button" onClick={onCloseLadderConfirm}>{S.ladConfirmNo}</button>
             </div>
           </div>
         </div>
       )}
-      {ceremonyOpen && <LadderCeremony onDone={onCloseCeremony} />}
+      {ceremonyOpen && (
+        <Suspense fallback={null}>
+          <LadderCeremonyLazy onDone={onCloseCeremony} />
+        </Suspense>
+      )}
       {connectOpen && (
         <div className="prefs-overlay" onClick={onCloseConnect}>
           <div className="prefs-card" role="dialog" aria-modal="true" aria-label={S.mcTitle} onClick={(e) => e.stopPropagation()}>
@@ -89,17 +110,17 @@ export function WorkspaceModalsSection({
               {robots.map((r, i) => (
                 <div key={r.robot} className="mc-robot-row">
                   <span className={`dot robot-dot-${(i % 6) + 1}`} data-on={r.live} />
-                  <span className="mc-robot-name">{String(r.robot % 100).padStart(2, '0')}</span>
-                  <span className="mc-robot-state">{r.live ? (r.linked ? 'DS' : 'NT') : '离线'}</span>
+                  <span className="mc-robot-name">{formatRobotLabel(r.robot)}</span>
+                  <span className="mc-robot-state">{r.live ? (r.linked ? 'DS' : 'NT') : S.mcOffline}</span>
                   {r.hardware && <span className="mc-robot-hw">{r.hardware.rioModel}</span>}
                 </div>
               ))}
             </div>
             <div className="prefs-options">
-              <button className="show-start" onClick={() => { onNavigate('robots'); onCloseConnect(); }}>
+              <button type="button" className="show-start" onClick={() => { onNavigate('robots'); onCloseConnect(); }}>
                 {S.mcManage}
               </button>
-              <button onClick={onCloseConnect}>{S.mcCancel}</button>
+              <button type="button" onClick={onCloseConnect}>{S.mcCancel}</button>
             </div>
           </div>
         </div>
@@ -119,13 +140,54 @@ export function WorkspaceModalsSection({
             <p className="prefs-hint dim">{S.dgScope}</p>
             {diagMsg && <p className={`prefs-hint ${diagMsg === S.dgDone ? 'stat-ok' : 'stat-bad'}`}>{diagMsg}</p>}
             <div className="prefs-options">
-              <button className="show-start" onClick={onExportDiag}>{S.dgExport}</button>
-              <button onClick={onCloseDiag}>{S.dgCancel}</button>
+              <button type="button" className="show-start" onClick={onExportDiag}>{S.dgExport}</button>
+              <button type="button" onClick={onCloseDiag}>{S.dgCancel}</button>
             </div>
           </div>
         </div>
       )}
-      {firstRun && <FirstRunGuide onClose={onCloseFirstRun} />}
+      {noteOpen && onCloseNote && (
+        <div className="prefs-overlay" data-testid="rehearsal-note-overlay" onClick={onCloseNote}>
+          <div
+            className="prefs-card note-popover-card"
+            role="dialog"
+            aria-modal="true"
+            aria-label={S.notePrompt}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h2>{S.notePrompt} ({noteTimeS.toFixed(1)}s)</h2>
+            <input
+              type="text"
+              className="note-popover-input"
+              data-testid="rehearsal-note-input"
+              autoFocus
+              value={noteDraft}
+              placeholder={S.notePlaceholder}
+              onChange={(e) => onNoteDraftChange?.(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  onSubmitNote?.();
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  onCloseNote();
+                }
+              }}
+            />
+            <div className="prefs-options">
+              <button type="button" className="show-start" data-testid="rehearsal-note-save" onClick={onSubmitNote}>
+                {S.noteSave}
+              </button>
+              <button type="button" onClick={onCloseNote}>{S.dgCancel}</button>
+            </div>
+          </div>
+        </div>
+      )}
+      {firstRun && (
+        <Suspense fallback={null}>
+          <FirstRunGuideLazy onClose={onCloseFirstRun} />
+        </Suspense>
+      )}
     </>
   );
 }
@@ -186,8 +248,7 @@ export function AppOverlaysSection({
 }: AppOverlaysSectionProps): JSX.Element {
   return (
     <>
-      {/* AI 侧栏（2026-08-30 重做:入口纯图标;顶边拖拽把手可上下调整对话区高度,高度记忆）
-          2026-09-23 用户指令:界面入口整体撤下（aiFeature 开关）——抽屉与 AiPanel 代码原样保留 */}
+      {/* AI 侧栏（默认通过 aiFeature 开关关闭，代码原样按需懒加载保留） */}
       {aiUiOnStage && aiOpen && (
         <aside
           className="ai-drawer"

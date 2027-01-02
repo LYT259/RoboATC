@@ -38,10 +38,16 @@
   --c5-soft: rgba(121, 192, 255, 0.2);
   --grid-minor: #26262a;
   --grid-major: #414147;
-  /* Apple 风格精修 token（批次七）:分段控件轨道/选中胶囊、强调色按下态 */
+  /* Apple 风格精修 token（批次七）:分段控件轨道/选中胶囊、强调色按下态、层次阴影与次级灰 */
   --seg-track: #2c2c2f;
   --seg-on: #5a5a5f;
   --accent-press: #4a83df;
+  --text-muted: #a6a6ac;
+  --scrim-soft: rgba(0, 0, 0, 0.22);
+  --shadow-xs: 0 1px 2.5px rgba(0, 0, 0, 0.18);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.24);
+  --shadow-lg: 0 24px 70px rgba(0, 0, 0, 0.38);
+  --hairline: rgba(255, 255, 255, 0.08);
 }
 
 [data-theme='light'] {
@@ -86,6 +92,12 @@
   --seg-track: #e2e2e8;
   --seg-on: #ffffff;
   --accent-press: #0055b8;
+  --text-muted: #58585d;
+  --scrim-soft: rgba(0, 0, 0, 0.08);
+  --shadow-xs: 0 1px 3px rgba(0, 0, 0, 0.14);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.12);
+  --shadow-lg: 0 24px 70px rgba(0, 0, 0, 0.14);
+  --hairline: rgba(0, 0, 0, 0.08);
 }
 
 :root {
@@ -172,7 +184,7 @@ body {
 .rail-btn:hover { background: var(--bg-hover); color: var(--text); }
 
 /* macOS 工具栏选中:系统强调色圆角填充 + 白图标(HIG) */
-.rail-btn.on { background: var(--accent); color: #fff; }
+.rail-btn.on { background: var(--accent); color: var(--accent-contrast); }
 
 .rail-btn:disabled { opacity: 0.35; }
 
@@ -1180,7 +1192,7 @@ button:disabled {
   background: var(--seg-on);
   color: var(--text);
   font-weight: 600;
-  box-shadow: 0 1px 2.5px rgba(0, 0, 0, 0.18), 0 0 0 0.5px var(--border-strong);
+  box-shadow: var(--shadow-xs), 0 0 0 0.5px var(--border-strong);
 }
 
 /* 仿真预演：幽灵机器人 + 时间轴走针（纯展示层——不拦截指针,否则盖住航点/朝向拖柄） */
@@ -1305,7 +1317,7 @@ button:disabled {
   color: var(--text);
   font-weight: 600;
   border-color: transparent;
-  box-shadow: 0 1px 2.5px rgba(0, 0, 0, 0.18), 0 0 0 0.5px var(--border-strong);
+  box-shadow: var(--shadow-xs), 0 0 0 0.5px var(--border-strong);
 }
 
 .cam-follow-select {
@@ -1382,8 +1394,8 @@ li.pf-warn { background: var(--warn-soft); }
 }
 
 .preflight-gate-banner.is-ready {
-  border-color: var(--ok-border, rgba(62, 232, 158, 0.45));
-  background: var(--ok-soft, rgba(62, 232, 158, 0.12));
+  border-color: var(--ok-border);
+  background: var(--ok-soft);
   color: var(--ok);
 }
 
@@ -1416,7 +1428,7 @@ li.pf-warn { background: var(--warn-soft); }
 }
 
 .perim-panel.state-passed {
-  border-color: var(--ok-border, rgba(62, 232, 158, 0.45));
+  border-color: var(--ok-border);
 }
 
 .perim-head {
@@ -1455,8 +1467,8 @@ li.pf-warn { background: var(--warn-soft); }
 
 .perim-gate-chip.ready {
   color: var(--ok);
-  background: var(--ok-soft, rgba(62, 232, 158, 0.14));
-  border-color: var(--ok-border, rgba(62, 232, 158, 0.45));
+  background: var(--ok-soft);
+  border-color: var(--ok-border);
 }
 
 .perim-controls {
@@ -1467,8 +1479,8 @@ li.pf-warn { background: var(--warn-soft); }
 }
 
 .perim-btn-start {
-  background: var(--accent, #2f81f7);
-  color: #fff;
+  background: var(--accent);
+  color: var(--accent-contrast);
   border-color: transparent;
   font-weight: 600;
 }
@@ -1518,7 +1530,7 @@ li.pf-warn { background: var(--warn-soft); }
 }
 
 .perim-fill-running {
-  background: var(--accent, #2f81f7) !important;
+  background: var(--accent) !important;
 }
 
 .perim-failure-box {
@@ -1543,7 +1555,7 @@ li.pf-warn { background: var(--warn-soft); }
   font-size: 10.5px;
   padding: 1px 5px;
   border-radius: 4px;
-  background: rgba(0, 0, 0, 0.22);
+  background: var(--scrim-soft);
   margin-inline-end: 6px;
 }
 
@@ -1575,7 +1587,7 @@ li.pf-warn { background: var(--warn-soft); }
 }
 
 .perim-robot-row.st-passed {
-  border-color: var(--ok-border, rgba(62, 232, 158, 0.4));
+  border-color: var(--ok-border);
 }
 
 .perim-robot-top {
@@ -1843,15 +1855,22 @@ g.editor-corridor-toggle:hover .editor-corridor-btn-text {
   cursor: help;
 }
 
-/* 机器人名牌（§10.16:✓ + 名字,颜色贯穿） */
+/* 机器人名牌（§10.16:✓ + 名字,颜色贯穿;显式 stroke: none 杜绝继承 .robot-N 导致米单位 1m 粗描边炸裂） */
+.robot-nameplate text {
+  stroke: none;
+  stroke-width: 0;
+}
+
 .robot-nameplate .np-check {
   font-size: 0.2px;
   font-weight: 700;
+  stroke: none;
 }
 
 .robot-nameplate .np-name {
   font-size: 0.26px;
   font-weight: 700;
+  stroke: none;
 }
 
 .np-1 .np-name { fill: var(--bad); }
@@ -2100,7 +2119,7 @@ g.editor-corridor-toggle:hover .editor-corridor-btn-text {
   background: var(--bg-panel);
   border: 1px solid var(--border);
   border-radius: 10px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+  box-shadow: var(--shadow-md);
 }
 
 .ai-menu-up {
@@ -2210,7 +2229,7 @@ g.editor-corridor-toggle:hover .editor-corridor-btn-text {
   align-items: center;
   justify-content: center;
   background: var(--accent);
-  color: #fff;
+  color: var(--accent-contrast);
 }
 
 .ai-send:hover:not(:disabled) { filter: brightness(1.08); }
@@ -2683,12 +2702,12 @@ g.editor-corridor-toggle:hover .editor-corridor-btn-text {
   background: var(--seg-on);
   color: var(--text);
   font-weight: 600;
-  box-shadow: 0 1px 2.5px rgba(0, 0, 0, 0.18), 0 0 0 0.5px var(--border-strong);
+  box-shadow: var(--shadow-xs), 0 0 0 0.5px var(--border-strong);
 }
 
-/* 浅色下白胶囊易融背景——阴影加深一档并补 0.5px 边线(Apple light segmented 实态) */
+/* 浅色下白胶囊易融背景——使用语义阴影与细边线 token */
 [data-theme='light'] .seg button.on {
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.16), 0 0 0 0.5px rgba(0, 0, 0, 0.08);
+  box-shadow: var(--shadow-xs), 0 0 0 0.5px var(--hairline);
 }
 
 /* 徽章去胶囊化:色点 + 纯文本 */
@@ -2839,34 +2858,30 @@ header .badge {
   padding: 3px 8px;
 }
 
-/* ===== Apple 浅色精修(2026-09-06 全视图审计)===== */
+/* ===== Apple 浅色精修(全量收口至 ADR-0022 语义 token)===== */
 [data-theme='light'] .hint,
 [data-theme='light'] .prefs-hint {
-  color: #58585d; /* 比浅色 text-dim 深一档——审计发现提示文字发灰难读 */
+  color: var(--text-muted);
 }
 
-/* 浅色画布尺寸标注:底色上的灰字加深(审计:接近隐形) */
 [data-theme='light'] .grid-label {
-  fill: #58585d;
+  fill: var(--text-muted);
 }
 
-/* 浅色浮层:白面板+更柔的大阴影(Apple sheet 质感) */
 [data-theme='light'] .prefs-card {
-  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.14), 0 0 0 0.5px rgba(0, 0, 0, 0.06);
+  box-shadow: var(--shadow-lg), 0 0 0 0.5px var(--hairline);
 }
 
 [data-theme='light'] .ai-menu {
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12), 0 0 0 0.5px rgba(0, 0, 0, 0.05);
+  box-shadow: var(--shadow-md), 0 0 0 0.5px var(--hairline);
 }
 
-/* 浅色选中导航/工具按钮:蓝填充上的白图标保持;未选中图标略加深 */
 [data-theme='light'] .rail-btn {
-  color: #58585d;
+  color: var(--text-muted);
 }
 
-/* 浅色时间线泳道文字/刻度(继承 text-dim 已可,保险加深一档) */
 [data-theme='light'] .timeline-label {
-  fill: #58585d;
+  fill: var(--text-muted);
 }
 
 /* ===== 深色精修(2026-09-06 全视图审计)===== */

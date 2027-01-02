@@ -5,22 +5,30 @@
  *  1. 脱离 `OscOutputPanel`（`checks` 页）生命周期独立常驻：从「开演检查」切至「现场演控」开演，
  *     OSC WebSocket 桥接、时间码调度器、卡点去重与急停锁存全时段不断流；
  *  2. `useSyncExternalStore` 友好：暴露稳定 `subscribe` / `getSnapshot` 与 `useOscServiceSnapshot`；
- *  3. **懒加载防主包膨胀**：仅以 `import type` 引用 `@roboatc/field-model` 类型，运行时按需
- *     `await import('@roboatc/field-model')` 加载 `OscTimecodeScheduler` 与编解码器；
+ *  3. **零混合导入告警**：静态复用主包已加载的 `@roboatc/field-model` 导出，同时保留异步
+ *     `ensureLoaded()` 契约，避免 Vite 混合动静导入告警并保持 `OscTimecodeScheduler` 延迟实例化；
  *  4. **急停 Fail-Closed**：急停触发不等待懒模块或桥接握手，立即同步锁存本地状态、下发桥接
  *     `{ type: 'estop' }`（若已连）并回调全局急停；锁存解除强制 `confirmed: true` 且禁止上游仍急停时放行。
  */
 import { useSyncExternalStore } from 'react';
-import type {
-  AudioTrack,
-  OscCueDescriptor,
-  OscMessage,
-  OscSchedulerSnapshot,
-  OscShowState,
-  OscTargetConfig,
-  OscTargetPreset,
+import {
   OscTimecodeScheduler,
-  VideoTrackConfig,
+  OSC_TARGET_PRESETS,
+  audioCuesToOscCues,
+  videoCuesToOscCues,
+  buildOscCueMessage,
+  buildQlabCueStartMessage,
+  encodeOscMessage,
+  formatOscMessageSummary,
+  validateOscTargetConfig,
+  type AudioTrack,
+  type OscCueDescriptor,
+  type OscMessage,
+  type OscSchedulerSnapshot,
+  type OscShowState,
+  type OscTargetConfig,
+  type OscTargetPreset,
+  type VideoTrackConfig,
 } from '@roboatc/field-model';
 
 const MAX_MONITOR_ENTRIES = 80;
@@ -102,18 +110,29 @@ export interface OscServiceSnapshot {
   lastShowState: OscShowState;
 }
 
-type FieldModelOscModule = Pick<
-  typeof import('@roboatc/field-model'),
-  | 'OscTimecodeScheduler'
-  | 'OSC_TARGET_PRESETS'
-  | 'audioCuesToOscCues'
-  | 'videoCuesToOscCues'
-  | 'buildOscCueMessage'
-  | 'buildQlabCueStartMessage'
-  | 'encodeOscMessage'
-  | 'formatOscMessageSummary'
-  | 'validateOscTargetConfig'
->;
+type FieldModelOscModule = {
+  OscTimecodeScheduler: typeof OscTimecodeScheduler;
+  OSC_TARGET_PRESETS: typeof OSC_TARGET_PRESETS;
+  audioCuesToOscCues: typeof audioCuesToOscCues;
+  videoCuesToOscCues: typeof videoCuesToOscCues;
+  buildOscCueMessage: typeof buildOscCueMessage;
+  buildQlabCueStartMessage: typeof buildQlabCueStartMessage;
+  encodeOscMessage: typeof encodeOscMessage;
+  formatOscMessageSummary: typeof formatOscMessageSummary;
+  validateOscTargetConfig: typeof validateOscTargetConfig;
+};
+
+const FIELD_MODEL_OSC_MODULE: FieldModelOscModule = {
+  OscTimecodeScheduler,
+  OSC_TARGET_PRESETS,
+  audioCuesToOscCues,
+  videoCuesToOscCues,
+  buildOscCueMessage,
+  buildQlabCueStartMessage,
+  encodeOscMessage,
+  formatOscMessageSummary,
+  validateOscTargetConfig,
+};
 
 const WS_OPEN = 1;
 
@@ -249,53 +268,30 @@ export class OscRuntimeService {
 
   public readonly getSnapshot = (): OscServiceSnapshot => this.snapshotCache;
 
-  /** 按需懒加载 `@roboatc/field-model` OSC 调度器（并发安全，失败清零可重试） */
+  /** 按需初始化 `@roboatc/field-model` OSC 调度器（并发安全，零 Vite 混合静态/动态导入告警） */
   public async ensureLoaded(): Promise<FieldModelOscModule> {
     if (this.disposed) throw new Error('OscRuntimeService has been disposed');
     if (this.mod) return this.mod;
     if (!this.modPromise) {
-      this.modPromise = import('@roboatc/field-model')
-        .then(
-          ({
-            OscTimecodeScheduler,
-            OSC_TARGET_PRESETS,
-            audioCuesToOscCues,
-            videoCuesToOscCues,
-            buildOscCueMessage,
-            buildQlabCueStartMessage,
-            encodeOscMessage,
-            formatOscMessageSummary,
-            validateOscTargetConfig,
-          }) => {
-            if (this.disposed) throw new Error('OscRuntimeService has been disposed');
-            const loaded: FieldModelOscModule = {
-              OscTimecodeScheduler,
-              OSC_TARGET_PRESETS,
-              audioCuesToOscCues,
-              videoCuesToOscCues,
-              buildOscCueMessage,
-              buildQlabCueStartMessage,
-              encodeOscMessage,
-              formatOscMessageSummary,
-              validateOscTargetConfig,
-            };
-            this.mod = loaded;
-            if (!this.scheduler) {
-              this.scheduler = new OscTimecodeScheduler({
-                preset: this.target.preset,
-                fps: this.target.fps,
-                timecodeHz: this.target.timecodeHz,
-                useBundles: this.target.useBundles,
-                qlabWorkspaceId: this.target.qlabWorkspaceId || undefined,
-              });
-              if (this.estopLatched) {
-                this.scheduler.latchExternalEstop();
-              }
+      this.modPromise = Promise.resolve(FIELD_MODEL_OSC_MODULE)
+        .then((loaded) => {
+          if (this.disposed) throw new Error('OscRuntimeService has been disposed');
+          this.mod = loaded;
+          if (!this.scheduler) {
+            this.scheduler = new OscTimecodeScheduler({
+              preset: this.target.preset,
+              fps: this.target.fps,
+              timecodeHz: this.target.timecodeHz,
+              useBundles: this.target.useBundles,
+              qlabWorkspaceId: this.target.qlabWorkspaceId || undefined,
+            });
+            if (this.estopLatched) {
+              this.scheduler.latchExternalEstop();
             }
-            this.emit();
-            return loaded;
-          },
-        )
+          }
+          this.emit();
+          return loaded;
+        })
         .catch((err) => {
           this.modPromise = null;
           throw err;

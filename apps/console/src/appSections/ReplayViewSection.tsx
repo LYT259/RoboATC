@@ -1,17 +1,23 @@
 /**
- * ReplayViewSection —— 录播导出页、回放进度条与底栏回放走带零行为变更抽离视图切片（路线 4 · Wave 1）。
+ * ReplayViewSection —— ⑥「录制与复盘」空态双栏与活跃回放常驻底栏（Wave 2 · Phase B）。
  *
- * 拆分为三个零多余外层容器的纯展示切片，100% 保持原 `App.tsx` 的 DOM 结构、className、
- * 无障碍属性与 CSS 子选择器兼容：
- *  - `RecordingsOverviewSection`：未加载录像时的「演出复盘」导入/导出总览页；
- *  - `ReplayBarSection`：回放激活时的进度滑块、安全间距违例标记、打点笔记与事件条，
- *    预留 `mediaSyncSlot` 供路线 3 `ReplayMediaBar` 在 Wave 2 零冲突挂载；
- *  - `ReplayTransportControls`：底栏 `.session-transport` 内的回放播放/单步/倍速/对比场控件。
+ *  - `RecordingsOverviewSection`：左栏（回放打开支持 `.jsonl`/`.wpilog` + 导出套件）| 右栏（`RobotLogPullPanelLazy` `embedded`）；
+ *  - `ReplayBarSection`：在活跃回放一屏 Flex 列中 `flex: 0 0 auto` 固定贴底，确保 `1440×900` 与 `1100×820` 进度条 100% 可见、0 竖滚；
+ *  - `ReplayTransportControls`：底栏 `.session-transport` 回放播放/步进/倍速/对比场控件。
  */
 import { useRef, type ReactNode } from 'react';
 import { ReplayIcon } from '../NavIcons';
 import type { ReplayControl, ReplayData, ReplaySpeed } from '../useReplay';
 import type { Strings } from '../ui-strings';
+
+function NoteGlyphIcon(): JSX.Element {
+  return (
+    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" />
+      <path d="M14 3v6h6M8 13h8M8 17h5" />
+    </svg>
+  );
+}
 
 export interface RecordingsOverviewSectionProps {
   S: Strings;
@@ -28,11 +34,8 @@ export interface RecordingsOverviewSectionProps {
   onOpenDiagnostics: () => void;
   onExportWpilog: () => void;
   onOpenSavedWpilog: (path: string) => void;
-  /** Wave 2 扩展槽位：额外导出动作按钮 */
   extraExportsSlot?: ReactNode;
-  /** Wave 2 扩展槽位：roboRIO `.wpilog` 日志一键拉取面板（供路线 2 零冲突懒挂载） */
   rioLogPullSlot?: ReactNode;
-  /** Wave 2 扩展槽位：复盘页下方扩展诊断或媒体区 */
   extraSectionSlot?: ReactNode;
 }
 
@@ -57,54 +60,61 @@ export function RecordingsOverviewSection({
 }: RecordingsOverviewSectionProps): JSX.Element {
   return (
     <section className="recordings-page">
-      <div className="recordings-intro">
-        <ReplayIcon />
-        <h2>{lineCount ? S.wsExports : S.wsNoRecording}</h2>
-        <p>{S.wsRecordingHint}</p>
-        <button className="show-start" disabled={showRunning} onClick={onOpenReplayFile}>
-          {S.replayLog}
-        </button>
-      </div>
-      <div className="recording-exports">
-        {lineCount > 0 && !recording && (
-          <>
-            <button onClick={onExportJsonl}>{S.exportLog}</button>
-            <button onClick={onExportCsv} title={S.tCsvTip}>
-              {S.exportCsv}
+      <div className="recordings-grid">
+        <div className="recordings-col-main">
+          <div className="recordings-intro">
+            <ReplayIcon />
+            <h2>{lineCount ? S.wsExports : S.wsNoRecording}</h2>
+            <p>{S.wsRecordingHint}</p>
+            <p className="recordings-format-hint">{S.replayOpenWpilogHint}</p>
+            <button type="button" className="show-start" disabled={showRunning} onClick={onOpenReplayFile}>
+              {S.replayLog}
             </button>
-          </>
-        )}
-        {!recording && (
-          <>
-            <button onClick={onExportReport} title={S.tReportTip}>
-              {S.exportReport}
-            </button>
-            <button onClick={onOpenDiagnostics} title={S.dgTip}>
-              {S.dgButton}
-            </button>
-          </>
-        )}
-        {lineCount > 0 && !recording && (
-          <>
-            <button onClick={onExportWpilog} title={S.tWpilogHint}>
-              {S.exportWpilog}
-            </button>
-            {savedWpilog && isTauri && (
-              <button title={S.tOpenAsTip} onClick={() => onOpenSavedWpilog(savedWpilog)}>
-                {S.tOpenAs}
-              </button>
+          </div>
+          <div className="recording-exports">
+            {lineCount > 0 && !recording && (
+              <>
+                <button type="button" onClick={onExportJsonl}>{S.exportLog}</button>
+                <button type="button" onClick={onExportCsv} title={S.tCsvTip}>
+                  {S.exportCsv}
+                </button>
+              </>
             )}
-          </>
-        )}
-        {extraExportsSlot}
+            {!recording && (
+              <>
+                <button type="button" onClick={onExportReport} title={S.tReportTip}>
+                  {S.exportReport}
+                </button>
+                <button type="button" onClick={onOpenDiagnostics} title={S.dgTip}>
+                  {S.dgButton}
+                </button>
+              </>
+            )}
+            {lineCount > 0 && !recording && (
+              <>
+                <button type="button" onClick={onExportWpilog} title={S.tWpilogHint}>
+                  {S.exportWpilog}
+                </button>
+                {savedWpilog && isTauri && (
+                  <button type="button" title={S.tOpenAsTip} onClick={() => onOpenSavedWpilog(savedWpilog)}>
+                    {S.tOpenAs}
+                  </button>
+                )}
+              </>
+            )}
+            {extraExportsSlot}
+          </div>
+          {parseError && (
+            <p className="stat-bad" role="alert">
+              {S.hintParseFail(parseError)}
+            </p>
+          )}
+        </div>
+        <div className="recordings-col-side">
+          {rioLogPullSlot}
+        </div>
       </div>
-      {rioLogPullSlot}
       {extraSectionSlot}
-      {parseError && (
-        <p className="stat-bad" role="alert">
-          {S.hintParseFail(parseError)}
-        </p>
-      )}
     </section>
   );
 }
@@ -113,9 +123,7 @@ export interface ReplayBarSectionProps {
   S: Strings;
   replayData: ReplayData;
   replay: ReplayControl;
-  /** Wave 2 扩展槽位：紧随 `.replay-bar` 之后（供路线 3 `ReplayMediaBar` 音视频锁相复盘挂载） */
   mediaSyncSlot?: ReactNode;
-  /** Wave 2 扩展槽位：紧随音视频同步条之后（供路线 2/3 复盘诊断卡片挂载） */
   afterReplayBarSlot?: ReactNode;
 }
 
@@ -137,7 +145,7 @@ export function ReplayBarSection({
   const safeDurationMs = Math.max(replayData.durationMs, 1);
 
   return (
-    <>
+    <div className="replay-dock">
       <div className="replay-bar">
         <div className="replay-stats">
           <span className={replayData.stats.minSeparationM < 1.05 ? 'stat-bad' : 'stat-ok'}>
@@ -165,16 +173,15 @@ export function ReplayBarSection({
           step={50}
           value={replay.cursorMs}
           onChange={(e) => replay.seek(Number(e.target.value))}
-          style={{ width: '60%' }}
+          className="replay-range"
         />
-        {/* 间距超阈值时段（红色标记条,叠加在进度条上） */}
         <span className="replay-breaches">
           {replayData.stats.separationBreaches.map(([start, end], i) => (
             <span
               key={i}
               className="breach-mark"
               style={{
-                left: `${((start * 1000) / safeDurationMs) * 100}%`,
+                insetInlineStart: `${((start * 1000) / safeDurationMs) * 100}%`,
                 width: `${Math.max(0.5, (((end - start) * 1000) / safeDurationMs) * 100)}%`,
               }}
               title={S.replayBreachRange(start, end)}
@@ -186,7 +193,7 @@ export function ReplayBarSection({
             className="replay-notes"
             title={replay.notes.map((n) => `${(n.tShowUs / 1e6).toFixed(1)}s ${n.text}`).join('\n')}
           >
-            📝 {replay.notes.length}
+            <NoteGlyphIcon /> {replay.notes.length}
           </span>
         )}
         <span className="replay-events">
@@ -199,14 +206,13 @@ export function ReplayBarSection({
       </div>
       {mediaSyncSlot}
       {afterReplayBarSlot}
-    </>
+    </div>
   );
 }
 
 export interface ReplayTransportControlsProps {
   S: Strings;
   replay: ReplayControl;
-  /** Wave 2 扩展槽位：追加到回放走带栏的自定义控制项 */
   extraControlsSlot?: ReactNode;
 }
 
@@ -221,19 +227,20 @@ export function ReplayTransportControls({
 
   return (
     <>
-      <button onClick={() => replay.setPlaying(!replay.playing)}>
+      <button type="button" onClick={() => replay.setPlaying(!replay.playing)}>
         {replay.playing ? S.pauseReplay : S.playReplay}
       </button>
-      <button title={S.rpStepBack} onClick={() => replay.stepBy(-100)}>
+      <button type="button" title={S.rpStepBack} onClick={() => replay.stepBy(-100)}>
         ⏮
       </button>
-      <button title={S.rpStepFwd} onClick={() => replay.stepBy(100)}>
+      <button type="button" title={S.rpStepFwd} onClick={() => replay.stepBy(100)}>
         ⏭
       </button>
       <span className="replay-speed" role="group" aria-label={S.rpSpeed}>
         {REPLAY_SPEEDS.map((s) => (
           <button
             key={s}
+            type="button"
             className={replay.speed === s ? 'active' : ''}
             onClick={() => replay.setSpeed(s)}
           >
@@ -242,11 +249,11 @@ export function ReplayTransportControls({
         ))}
       </span>
       {replay.compare ? (
-        <button title={S.rpCompareClear} onClick={() => replay.clearCompare()}>
+        <button type="button" title={S.rpCompareClear} onClick={() => replay.clearCompare()}>
           ⇄ {S.rpCompareOn}
         </button>
       ) : (
-        <button title={S.rpCompare} onClick={() => compareInputRef.current?.click()}>
+        <button type="button" title={S.rpCompare} onClick={() => compareInputRef.current?.click()}>
           ⇄ {S.rpCompare}
         </button>
       )}
@@ -268,7 +275,7 @@ export function ReplayTransportControls({
         }}
       />
       {extraControlsSlot}
-      <button onClick={() => replay.close()}>{S.exitReplay}</button>
+      <button type="button" onClick={() => replay.close()}>{S.exitReplay}</button>
     </>
   );
 }

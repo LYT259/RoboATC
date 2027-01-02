@@ -1,10 +1,7 @@
 /**
- * exportHelpers —— 演出日志与复盘报告浏览器侧纯导出辅助（路线 4 · 第二轮抽离）。
- *
- * 100% 保持原 `App.tsx` 导出文件命名、格式与延迟吊销 Blob URL 行为。
+ * exportHelpers —— 演出日志与复盘报告浏览器侧纯导出辅助（按需懒加载 diagnostics / wpilog-export 降主包）。
  */
-import { jsonlToWpilog } from '../wpilog-export';
-import { buildPostShowReportMarkdown, type PostShowReportContext } from '../diagnostics';
+import type { PostShowReportContext } from '../diagnostics';
 
 export function downloadBlob(blob: Blob, name: string): void {
   const url = URL.createObjectURL(blob);
@@ -47,21 +44,25 @@ export function downloadCsv(jsonl: string): void {
   downloadBlob(new Blob([rows.join('\n')], { type: 'text/csv' }), `showlog-${timestampForFilename()}.csv`);
 }
 
-/** JSONL + 四项扩展事实 → Markdown 演后复盘报告（§10.6-6 / §10.22 / §10.24 / §10.26） */
+/** JSONL + 四项扩展事实 → Markdown 演后复盘报告（按需加载 diagnostics 剥离首屏主包） */
 export function downloadShowReport(
   jsonl: string,
   lineCount: number,
   extra?: Omit<PostShowReportContext, 'showLogJsonl' | 'lineCount'>,
 ): void {
-  const md = buildPostShowReportMarkdown({
-    showLogJsonl: jsonl,
-    lineCount,
-    ...extra,
+  void import('../diagnostics').then(({ buildPostShowReportMarkdown }) => {
+    const md = buildPostShowReportMarkdown({
+      showLogJsonl: jsonl,
+      lineCount,
+      ...extra,
+    });
+    downloadBlob(new Blob([md], { type: 'text/markdown' }), `show-report-${timestampForFilename()}.md`);
   });
-  downloadBlob(new Blob([md], { type: 'text/markdown' }), `show-report-${timestampForFilename()}.md`);
 }
 
 export function downloadWpilog(jsonl: string): void {
-  const blob = jsonlToWpilog(jsonl);
-  if (blob) downloadBlob(blob, `showlog-${timestampForFilename()}.wpilog`);
+  void import('../wpilog-export').then(({ jsonlToWpilog }) => {
+    const blob = jsonlToWpilog(jsonl);
+    if (blob) downloadBlob(blob, `showlog-${timestampForFilename()}.wpilog`);
+  });
 }

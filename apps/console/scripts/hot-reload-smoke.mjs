@@ -191,6 +191,7 @@ try {
   await page.locator('.workspace-nav.rail').waitFor({ state: 'visible', timeout: 15_000 });
   await page.locator('.workspace-nav .rail-btn', { hasText: '路径编排' }).click();
   await page.locator('.editor-bar').waitFor({ state: 'visible', timeout: 10_000 });
+  await page.locator('[data-testid="inspector-tab-import"]').click();
 
   const hrBar = page.locator('[data-testid="path-hot-reload-bar"]');
   await hrBar.waitFor({ state: 'visible', timeout: 12_000 });
@@ -310,6 +311,8 @@ try {
     await lPage.goto(`${BASE_URL}/?muteAudio=1&muteVideo=1`, { waitUntil: 'domcontentloaded' });
     await lPage.locator('.workspace-nav.rail').waitFor({ state: 'visible', timeout: 15_000 });
     await lPage.locator('.workspace-nav .rail-btn', { hasText: localeCase.navRegex }).click();
+    await lPage.locator('[data-testid="inspector-tab-import"]').waitFor({ state: 'visible', timeout: 10_000 });
+    await lPage.locator('[data-testid="inspector-tab-import"]').click();
 
     const bar = lPage.locator('[data-testid="path-hot-reload-bar"]');
     await bar.waitFor({ state: 'visible', timeout: 12_000 });
@@ -377,6 +380,8 @@ try {
   await estopPage.goto(`${BASE_URL}/?muteAudio=1&muteVideo=1`, { waitUntil: 'domcontentloaded' });
   await estopPage.locator('.workspace-nav.rail').waitFor({ state: 'visible', timeout: 15_000 });
   await estopPage.locator('.workspace-nav .rail-btn', { hasText: '路径编排' }).click();
+  await estopPage.locator('[data-testid="inspector-tab-import"]').waitFor({ state: 'visible', timeout: 10_000 });
+  await estopPage.locator('[data-testid="inspector-tab-import"]').click();
   const estopBar = estopPage.locator('[data-testid="path-hot-reload-bar"]');
   await estopBar.waitFor({ state: 'visible', timeout: 12_000 });
 

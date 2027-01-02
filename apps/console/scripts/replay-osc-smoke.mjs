@@ -141,11 +141,16 @@ try {
   await page.locator('[data-testid="load-showcase-btn"]').click();
   await page.waitForTimeout(300);
 
-  // 2. 切至「开演检查」验证 OscOutputPanel 懒加载挂载、预设切换、真实 UDP 桥联调与急停 Fail-Closed 锁存
+  // 2. 切至「开演检查」验证 OscOutputPanel 默认折叠仍暴露急停按钮，展开后预设切换、真实 UDP 桥联调与急停 Fail-Closed 锁存
   await page.locator('.workspace-nav .rail-btn', { hasText: /开演检查|Preflight/ }).click();
   const oscPanel = page.locator('[data-testid="osc-output-panel"]');
   await oscPanel.waitFor({ state: 'visible', timeout: 12_000 });
-  ok('OscOutputPanel 懒加载挂载至开演检查页 oscOutputSlot', await oscPanel.isVisible());
+  const estopVisibleCollapsed = await page.locator('[data-testid="osc-estop-panic"]').isVisible();
+  const oscToggle = page.locator('[data-testid="osc-collapse-toggle"]');
+  if ((await oscToggle.count()) > 0 && (await oscToggle.getAttribute('aria-expanded')) === 'false') {
+    await oscToggle.click();
+  }
+  ok('OscOutputPanel 懒加载挂载至开演检查页 oscOutputSlot（折叠态急停可达且可展开）', (await oscPanel.isVisible()) && estopVisibleCollapsed);
 
   const portInput = page.locator('[data-testid="osc-port-input"]');
   await page.locator('[data-testid="osc-preset-roboatc"]').click();
@@ -221,6 +226,12 @@ try {
     audioMutedAttr === 'true' && videoMutedAttr === 'true',
     `audio=${audioMutedAttr}, video=${videoMutedAttr}`,
   );
+
+  // 展开默认折叠的 ReplayMediaBar 以验证对齐卡点与同步拖拽标尺
+  const mediaToggle = page.locator('[data-testid="replay-media-collapse-toggle"]');
+  if ((await mediaToggle.count()) > 0 && (await mediaToggle.getAttribute('aria-expanded')) === 'false') {
+    await mediaToggle.click();
+  }
 
   const cueChips = page.locator('[data-testid="replay-aligned-cues"] .ro-cue-chip');
   const cueCount = await cueChips.count();

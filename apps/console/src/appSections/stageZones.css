@@ -1,0 +1,345 @@
+/* ============================================================
+   stageZones.css —— 编排工作室与舞台四区编辑器共享样式（Wave 2 · Phase B）
+   - 解决 `RadarDispatchView` 懒加载前 `EditorCanvas` 舞台四区 SVG 与内嵌 `StageZoneEditor`
+     未加载 `radar.css` 导致发黑/失样式的问题（#63 P0-2）
+   - 严格 ADR-0022：0 硬编码 #hex/rgb/hsl 色值，全量使用语义 CSS token 与 color-mix
+   - 全量采用 CSS 逻辑属性，完整适配 he-IL RTL 与深/浅双主题
+   ============================================================ */
+
+.editor-canvas-wrap,
+.editor-zone-overlay {
+  --sz-perf: var(--ok);
+  --sz-perf-fill: color-mix(in srgb, var(--ok) 14%, transparent);
+  --sz-perf-stroke: color-mix(in srgb, var(--ok) 72%, transparent);
+  --sz-perf-label: color-mix(in srgb, var(--ok) 88%, var(--text));
+
+  --sz-inter: var(--warn);
+  --sz-inter-fill: color-mix(in srgb, var(--warn) 18%, transparent);
+  --sz-inter-stroke: color-mix(in srgb, var(--warn) 84%, transparent);
+  --sz-inter-label: color-mix(in srgb, var(--warn) 88%, var(--text));
+
+  --sz-safety: var(--bad);
+  --sz-safety-fill: color-mix(in srgb, var(--bad) 16%, transparent);
+  --sz-safety-stroke: color-mix(in srgb, var(--bad) 86%, transparent);
+  --sz-safety-label: color-mix(in srgb, var(--bad) 88%, var(--text));
+
+  --sz-exit: var(--accent);
+  --sz-exit-fill: color-mix(in srgb, var(--accent) 18%, transparent);
+  --sz-exit-stroke: color-mix(in srgb, var(--accent) 82%, transparent);
+  --sz-exit-label: color-mix(in srgb, var(--accent) 88%, var(--text));
+
+  --sz-handle-fill: var(--bg-panel);
+  --sz-handle-stroke: var(--accent);
+  --sz-draft-fill: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+[data-theme='light'] .editor-canvas-wrap,
+[data-theme='light'] .editor-zone-overlay {
+  --sz-perf-fill: color-mix(in srgb, var(--ok) 13%, transparent);
+  --sz-inter-fill: color-mix(in srgb, var(--warn) 16%, transparent);
+  --sz-safety-fill: color-mix(in srgb, var(--bad) 14%, transparent);
+  --sz-exit-fill: color-mix(in srgb, var(--accent) 15%, transparent);
+}
+
+/* ---- 编排画布内舞台四区 SVG 多边形、标签与顶点控制柄 ---- */
+.editor-stage-zones .atc-zone-poly {
+  stroke-width: 0.05;
+  transition: opacity 0.12s ease;
+}
+
+.editor-stage-zones .atc-zone-poly.kind-performance {
+  fill: var(--sz-perf-fill);
+  stroke: var(--sz-perf-stroke);
+}
+
+.editor-stage-zones .atc-zone-poly.kind-interaction {
+  fill: var(--sz-inter-fill);
+  stroke: var(--sz-inter-stroke);
+  stroke-dasharray: 0.2 0.12;
+}
+
+.editor-stage-zones .atc-zone-poly.kind-safety {
+  fill: var(--sz-safety-fill);
+  stroke: var(--sz-safety-stroke);
+}
+
+.editor-stage-zones .atc-zone-poly.kind-entry-exit {
+  fill: var(--sz-exit-fill);
+  stroke: var(--sz-exit-stroke);
+}
+
+.editor-stage-zones .atc-zone-poly.selected {
+  stroke-width: 0.1;
+  stroke: var(--accent);
+}
+
+.editor-stage-zones .atc-zone-draft {
+  fill: var(--sz-draft-fill);
+  stroke: var(--accent);
+  stroke-width: 0.06;
+  stroke-dasharray: 0.2 0.15;
+}
+
+.editor-stage-zones .atc-zone-label {
+  font-size: 0.26px;
+  font-weight: 700;
+  font-family: var(--font-mono);
+  paint-order: stroke;
+  stroke: var(--bg-panel);
+  stroke-width: 0.1;
+  opacity: 0.92;
+}
+
+.editor-stage-zones .atc-zone-label.kind-performance { fill: var(--sz-perf-label); }
+.editor-stage-zones .atc-zone-label.kind-interaction { fill: var(--sz-inter-label); }
+.editor-stage-zones .atc-zone-label.kind-safety { fill: var(--sz-safety-label); }
+.editor-stage-zones .atc-zone-label.kind-entry-exit { fill: var(--sz-exit-label); }
+
+.editor-stage-zones .atc-vertex-handle {
+  fill: var(--sz-handle-fill);
+  stroke: var(--sz-handle-stroke);
+  stroke-width: 0.05;
+  cursor: grab;
+}
+
+.editor-stage-zones .atc-midpoint-handle {
+  fill: var(--ok-soft);
+  stroke: var(--ok);
+  stroke-width: 0.04;
+  cursor: copy;
+}
+
+.editor-canvas-wrap .atc-perimeter-preview {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 0.055;
+  stroke-dasharray: 0.24 0.16;
+  opacity: 0.85;
+}
+
+/* ---- 编排画布内嵌舞台四区浮层容器（限高自滚动，零溢出画布） ---- */
+.editor-zone-overlay {
+  max-block-size: calc(100% - 20px);
+  overflow-y: auto;
+  box-shadow: var(--shadow-md);
+}
+
+.editor-zone-overlay .atc-zone-editor {
+  background: var(--bg-panel);
+  border: none;
+  border-radius: 0;
+  padding: 10px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.editor-zone-overlay .atc-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.editor-zone-overlay .atc-card-head h3 {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--text);
+}
+
+.editor-zone-overlay .atc-pill {
+  font-size: 11px;
+  padding-block: 2px;
+  padding-inline: 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
+.editor-zone-overlay .atc-pill.ok {
+  color: var(--ok);
+  border-color: var(--ok-border);
+  background: var(--ok-soft);
+}
+
+.editor-zone-overlay .atc-pill.bad {
+  color: var(--bad);
+  border-color: var(--bad-border);
+  background: var(--bad-soft);
+  font-weight: 600;
+}
+
+.editor-zone-overlay .atc-seg-row {
+  display: flex;
+  align-items: center;
+}
+
+.editor-zone-overlay .atc-swatch {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  flex: none;
+}
+
+.editor-zone-overlay .atc-swatch.kind-performance { background: var(--sz-perf); }
+.editor-zone-overlay .atc-swatch.kind-interaction { background: var(--sz-inter); }
+.editor-zone-overlay .atc-swatch.kind-safety { background: var(--sz-safety); }
+.editor-zone-overlay .atc-swatch.kind-entry-exit { background: var(--sz-exit); }
+
+.editor-zone-overlay .atc-subblock {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-block-start: 7px;
+  border-block-start: 1px solid var(--border);
+}
+
+.editor-zone-overlay .atc-subhead {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-dim);
+}
+
+.editor-zone-overlay .atc-hint {
+  margin: 0;
+  font-size: 11px;
+  color: var(--text-dim);
+  line-height: 1.4;
+}
+
+.editor-zone-overlay .atc-mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.editor-zone-overlay .atc-inline-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.editor-zone-overlay .atc-inline-actions button {
+  font-size: 11.5px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.editor-zone-overlay .atc-zone-kind-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.editor-zone-overlay .atc-kind-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  padding-block: 5px;
+  padding-inline: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  text-align: start;
+}
+
+.editor-zone-overlay .atc-kind-chip.active {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.editor-zone-overlay .atc-zone-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 130px;
+  overflow-y: auto;
+}
+
+.editor-zone-overlay .atc-zone-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding-block: 5px;
+  padding-inline: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  font-size: 11.5px;
+  text-align: start;
+}
+
+.editor-zone-overlay .atc-zone-row.selected {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+}
+
+.editor-zone-overlay .atc-zone-row-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.editor-zone-overlay .atc-zone-row-meta {
+  font-size: 10.5px;
+  color: var(--text-dim);
+  font-family: var(--font-mono);
+}
+
+.editor-zone-overlay .atc-selected-zone {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 6px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+
+.editor-zone-overlay .atc-speed-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.editor-zone-overlay .atc-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.editor-zone-overlay .atc-field input {
+  font: inherit;
+  font-size: 11.5px;
+  font-family: var(--font-mono);
+  padding-block: 4px;
+  padding-inline: 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+}
+
+.editor-zone-overlay .atc-safety-lock-note {
+  margin: 0;
+  font-size: 11px;
+  color: var(--bad);
+  font-weight: 500;
+}
+
+.editor-zone-overlay .atc-error-list {
+  margin: 0;
+  padding-inline-start: 16px;
+  font-size: 11px;
+  color: var(--bad);
+}
