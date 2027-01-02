@@ -10,7 +10,7 @@ import { AiProviderSettings } from './AiProviderSettings';
 import { aiUiEnabled } from './aiFeature';
 import { setThemePref, useThemePref } from './themePref';
 import { setIconPref, useIconPref } from './iconPref';
-import { isTauriShell } from './useBackends';
+import { isTauriShell, setAutoStartSimPref, useAutoStartSimPref } from './useBackends';
 import { setDryTest, useDryTest } from './dryTest';
 import { FieldMapDialog } from './FieldMapDialog';
 import { PREFERENCE_STRINGS } from './preferences-strings';
@@ -83,6 +83,7 @@ export function Preferences({ fieldMap, open: openProp, onClose, onRequestDryTes
   const updChannel = useUpdateChannel();
   const theme = useThemePref();
   const icon = useIconPref();
+  const autoStartSim = useAutoStartSimPref();
   const dryTest = useDryTest();
   const [fieldPref, setFieldPrefState] = useState(readFieldPref);
   const [updState, setUpdState] = useState<'idle' | 'checking' | 'none' | 'found' | 'installing' | 'failed' | 'check-failed'>('idle');
@@ -203,6 +204,17 @@ export function Preferences({ fieldMap, open: openProp, onClose, onRequestDryTes
                   { value: 'auto', label: S.themeAuto }, { value: 'light', label: S.themeLight }, { value: 'dark', label: S.themeDark },
                 ]} />
               </SettingGroup>}
+              <SettingGroup title={T.autoStartSimTitle} hint={T.autoStartSimHint}>
+                <ChoiceGroup<'on' | 'off'>
+                  label={T.autoStartSimTitle}
+                  value={autoStartSim ? 'on' : 'off'}
+                  onChange={(v) => setAutoStartSimPref(v === 'on')}
+                  options={[
+                    { value: 'on', label: T.autoStartSimOn },
+                    { value: 'off', label: T.autoStartSimOff },
+                  ]}
+                />
+              </SettingGroup>
             </>}
             {section === 'field' && <>
               <SettingGroup title={T.fieldCurrent}>

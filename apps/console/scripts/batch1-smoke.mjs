@@ -26,7 +26,9 @@ await page.locator('.workspace-nav .rail-btn', { hasText: '机器' }).click(); /
 await page.locator('.rm-connect-all').click();
 for (let i = 0; i < 40; i++) { if (await page.locator('.robot-card[data-live="true"]').count() >= 6) break; await page.waitForTimeout(500); }
 
-// ---- 1. 排练速度选择（头部下拉 0.25/0.5/0.75/1.0×;§2c 的单键循环控件已改为明确选择） ----
+// ---- 1. 排练速度选择（Wave 2 Phase B：仅在编排/检查/演控页呈现，先切至「开演检查」验四档速度） ----
+await page.locator('.workspace-nav .rail-btn', { hasText: '开演检查' }).click();
+await page.locator('.preflight').waitFor();
 const speed = page.locator('.rh-speed select');
 ok('速度下拉四档', (await speed.locator('option').count()) === 4);
 ok('初始 1.0×', (await speed.inputValue()) === '1');
@@ -41,8 +43,6 @@ ok('切回 1.0×', (await speed.inputValue()) === '1');
 page.on('dialog', (d) => d.accept());
 
 // ---- 3. Preflight 闸门新项 ----
-await page.locator('.workspace-nav .rail-btn', { hasText: '开演检查' }).click(); // Workspace 六页导航
-await page.locator('.preflight').waitFor();
 await page.waitForTimeout(600);
 const items = (await page.locator('.preflight-list li').allTextContents()).join(' ');
 ok('磁盘剩余项', /磁盘剩余/.test(items), items.slice(0, 80));
@@ -60,8 +60,10 @@ await page.locator('.badge.rec').waitFor({ timeout: 3000 });
 ok('开演自动锁定(编辑入口禁用)', await page.locator('.workspace-nav .rail-btn', { hasText: '路径编排' }).isDisabled());
 ok('速度锁定 1.0×', (await speed.inputValue()) === '1' && await speed.isDisabled());
 await page.keyboard.press('n');
-await page.waitForTimeout(200);
-await page.keyboard.press('Escape'); // 关 prompt 不打
+await page.locator('[data-testid="rehearsal-note-overlay"]').waitFor({ state: 'visible', timeout: 3000 });
+await page.keyboard.press('Escape'); // 非阻塞笔记浮层 Esc 干净关闭
+await page.locator('[data-testid="rehearsal-note-overlay"]').waitFor({ state: 'hidden', timeout: 3000 });
+await page.waitForTimeout(800); // 留足录制采样窗口（6 机 50Hz > 50 行 pose）
 await page.getByRole('button', { name: '结束演出' }).click();
 ok('结束自动解锁(编辑入口可用)', !(await page.locator('.workspace-nav .rail-btn', { hasText: '路径编排' }).isDisabled()));
 // 导出区已迁「录制与回放」页(2026-09-18 三处收尾)

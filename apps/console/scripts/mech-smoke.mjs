@@ -162,6 +162,9 @@ try {
 
   await pageA.goto(`${BASE_URL}/`, { waitUntil: 'domcontentloaded' });
   await pageA.locator('.workspace-nav.rail').waitFor({ state: 'visible', timeout: 15_000 });
+  // Wave 2 Phase B：托管仿真位于「机器 → 托管仿真」子页签
+  await pageA.locator('[data-testid="nav-robots"]').click();
+  await pageA.locator('[data-testid="robots-tab-sim"]').click();
 
   const msimPanel = pageA.locator('[data-testid="managed-sim-panel"]');
   await msimPanel.waitFor({ state: 'visible', timeout: 12_000 });
@@ -240,8 +243,9 @@ try {
     canvasBox ? `${Math.round(canvasBox.width)}x${Math.round(canvasBox.height)}` : 'no-box',
   );
 
-  // 切回项目准备继续响应炮塔右扫 -45° 并安全停止
-  await pageA.locator('.workspace-nav .rail-btn', { hasText: /项目准备|Project/ }).click();
+  // 切回托管仿真继续响应炮塔右扫 -45° 并安全停止
+  await pageA.locator('[data-testid="nav-robots"]').click();
+  await pageA.locator('[data-testid="robots-tab-sim"]').click();
   await msimPanel.waitFor({ state: 'visible', timeout: 8_000 });
   await pageA.locator('[data-testid="msim-cue-turret-right"]').click();
   const reachedRight = await waitUntil(() => {
@@ -316,10 +320,8 @@ try {
   );
   ok('双机（9001/9002）直连隔离 NT4 仿真机并实时在线', true);
 
-  // 2. 切至「开演检查」→ 展开「诊断详情」→ 验证 TopicBrowserPanel 发现 mech 三通道 + componentPoses
-  await pageB.locator('.workspace-nav .rail-btn', { hasText: /开演检查|Preflight/ }).click();
-  await pageB.locator('details.diagnostic-details > summary').waitFor({ state: 'visible', timeout: 10_000 });
-  await pageB.locator('details.diagnostic-details > summary').click();
+  // 2. 切至「机器 → 链路与诊断」子页签 → 验证 TopicBrowserPanel 发现 mech 三通道 + componentPoses
+  await pageB.locator('[data-testid="robots-tab-diag"]').click();
   await pageB.locator('[data-testid="topic-browser-panel"]').waitFor({ state: 'visible', timeout: 12_000 });
   await pageB.waitForTimeout(1300);
 

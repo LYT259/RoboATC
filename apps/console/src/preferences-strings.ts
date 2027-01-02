@@ -13,6 +13,10 @@ const ZH = {
   enableLock: '开启干测试锁', disableLock: '解除干测试锁…',
   lockOffHint: '演出及机器人使能操作仍受各自的安全条件约束。',
   checkFailed: '无法检查更新，请确认网络连接后重试。',
+  autoStartSimTitle: '启动时自动拉起模拟后端',
+  autoStartSimHint: '桌面端冷启动时是否自动启动本地模拟机器人侧车（真机现场可关闭以节省资源，multi-DS 安全链始终保留）。',
+  autoStartSimOn: '自动启动',
+  autoStartSimOff: '仅手动启动',
 };
 type PreferenceStrings = { [K in keyof typeof ZH]: string };
 const TW: PreferenceStrings = {
@@ -27,7 +31,11 @@ const TW: PreferenceStrings = {
   lockEnabled: '乾測試鎖已開啟', lockDisabled: '乾測試鎖已關閉',
   enableLock: '開啟乾測試鎖', disableLock: '解除乾測試鎖…',
   lockOffHint: '演出及機器人使能操作仍受各自的安全條件約束。',
-  checkFailed: '無法檢查更新，請確認網絡連線後重試。',
+  checkFailed: '無法檢查更新，請確認網路連線後重試。',
+  autoStartSimTitle: '啟動時自動拉起模擬後端',
+  autoStartSimHint: '桌面端冷啟動時是否自動啟動本地模擬機器人側車（真機現場可關閉以節省資源，multi-DS 安全鏈始終保留）。',
+  autoStartSimOn: '自動啟動',
+  autoStartSimOff: '僅手動啟動',
 };
 const HK: PreferenceStrings = {
   general: '通用', field: '場地', safety: '安全', ai: 'AI 助手', updates: '更新',
@@ -42,6 +50,10 @@ const HK: PreferenceStrings = {
   enableLock: '開啟乾測試鎖', disableLock: '解除乾測試鎖…',
   lockOffHint: '演出及機器人使能操作仍受各自的安全條件約束。',
   checkFailed: '無法檢查更新，請確認網絡連線後重試。',
+  autoStartSimTitle: '啓動時自動拉起模擬後端',
+  autoStartSimHint: '桌面端冷啓動時是否自動啓動本地模擬機械人側車（真機現場可關閉以節省資源，multi-DS 安全鏈始終保留）。',
+  autoStartSimOn: '自動啓動',
+  autoStartSimOff: '僅手動啓動',
 };
 const EN: PreferenceStrings = {
   general: 'General', field: 'Field', safety: 'Safety', ai: 'AI Assistant', updates: 'Updates',
@@ -56,6 +68,10 @@ const EN: PreferenceStrings = {
   enableLock: 'Turn on dry-test lock', disableLock: 'Release dry-test lock…',
   lockOffHint: 'Show and robot enable controls still require their own safety conditions.',
   checkFailed: 'Unable to check for updates. Check your connection and try again.',
+  autoStartSimTitle: 'Auto-start simulator on launch',
+  autoStartSimHint: 'Controls whether the desktop app automatically launches the local fake-robot sidecar on cold start (multi-DS always stays enabled).',
+  autoStartSimOn: 'Auto-start',
+  autoStartSimOff: 'Manual only',
 };
 /** 以下六份 = §8.7 扩展路线新语言（分组名与说明，口径同 docs/i18n-glossary.md） */
 const ES: PreferenceStrings = {
@@ -71,6 +87,10 @@ const ES: PreferenceStrings = {
   enableLock: 'Activar bloqueo de prueba en seco', disableLock: 'Liberar bloqueo de prueba en seco…',
   lockOffHint: 'Las operaciones de show y los Enable de los robots siguen sujetos a sus propias condiciones de seguridad.',
   checkFailed: 'No se pudo buscar actualizaciones. Revisa la conexión e inténtalo de nuevo.',
+  autoStartSimTitle: 'Iniciar simulador automáticamente',
+  autoStartSimHint: 'Controla si la aplicación de escritorio arranca el sidecar de robots simulados al iniciar (multi-DS siempre permanece activo).',
+  autoStartSimOn: 'Automático',
+  autoStartSimOff: 'Solo manual',
 };
 const FR: PreferenceStrings = {
   general: 'Général', field: 'Scène', safety: 'Sécurité', ai: 'Agent IA', updates: 'Mises à jour',
@@ -85,6 +105,10 @@ const FR: PreferenceStrings = {
   enableLock: 'Activer le verrou d’essai à sec', disableLock: 'Libérer le verrou d’essai à sec…',
   lockOffHint: 'Les commandes de spectacle et les Enable des robots restent soumis à leurs propres conditions de sécurité.',
   checkFailed: 'Impossible de vérifier les mises à jour. Vérifiez votre connexion et réessayez.',
+  autoStartSimTitle: 'Démarrer le simulateur au lancement',
+  autoStartSimHint: 'Détermine si l’application de bureau lance automatiquement le sidecar simulateur au démarrage (multi-DS reste toujours actif).',
+  autoStartSimOn: 'Automatique',
+  autoStartSimOff: 'Manuel uniquement',
 };
 const TR: PreferenceStrings = {
   general: 'Genel', field: 'Sahne', safety: 'Güvenlik', ai: 'AI Ajanı', updates: 'Güncellemeler',
@@ -99,6 +123,10 @@ const TR: PreferenceStrings = {
   enableLock: 'Kuru test kilidini aç', disableLock: 'Kuru test kilidini kaldır…',
   lockOffHint: 'Gösteri ve robot Enable işlemleri kendi güvenlik koşullarına tabi olmaya devam eder.',
   checkFailed: 'Güncellemeler denetlenemedi. Bağlantınızı kontrol edip yeniden deneyin.',
+  autoStartSimTitle: 'Açılışta simülatörü otomatik başlat',
+  autoStartSimHint: 'Masaüstü uygulaması açılırken yerel simülasyon yan sürecinin otomatik başlatılıp başlatılmayacağını belirler (multi-DS her zaman etkin kalır).',
+  autoStartSimOn: 'Otomatik',
+  autoStartSimOff: 'Yalnızca manuel',
 };
 const PT: PreferenceStrings = {
   general: 'Geral', field: 'Palco', safety: 'Segurança', ai: 'Agente de IA', updates: 'Atualizações',
@@ -113,6 +141,10 @@ const PT: PreferenceStrings = {
   enableLock: 'Ativar bloqueio de teste seco', disableLock: 'Liberar bloqueio de teste seco…',
   lockOffHint: 'As operações de show e os Enable dos robôs continuam sujeitos às suas próprias condições de segurança.',
   checkFailed: 'Não foi possível verificar atualizações. Confira a conexão e tente novamente.',
+  autoStartSimTitle: 'Iniciar simulador automaticamente',
+  autoStartSimHint: 'Define se o aplicativo desktop inicia o sidecar de simulação ao abrir (o multi-DS permanece sempre ativo).',
+  autoStartSimOn: 'Automático',
+  autoStartSimOff: 'Somente manual',
 };
 const HE: PreferenceStrings = {
   general: 'כללי', field: 'במה', safety: 'בטיחות', ai: 'סוכן AI', updates: 'עדכונים',
@@ -127,6 +159,10 @@ const HE: PreferenceStrings = {
   enableLock: 'הפעל נעילת בדיקה יבשה', disableLock: 'שחרר נעילת בדיקה יבשה…',
   lockOffHint: 'פקודות המופע ו-Enable של הרובוטים כפופות עדיין לתנאי הבטיחות שלהן.',
   checkFailed: 'לא ניתן לבדוק עדכונים. בדוק את החיבור ונסה שוב.',
+  autoStartSimTitle: 'הפעלה אוטומטית של הסימולטור באתחול',
+  autoStartSimHint: 'קובע האם יישום שולחן העבודה יפעיל אוטומטית את הסימולטור המקומי בהפעלה (multi-DS נשאר פעיל תמיד).',
+  autoStartSimOn: 'הפעלה אוטומטית',
+  autoStartSimOff: 'ידני בלבד',
 };
 const JA: PreferenceStrings = {
   general: '一般', field: 'ステージ', safety: '安全', ai: 'AI エージェント', updates: 'アップデート',
@@ -141,6 +177,10 @@ const JA: PreferenceStrings = {
   enableLock: 'ドライテスト ロックを有効にする', disableLock: 'ドライテスト ロックを解除…',
   lockOffHint: 'ショーとロボットの Enable 操作は、引き続きそれぞれの安全条件が必要です。',
   checkFailed: 'アップデートを確認できません。接続を確認して再試行してください。',
+  autoStartSimTitle: '起動時にシミュレーターを自動起動',
+  autoStartSimHint: 'デスクトップ版の起動時にローカル模擬ロボットを自動起動するかを設定します（multi-DS 安全チェーンは常に有効）。',
+  autoStartSimOn: '自動起動',
+  autoStartSimOff: '手動のみ',
 };
 
 export const PREFERENCE_STRINGS: Record<Lang, PreferenceStrings> = {

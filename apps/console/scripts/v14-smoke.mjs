@@ -29,21 +29,20 @@ ok(`硬件图标 ${hwIcons}/6`, hwIcons === 6);
 const hwTitle = await page.locator('.card-hw').first().getAttribute('title');
 ok(`硬件悬停信息（${(hwTitle ?? '').slice(0, 25)}）`, /roboRIO 2\.0/.test(hwTitle ?? ''), hwTitle);
 
-// 2. Topic 浏览器含 hardware 行（Workspace 六页:遥测/Topic 收在「开演检查」页的「诊断」折叠组内）
-await page.locator('.workspace-nav .rail-btn', { hasText: '开演检查' }).click(); // Workspace 六页导航
-await page.locator('details.diagnostic-details > summary').click();
-await page.locator('.topic-browser').waitFor();
-await page.locator('.topic-browser summary').click();
-await page.waitForTimeout(300);
-const hwRows = await page.locator('.topic-browser td', { hasText: 'roboRIO' }).count();
+// 2. Topic 浏览器含 hardware 行（Wave 2 Phase B：链路与 Topic 浏览器位于「机器 → 链路与诊断」子页签）
+await page.locator('[data-testid="robots-tab-diag"]').click();
+await page.locator('[data-testid="topic-browser-panel"]').waitFor({ state: 'visible', timeout: 10_000 });
+await page.locator('[data-testid="tb-search-input"]').fill('hardware');
+await page.waitForTimeout(400);
+const hwRows = await page.locator('[data-testid="tb-tree"] .tb-row', { hasText: 'roboRIO' }).count();
 ok(`Topic 浏览器 hardware 行（${hwRows} 行）`, hwRows >= 1);
 
 // 3. 更新角标:浏览器模式无 session → 不显示(不崩溃)
 ok('更新角标浏览器模式不显示', (await page.locator('.upd-badge').count()) === 0);
 
 // 4. 后端抽象:backend.ts 存在(代码层面;冒烟验证 multi-DS 仍正常工作)
-//    机器卡只渲染在侧栏「机器」页——从「开演检查」页切回去再看
-await page.locator('.workspace-nav .rail-btn', { hasText: '机器' }).click();
+//    切回「机队列表」子页签查看机器卡电压读数
+await page.locator('[data-testid="robots-tab-fleet"]').click();
 for (let i = 0; i < 20; i++) { if (await page.locator('.card-batt').filter({ hasText: /V/ }).count() >= 6) break; await page.waitForTimeout(500); }
 ok('multi-DS 仍工作(抽象不改行为)', (await page.locator('.card-batt').filter({ hasText: /V/ }).count()) >= 1);
 

@@ -69,7 +69,16 @@ try {
     `typed=${typedVal} r2=${stillR2} noSingleStop=${singleStopStillOff}`);
   await lanInput.blur();
 
-  // ---- 3. 冲突模拟 + NumpadAdd 指定 A 车先行 ----
+  // ---- 3. 冲突模拟 + NumpadAdd 指定 A 车先行（先收起 5900 浮层并锁定本地模拟源以展示演练抽屉） ----
+  await page.keyboard.press('Escape');
+  const mockSourceBtn = page.locator('.atc-topbar .seg button', { hasText: /本地模拟|模拟演练|Simulated/ }).first();
+  if ((await mockSourceBtn.count()) >= 1) {
+    await mockSourceBtn.click();
+  }
+  const scenarioToggle = page.locator('.atc-sim-scenarios.is-collapsed .atc-drawer-toggle');
+  if ((await scenarioToggle.count()) >= 1) {
+    await scenarioToggle.first().click();
+  }
   await page.locator('.atc-sim-scenarios button', { hasText: '模拟 YOLO 捡球冲突' }).click();
   await page.locator('.atc-conflict-card').first().waitFor({ timeout: 5000 });
   await page.keyboard.press('NumpadAdd');

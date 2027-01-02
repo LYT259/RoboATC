@@ -147,6 +147,21 @@ export interface DiagWpilogAttachment {
   replayJsonl?: string | null;
 }
 
+/** 可选 Tauri 侧车日志条目（结构兼容 tauriBridge.SidecarLogEntry，零运行期交叉导入） */
+export interface DiagSidecarLogEntry {
+  which: string;
+  content: string;
+  totalBytes: number;
+  returnedBytes: number;
+  truncated: boolean;
+}
+
+export interface DiagSidecarLogsPayload {
+  maxBytes: number;
+  totalReturnedBytes: number;
+  logs: readonly DiagSidecarLogEntry[];
+}
+
 export interface DiagContext extends DiagPostShowExtensions {
   /** 演出日志 JSONL（当前内存录制;null=无录制） */
   showLogJsonl: string | null;
@@ -162,6 +177,8 @@ export interface DiagContext extends DiagPostShowExtensions {
   appVersion: string;
   /** 可选附入的机器人端 `.wpilog` 脱敏附件（§10.6） */
   wpilogAttachments?: readonly DiagWpilogAttachment[] | null;
+  /** 可选 Tauri 壳内按需读取的有界侧车日志（脱敏后附入，不破坏无附件 7 文件契约） */
+  sidecarLogs?: DiagSidecarLogsPayload | null;
 }
 
 /** 独立演后复盘报告输入（兼容旧 JSONL-only 调用与完整 DiagContext） */
@@ -881,12 +898,42 @@ function normalizeWpilogAttachments(
   return out;
 }
 
+const MAX_SIDECAR_LOG_CHARS = 65_536;
+
+function sanitizeSidecarLogText(raw: string): string {
+  return raw
+    .replace(/sk-[A-Za-z0-9]{16,}/g, 'sk-[REDACTED]')
+    .replace(/(?:roboatc|ghpaths)\.ai\.key/g, '[REDACTED_KEY_REF]')
+    .replace(/\/(?:Users|home)\/(?!lvuser\/)[A-Za-z0-9._-]+\//g, '/<user>/')
+    .replace(/[A-Za-z]:\\Users\\[A-Za-z0-9._-]+\\/g, '<user>\\')
+    .slice(-MAX_SIDECAR_LOG_CHARS);
+}
+
+function normalizeSidecarLogs(
+  raw: DiagSidecarLogsPayload | null | undefined,
+): Array<{ safeWhich: string; text: string; truncated: boolean }> {
+  if (!raw || !Array.isArray(raw.logs) || raw.logs.length === 0) return [];
+  const seen = new Set<string>();
+  const out: Array<{ safeWhich: string; text: string; truncated: boolean }> = [];
+  for (const item of raw.logs) {
+    if (!item || typeof item.which !== 'string' || typeof item.content !== 'string') continue;
+    const safeWhich = item.which.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32);
+    if (!safeWhich || seen.has(safeWhich)) continue;
+    const cleaned = sanitizeSidecarLogText(item.content);
+    if (!cleaned.trim()) continue;
+    seen.add(safeWhich);
+    out.push({ safeWhich, text: cleaned, truncated: Boolean(item.truncated) });
+  }
+  return out;
+}
+
 /** 采集 → 文件集（白名单）;返回 [文件名, 内容][]（100% 兼容旧版 5 文件契约，并附演后复盘报告与结构化摘要） */
 export function buildDiagFiles(ctx: DiagContext): Array<[string, string]> {
   const now = new Date();
   const summary = buildPostShowSummaryJson({ ...ctx, generatedAt: now });
   const files: Array<[string, string]> = [];
   const wpilogAtts = normalizeWpilogAttachments(ctx.wpilogAttachments);
+  const sidecarLogs = normalizeSidecarLogs(ctx.sidecarLogs);
 
   const perimBrief = summary.perimeterVerification
     ? `${summary.perimeterVerification.finalState}（全队通过:${summary.perimeterVerification.allPassed ? '是' : '否'}，最小安全净距 ${fmtMeters(summary.perimeterVerification.minSafetyClearanceM)}）`
@@ -938,6 +985,9 @@ export function buildDiagFiles(ctx: DiagContext): Array<[string, string]> {
           ...wpilogAtts.map((a) => `- rio-logs/${a.safeName} —— 机器人端原始 WPILOG 二进制日志`),
         ]
       : []),
+    ...(sidecarLogs.length > 0
+      ? sidecarLogs.map((s) => `- sidecar-logs/${s.safeWhich}.log —— 脱敏有界侧车日志${s.truncated ? '（尾部截断）' : ''}`)
+      : []),
     '',
     '> 脱敏声明:本包按 §10.22 白名单生成,不含任何密钥/凭据/本地偏好。',
   ];
@@ -973,6 +1023,11 @@ export function buildDiagFiles(ctx: DiagContext): Array<[string, string]> {
         files.push([`rio-logs/${att.safeName.replace(/\.wpilog$/i, '.jsonl')}`, att.replayJsonl]);
       }
     }
+  }
+
+  // 可选 Tauri 侧车日志（仅当存在非空日志时附入，严格保持无附件时 7 文件契约不变）
+  for (const sc of sidecarLogs) {
+    files.push([`sidecar-logs/${sc.safeWhich}.log`, sc.text.endsWith('\n') ? sc.text : `${sc.text}\n`]);
   }
 
   return files;

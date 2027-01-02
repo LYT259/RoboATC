@@ -182,10 +182,14 @@ try {
 
   await page.goto(`${BASE_URL}/?muteAudio=1&muteVideo=1`);
   await page.locator('.rail').waitFor();
+  // Wave 2 Phase B：外部路径导入单一归口至「路径编排 → 导入」检查器标签
+  await page.locator('[data-testid="nav-edit"]').click();
+  await page.locator('.editor-bar').waitFor();
+  await page.locator('[data-testid="inspector-tab-import"]').click();
 
   const panel = page.locator('[data-testid="external-import-panel"]').first();
-  await panel.waitFor();
-  ok('项目准备页渲染外部路径导入面板', await panel.isVisible());
+  await panel.waitFor({ state: 'visible', timeout: 10000 });
+  ok('路径编排页导入标签渲染外部路径导入面板', await panel.isVisible());
 
   const marginVal = await panel.locator('[data-testid="external-import-margin-input"]').inputValue();
   ok('默认保险杠安全裕度为 0.15m', Number(marginVal) === 0.15, `value=${marginVal}`);
@@ -296,11 +300,10 @@ try {
   const safeRep = await panel.locator('[data-testid="external-import-report"]').textContent();
   ok('全队安全路线 + 舞台四区达标时预检全绿通过', /预检通过/.test(safeRep ?? ''), safeRep ?? '');
 
-  // ---- 5. 切至路径编排页核验接入、一屏画布/时间轴不塌陷（Fixes #33）与配置包 file input 兼容性 ----
+  // ---- 5. 切至 1100×820 窄视口核验一屏画布/时间轴不塌陷（Fixes #33）与配置包 file input 兼容性 ----
   await page.setViewportSize({ width: 1100, height: 820 });
-  await page.locator('.workspace-nav .rail-btn', { hasText: '路径编排' }).click();
   await page.locator('.editor-bar').waitFor();
-  ok('路径编排页同样挂载外部路径导入面板', await page.locator('[data-testid="external-import-panel"]').isVisible());
+  ok('1100×820 窄视口下路径编排页导入面板保持可见', await page.locator('[data-testid="external-import-panel"]').isVisible());
 
   const stageBox = await page.locator('svg.stage').boundingBox();
   const timelineBox = await page.locator('.show-timeline').boundingBox();
@@ -333,8 +336,11 @@ try {
   capPage.on('pageerror', (err) => pageErrors.push(err.message));
   await capPage.goto(`${BASE_URL}/?muteAudio=1&muteVideo=1`);
   await capPage.locator('.rail').waitFor();
+  await capPage.locator('[data-testid="nav-edit"]').click();
+  await capPage.locator('.editor-bar').waitFor();
+  await capPage.locator('[data-testid="inspector-tab-import"]').click();
   const capPanel = capPage.locator('[data-testid="external-import-panel"]').first();
-  await capPanel.waitFor();
+  await capPanel.waitFor({ state: 'visible', timeout: 10000 });
   await capPanel.locator('[data-testid="external-import-path-input"]').setInputFiles({
     name: 'tenth-robot.json',
     mimeType: 'application/json',

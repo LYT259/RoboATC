@@ -19,6 +19,7 @@ import {
   type ReactNode,
 } from 'react';
 import type { Stage3DProps } from './Stage3D';
+import { useI18n } from './i18n';
 
 export type {
   CameraPreset,
@@ -43,10 +44,10 @@ export interface Stage3DLazyProps extends Stage3DProps {
   fallback?: ReactNode;
 }
 
-const DEFAULT_LOADING_LABEL = '正在加载 3D 舞台视图…';
-const DEFAULT_LOADING_HINT = '首次打开按需载入 3D 渲染引擎，2D / 雷达视图不受影响';
-const DEFAULT_ERROR_LABEL = '3D 舞台视图加载失败';
-const DEFAULT_RETRY_LABEL = '重试加载';
+const DEFAULT_LOADING_LABEL = 'Loading 3D stage view…';
+const DEFAULT_LOADING_HINT = '3D renderer loads on demand without affecting 2D or radar views';
+const DEFAULT_ERROR_LABEL = 'Failed to load 3D stage view';
+const DEFAULT_RETRY_LABEL = 'Retry';
 
 function importStage3DComponent(): Promise<{ default: ComponentType<Stage3DProps> }> {
   return import('./Stage3D').then((mod) => ({ default: mod.Stage3D }));
@@ -63,15 +64,15 @@ export function preloadStage3D(): Promise<boolean> {
 }
 
 const WRAP_STYLE: CSSProperties = {
-  flex: '1 1 auto',
+  flex: '1 1 0',
   display: 'flex',
   flexDirection: 'column',
   alignItems: 'center',
   justifyContent: 'center',
   position: 'relative',
   width: '100%',
-  minHeight: 'max(260px, calc(100vh - 240px))',
-  height: 'max(260px, calc(100vh - 240px))',
+  height: '100%',
+  minHeight: 200,
   padding: 24,
   boxSizing: 'border-box',
   background: 'var(--bg)',
@@ -214,13 +215,18 @@ class Stage3DLazyBoundary extends Component<BoundaryProps, BoundaryState> {
 }
 
 export function Stage3DLazy({
-  loadingLabel = DEFAULT_LOADING_LABEL,
-  loadingHint = DEFAULT_LOADING_HINT,
-  errorLabel = DEFAULT_ERROR_LABEL,
-  retryLabel = DEFAULT_RETRY_LABEL,
+  loadingLabel,
+  loadingHint,
+  errorLabel,
+  retryLabel,
   fallback,
   ...stage3dProps
 }: Stage3DLazyProps): JSX.Element {
+  const { S } = useI18n();
+  const resolvedLoadingLabel = loadingLabel ?? S.st3dLoading;
+  const resolvedLoadingHint = loadingHint ?? S.st3dLoadingHint;
+  const resolvedErrorLabel = errorLabel ?? S.st3dLoadError;
+  const resolvedRetryLabel = retryLabel ?? S.st3dRetry;
   const [lazyState, setLazyState] = useState<{
     attempt: number;
     Comp: ComponentType<Stage3DProps>;
@@ -240,8 +246,8 @@ export function Stage3DLazy({
   const resolvedFallback = fallback ?? (
     <Stage3DLoadingFallback
       dark={stage3dProps.dark}
-      label={loadingLabel}
-      hint={loadingHint}
+      label={resolvedLoadingLabel}
+      hint={resolvedLoadingHint}
     />
   );
 
@@ -249,8 +255,8 @@ export function Stage3DLazy({
     <Stage3DLazyBoundary
       key={lazyState.attempt}
       dark={stage3dProps.dark ?? true}
-      errorLabel={errorLabel}
-      retryLabel={retryLabel}
+      errorLabel={resolvedErrorLabel}
+      retryLabel={resolvedRetryLabel}
       onRetry={handleRetry}
     >
       <Suspense fallback={resolvedFallback}>

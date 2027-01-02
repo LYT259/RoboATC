@@ -100,6 +100,6 @@ export async function passPerimeterGate(page, { returnToPerform = false } = {}) 
     await panel.locator('[data-testid="perim-gate-chip"].ready').waitFor({ state: 'visible', timeout: 15000 });
   }
   if (returnToPerform) {
-    await page.locator('.workspace-nav .rail-btn', { hasText: /现场演控|Perform/ }).click();
+    await page.locator('.workspace-nav .rail-btn', { hasText: /现场演控|Perform|Live control/ }).click();
   }
 }

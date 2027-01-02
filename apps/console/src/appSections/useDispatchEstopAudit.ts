@@ -7,14 +7,49 @@ import { useCallback, useEffect, useRef } from 'react';
 import { DEFAULT_FOOTPRINT, type PerimeterCheckSnapshot, type RobotFootprint } from '@roboatc/field-model';
 import type { MultiDsHubSnapshot } from '../useMultiDs';
 import type { RadarDispatchApi } from '../useRadarDispatch';
-import {
-  perimeterSnapshotToDiag,
-  type DiagDispatchEventSummary,
-  type DiagDispatchSummary,
-  type DiagEstopAuditRecord,
-  type DiagPostShowExtensions,
-  type DiagRobotFootprintEntry,
+import type {
+  DiagDispatchEventSummary,
+  DiagDispatchSummary,
+  DiagEstopAuditRecord,
+  DiagPerimeterVerification,
+  DiagPostShowExtensions,
+  DiagRobotFootprintEntry,
 } from '../diagnostics';
+
+function finiteOrNull(v: number | null | undefined): number | null {
+  return typeof v === 'number' && Number.isFinite(v) ? v : null;
+}
+
+function mapPerimeterSnapshotToDiag(snap: PerimeterCheckSnapshot): DiagPerimeterVerification {
+  return {
+    showId: snap.showId,
+    finalState: snap.state,
+    allPassed: snap.summary.allPassed,
+    readyToStart: snap.readyToStart,
+    updatedAtMs: finiteOrNull(snap.updatedAtMs),
+    elapsedMs: finiteOrNull(snap.elapsedMs),
+    maxPoseDeviationM: finiteOrNull(snap.maxPoseDeviationM),
+    minSafetyClearanceM: finiteOrNull(snap.minSafetyClearanceM),
+    minRobotClearanceM: finiteOrNull(snap.minRobotClearanceM),
+    failureReasons: snap.blockingIssues
+      .filter((issue) => issue.severity === 'critical')
+      .map((issue) => issue.message),
+    robots: snap.robots.map((r) => ({
+      robot: r.robot,
+      status: r.status,
+      staticPosePassed: r.staticPosePassed,
+      dynamicLoopPassed: r.dynamicLoopPassed,
+      returnedToStart: r.returnedToStart,
+      startPoseErrorM: finiteOrNull(r.metrics.startPoseErrorM),
+      maxOdometryDriftM: finiteOrNull(r.metrics.maxOdometryDriftM),
+      minSafetyClearanceM: finiteOrNull(r.minSafetyClearanceM),
+      minRobotClearanceM: finiteOrNull(r.minRobotClearanceM),
+      zoneViolations: Math.max(0, Math.round(r.zoneViolations)),
+      failureReasons: [...r.failureReasons],
+      warnings: [...r.warnings],
+    })),
+  };
+}
 
 export interface UseDispatchEstopAuditOptions {
   activeRobots: number[];
@@ -267,7 +302,7 @@ export function useDispatchEstopAudit({
     };
 
     return {
-      perimeterVerification: perimeterSnapshotToDiag(perimeterSnapshot),
+      perimeterVerification: mapPerimeterSnapshotToDiag(perimeterSnapshot),
       robotFootprints,
       dispatchSummary,
       estopAudit: [...estopAuditRef.current],

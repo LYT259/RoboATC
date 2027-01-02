@@ -152,10 +152,17 @@ try {
 
   await page.goto(`${BASE_URL}/?muteAudio=1&muteVideo=1`);
   await page.locator('.rail').waitFor();
+
+  // ---- 1. 项目准备页四要素状态卡 → 切至路径编排「视频大屏」标签验证默认态、静音与急停黑屏 ----
+  const fourKpi = page.locator('[data-testid="project-four-kpi"]');
+  await fourKpi.waitFor();
+  ok('项目准备页展示四要素状态卡（兼容四要素门禁）', (await fourKpi.getAttribute('data-valid')) === 'true');
+
+  await page.locator('[data-testid="nav-edit"]').click();
+  await page.locator('.show-timeline').waitFor();
+  await page.locator('[data-testid="inspector-tab-video"]').click();
   await page.locator('.video-panel').waitFor();
 
-  // ---- 1. 默认态、静音、急停自动黑屏与四要素兼容 ----
-  ok('项目准备页保留音/视频两槽位（兼容四要素门禁）', (await page.locator('.ed-av-ref').count()) === 2);
   const mutePressed = await page.locator('.video-panel .video-mute-btn').getAttribute('aria-pressed');
   ok('视频轨默认应用内静音（不碰系统音量）', mutePressed === 'true', `aria-pressed=${mutePressed}`);
   const estopBkChecked = await page.locator('.video-estop-blackout-toggle input[type="checkbox"]').isChecked();
@@ -210,13 +217,10 @@ try {
     { timeout: 6000 },
   );
   const titleTxt = (await page.locator('.video-panel-title').textContent()) ?? '';
-  const avVideoRef = await page.locator('.ed-av-ref').nth(1).inputValue();
   ok('真实 MP4 导入成功并解析时长与分辨率（320×180）', titleTxt.includes('stage-led.mp4') && titleTxt.includes('320×180'), titleTxt);
   ok('导入合法视频后错误提示自动清空', (await page.locator('.video-error').count()) === 0);
-  ok('四要素视频引用框同步回填文件名', avVideoRef === 'stage-led.mp4', `ref=${avVideoRef}`);
 
   // ---- 4. 路径编排页：时间轴视频行、偏移、排练倍率与多类视频卡点 ----
-  await page.locator('.workspace-nav .rail-btn', { hasText: '路径编排' }).click();
   await page.locator('.show-timeline-video-row').waitFor();
   ok('统一时间轴绘制视频轨与播放区间', (await page.locator('.timeline-video-span').count()) === 1);
 
@@ -369,11 +373,20 @@ try {
   const previewStoppedOnEstop = await page.locator('.editor-bar.local-preview button', { hasText: '预演' }).isVisible();
   ok('全局急停立即暂停大屏视频并切换 estop 纯黑保护', stagePausedOnEstop && previewStoppedOnEstop);
 
-  // 切到现场演控雷达页执行真实两步确认解除急停，验证解除后视频/预演绝不自动恢复播放
-  await page.locator('.workspace-nav .rail-btn', { hasText: '现场演控' }).click();
-  await page.locator('.video-strip').waitFor({ timeout: 4000 });
-  const stripTxt = (await page.locator('.video-strip').textContent()) ?? '';
-  ok('现场演控页显示紧凑视频同步条与急停黑屏状态', stripTxt.includes('stage-led.mp4') && stripTxt.includes('急停黑屏保护'), stripTxt);
+  // 切到现场演控雷达页：验证 44px 命令栏紧凑视频芯片与急停黑屏状态，再执行两步确认解除急停
+  await page.locator('[data-testid="nav-perform"]').click();
+  await page.locator('[data-testid="video-chip-mode"]').waitFor({ state: 'visible', timeout: 8000 });
+  const chipExpandTxt = (await page.locator('[data-testid="video-chip-expand"]').textContent()) ?? '';
+  await page.locator('[data-testid="video-chip-expand"]').click();
+  await page.locator('[data-testid="video-chip-popover"]').waitFor({ state: 'visible', timeout: 4000 });
+  const popTxt = (await page.locator('[data-testid="video-chip-popover"]').textContent()) ?? '';
+  ok(
+    '现场演控页显示紧凑视频同步芯片与急停黑屏状态',
+    popTxt.includes('stage-led.mp4') && (chipExpandTxt.includes('急停黑屏保护') || popTxt.includes('急停黑屏保护')),
+    `chip=${chipExpandTxt} | pop=${popTxt}`,
+  );
+  // 收起浮层避免遮挡两步解除急停按钮
+  await page.keyboard.press('Escape');
 
   // 切到雷达调度子视图执行真实两步确认解除全局急停
   const radarTab = page.locator('button', { hasText: /空管雷达|雷达/ }).first();

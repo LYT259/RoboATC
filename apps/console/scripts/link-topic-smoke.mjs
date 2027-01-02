@@ -94,10 +94,9 @@ try {
   await page.locator('.rm-connect-all').click();
   await page.waitForTimeout(800);
 
-  // 2. 切至「开演检查」页并展开「诊断详情」折叠区
-  await page.locator('.workspace-nav .rail-btn', { hasText: /开演检查|Preflight/ }).click();
-  await page.locator('details.diagnostic-details > summary').waitFor({ state: 'visible', timeout: 10_000 });
-  await page.locator('details.diagnostic-details > summary').click();
+  // 2. 切至「机器 → 链路与诊断」子页签（Wave 2 Phase B：遥测/链路质量/Topic 浏览器收拢为机队枢纽诊断子页签）
+  await page.locator('[data-testid="robots-tab-diag"]').waitFor({ state: 'visible', timeout: 10_000 });
+  await page.locator('[data-testid="robots-tab-diag"]').click();
 
   // 3. 验证 §10.6 链路质量诊断面板
   await page.locator('[data-testid="link-quality-panel"]').waitFor({ state: 'visible', timeout: 12_000 });
@@ -203,10 +202,11 @@ try {
   await page.locator('[data-testid="lq-reset-btn"]').click();
   ok('清空链路统计按钮响应正常', await page.locator('[data-testid="link-quality-panel"]').isVisible());
 
-  // 5. 回归保护：旧版 .telemetry-table 与 .topic-browser 原位保留
+  // 5. 回归保护：.telemetry-table 与新版 TopicBrowserPanel 同屏展示（已移除旧版冗余静态 .topic-browser）
   ok(
-    '既有 .telemetry-table 与 .topic-browser 原位保留（零旧冒烟回归）',
-    (await page.locator('.telemetry-table').isVisible()) && (await page.locator('.topic-browser').isVisible()),
+    '既有 .telemetry-table 与新版 TopicBrowserPanel 原位同屏展示',
+    (await page.locator('.telemetry-table').isVisible()) &&
+      (await page.locator('[data-testid="topic-browser-panel"]').isVisible()),
   );
 
   ok('全程零未捕获 pageerror', pageErrors.length === 0, pageErrors.join('; '));

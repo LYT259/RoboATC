@@ -1,24 +1,21 @@
 /**
- * appSections —— `App.tsx` 视图切片与辅助 Hook 统一导出入口（路线 4 · Wave 1 + 第二轮深度瘦身）。
- *
- * `App.tsx` 从本入口导入各高内聚视图切片，并通过清晰预留的 slot props
- * （`hotReloadSlot` / `rioLogPullSlot` / `afterOverviewSlot` / `oscOutputSlot` / `mediaSyncSlot` 等）
- * 供各并行路线零冲突懒挂载。
+ * appSections —— `App.tsx` 六板块视图切片与辅助 Hook 统一导出入口（Wave 2 · Phase B）。
+ * 注意：`EditorWorkspaceSection` 与 `EditorInspectorSection` 仅导出类型，组件本体由 `App.tsx`
+ * 通过 `React.lazy` 按需加载，避免首屏入口包吞入路径编辑器与音视频面板代码。
  */
 export {
   ProjectSetupSection,
   type ProjectSetupSectionProps,
 } from './ProjectSetupSection';
-export {
-  EditorInspectorSection,
-  type EditorInspectorSectionProps,
-  type PathExportFormat,
+export type {
+  EditorInspectorSectionProps,
+  InspectorTab,
+  PathExportFormat,
 } from './EditorInspectorSection';
-export {
-  EditorWorkspaceSection,
-  type EditorWorkspaceSectionProps,
-  type PreviewGhost,
-  type PreviewState,
+export type {
+  EditorWorkspaceSectionProps,
+  PreviewGhost,
+  PreviewState,
 } from './EditorWorkspaceSection';
 export {
   PreflightChecksSection,
@@ -34,11 +31,13 @@ export {
   PerformStageSection,
   type PerformStageSectionProps,
   type PerformViewMode,
+  type PerformRuntimeStatus,
 } from './PerformStageSection';
 export {
   RobotsFleetSection,
   dsStateText,
   type RobotsFleetSectionProps,
+  type RobotsSubTab,
 } from './RobotsFleetSection';
 export {
   SessionTransportBar,
@@ -81,3 +80,22 @@ export {
   type DiagnosticsFeedApi,
   type DiagnosticsSnapshot,
 } from './useDiagnosticsFeed';
+export {
+  useStage3DViewData,
+  type UseStage3DViewDataOptions,
+  type Stage3DViewData,
+} from './useStage3DViewData';
+export {
+  usePreflightGate,
+  type UsePreflightGateOptions,
+  type PreflightGateState,
+} from './usePreflightGate';
+export {
+  useAppTauriBindings,
+  type UseAppTauriBindingsOptions,
+  type AppTauriBindingsState,
+} from './useAppTauriBindings';
+export {
+  buildAppAiContext,
+  type BuildAppAiContextParams,
+} from './buildAppAiContext';

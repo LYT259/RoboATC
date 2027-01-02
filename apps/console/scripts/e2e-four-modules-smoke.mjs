@@ -241,8 +241,12 @@ try {
   }, 6000);
   ok('5900 多机位实时同步在线终端名录', Boolean(terminalsSynced));
 
-  // ---- 检验 3：主控连接真实 NT4 机器人并跑通 combined 完整调度闭环 ----
+  // ---- 检验 3：主控连接真实 NT4 机器人并跑通 combined 完整调度闭环（9021/9022 为隔离仿真号段，先显式切本机仿真） ----
   await masterPage.locator('.workspace-nav .rail-btn', { hasText: '机器' }).click();
+  const switchSimBtn = masterPage.locator('[data-testid="rm-switch-all-sim"]');
+  if ((await switchSimBtn.count()) >= 1) {
+    await switchSimBtn.click();
+  }
   await masterPage.locator('.rm-connect-all').click();
   const robotsLive = await waitUntil(async () => (await masterPage.locator('.robot-card[data-live="true"]').count()) >= 2, 10000);
   ok('主控经真实 NT4 连上 2 台 fake-robot（9021 / 9022）', Boolean(robotsLive));

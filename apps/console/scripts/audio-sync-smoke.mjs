@@ -71,8 +71,16 @@ try {
   await page.goto(`${BASE_URL}/?muteAudio=1`);
   await page.locator('.rail').waitFor();
 
-  // ---- 1. 项目准备页：四要素槽位兼容 + 静音状态 + 非法文件容错 + 真实 WAV 导入 ----
-  ok('项目准备页保留音/视频引用两槽位（兼容四要素门禁）', (await page.locator('.ed-av-ref').count()) === 2);
+  // ---- 1. 项目准备页：四要素 KPI 状态卡 → 切至路径编排「音轨」标签执行真实 WAV 导入 ----
+  const fourKpi = page.locator('[data-testid="project-four-kpi"]');
+  await fourKpi.waitFor();
+  ok('项目准备页展示四要素状态卡（兼容四要素门禁）', (await fourKpi.getAttribute('data-valid')) === 'true');
+
+  await page.locator('[data-testid="nav-edit"]').click();
+  await page.locator('.show-timeline').waitFor();
+  await page.locator('[data-testid="inspector-tab-audio"]').click();
+  await page.locator('.audio-panel').waitFor();
+
   const mutePressed = await page.locator('.audio-panel .audio-mute-btn').getAttribute('aria-pressed');
   ok('自动化测试默认应用内静音', mutePressed === 'true', `aria-pressed=${mutePressed}`);
 
@@ -86,7 +94,7 @@ try {
   const errTxt = (await page.locator('.audio-error').textContent()) ?? '';
   ok('不支持的音频扩展名返回明确错误提示', errTxt.includes('unsupported_audio_format'), errTxt);
 
-  // 1b. 导入真实 4.0s WAV -> 解码真实波形与时长，并同步四要素引用槽位
+  // 1b. 导入真实 4.0s WAV -> 解码真实波形与时长，并同步时间轴波形
   await page.locator('.audio-file-input').setInputFiles({
     name: 'stage-bgm.wav',
     mimeType: 'audio/wav',
@@ -99,16 +107,11 @@ try {
   );
   const waveBars = await page.locator('.audio-wave-bar').count();
   const titlePill = (await page.locator('.audio-panel-title').textContent()) ?? '';
-  const avRef0 = await page.locator('.ed-av-ref').nth(0).inputValue();
   ok('真实 WAV 导入后绘制波形柱', waveBars >= 80, `bars=${waveBars}`);
   ok('解码出正确文件名与时长 (~4.0s)', titlePill.includes('stage-bgm.wav') && titlePill.includes('4.0s'), titlePill);
   ok('错误横幅自动清除', (await page.locator('.audio-error').count()) === 0);
-  ok('四要素音频引用框同步回填文件名', avRef0 === 'stage-bgm.wav', `ref=${avRef0}`);
 
   // ---- 2. 路径编排页：时间轴叠绘波形、偏移、排练倍率、卡点编辑与触发 ----
-  await page.locator('.workspace-nav .rail-btn', { hasText: '路径编排' }).click();
-  await page.locator('.show-timeline').waitFor();
-
   const tlAudioBars = await page.locator('.timeline-audio-peak').count();
   ok('统一时间轴底部叠绘音频波形', tlAudioBars >= 80, `timelineBars=${tlAudioBars}`);
 
@@ -171,13 +174,16 @@ try {
     savedTrack.cues.length === 2,
     JSON.stringify(savedTrack));
 
-  // ---- 3. 现场演控页：紧凑音频条与最近卡点播报 ----
-  await page.locator('.workspace-nav .rail-btn', { hasText: '现场演控' }).click();
-  await page.locator('.audio-strip').waitFor();
-  const stripText = (await page.locator('.audio-strip').textContent()) ?? '';
-  ok('现场演控页显示紧凑音频同步条与已触发卡点',
-    stripText.includes('stage-bgm.wav') && stripText.includes('已静音') && stripText.includes('卡点定格'),
-    stripText);
+  // ---- 3. 现场演控页：44px 单行命令栏紧凑音频芯片与展开详情浮层 ----
+  await page.locator('[data-testid="nav-perform"]').click();
+  await page.locator('[data-testid="audio-chip-mode"]').waitFor({ state: 'visible', timeout: 8000 });
+  const chipMuteTxt = (await page.locator('[data-testid="audio-chip-mute"]').textContent()) ?? '';
+  await page.locator('[data-testid="audio-chip-expand"]').click();
+  await page.locator('[data-testid="audio-chip-popover"]').waitFor({ state: 'visible', timeout: 4000 });
+  const popText = (await page.locator('[data-testid="audio-chip-popover"]').textContent()) ?? '';
+  ok('现场演控页显示紧凑音频同步芯片与已触发卡点浮层',
+    popText.includes('stage-bgm.wav') && chipMuteTxt.includes('已静音') && popText.includes('卡点定格'),
+    `chip=${chipMuteTxt} | pop=${popText}`);
 
   ok('全程无未捕获页面异常', pageErrors.length === 0, pageErrors.join('; '));
   await ctx.close();

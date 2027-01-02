@@ -15,6 +15,12 @@ export type ShowPhase = 'idle' | 'running' | 'held';
 
 export type RehearsalSpeed = 0.25 | 0.5 | 0.75 | 1.0;
 
+export interface CustomShowRunOptions {
+  showId: string;
+  durationShowUs: number;
+  paths: Map<number, RobotShowPath>;
+}
+
 export interface ShowControl {
   phase: ShowPhase;
   /** 当前演出时钟（秒，供显示） */
@@ -25,6 +31,8 @@ export interface ShowControl {
   speed: RehearsalSpeed;
   setSpeed: (s: RehearsalSpeed) => void;
   start: () => void;
+  /** 以临时自定义路径（如低速安全回位轨迹）启动一次受控运行，结束或停止后自动恢复原编排 */
+  startCustom: (override: CustomShowRunOptions) => void;
   hold: () => void;
   resume: () => void;
   stop: () => void;
@@ -51,25 +59,32 @@ export function useShow(
   phaseRef.current = phase;
   const onEventRef = useRef(onEvent);
   onEventRef.current = onEvent;
+  const activeDurationUsRef = useRef<number>(durationShowUs);
+  const customRunActiveRef = useRef<boolean>(false);
+  if (!customRunActiveRef.current) {
+    activeDurationUsRef.current = durationShowUs;
+  }
 
   const currentTShowUs = useCallback((): number => {
+    const durUs = activeDurationUsRef.current;
     const { startMs, baseUs } = baseRef.current;
     if (phaseRef.current === 'running') {
       // 到演出时长自动收尾：时钟冻结在时长处（机器人保持），操作员再点「结束演出」撤使能
       // 排练倍率：墙钟流逝 × speed → 演出时钟走得慢（§10.1 彩排标准做法）
-      return Math.min(baseUs + (performance.now() - startMs) * 1000 * speedRef.current, durationShowUs);
+      return Math.min(baseUs + (performance.now() - startMs) * 1000 * speedRef.current, durUs);
     }
-    return Math.min(baseUs, durationShowUs);
-  }, [durationShowUs]);
+    return Math.min(baseUs, durUs);
+  }, []);
 
   // 节拍源用 Worker（tick-source）：后台标签的 setInterval 被节流到 ~1 次/分钟，
   // 曾实测导致演出时钟断流全场自动停；Worker 节拍不受钳制
   useEffect(() => {
     const unsub = subscribeTicks(1, () => {
+      const durUs = activeDurationUsRef.current;
       const tShowUs = currentTShowUs();
-      if (phaseRef.current === 'running' && tShowUs >= durationShowUs) {
+      if (phaseRef.current === 'running' && tShowUs >= durUs) {
         // 到点自动 hold（安全：不再无限期保持使能行驶完毕的机器人）
-        baseRef.current = { startMs: performance.now(), baseUs: durationShowUs };
+        baseRef.current = { startMs: performance.now(), baseUs: durUs };
         setPhase('held');
         setEnded(true);
         onEventRef.current?.('ended');
@@ -82,9 +97,11 @@ export function useShow(
       setTShowSeconds(tShowUs / 1e6);
     });
     return unsub;
-  }, [currentTShowUs, publishClock, durationShowUs]);
+  }, [currentTShowUs, publishClock]);
 
   const start = useCallback((): void => {
+    customRunActiveRef.current = false;
+    activeDurationUsRef.current = durationShowUs;
     baseRef.current = { startMs: performance.now(), baseUs: 0 };
     setEnded(false);
     setPhase('running');
@@ -93,7 +110,25 @@ export function useShow(
       sendCommand(team, { kind: 'arm', showId, segmentId: 0, path: paths?.get(team) });
       sendCommand(team, { kind: 'start', showId, tStartShowUs: 0 });
     }
-  }, [sendCommand, teams, showId, paths]);
+  }, [sendCommand, teams, showId, paths, durationShowUs]);
+
+  const startCustom = useCallback(
+    (override: CustomShowRunOptions): void => {
+      customRunActiveRef.current = true;
+      activeDurationUsRef.current = Math.max(500_000, override.durationShowUs);
+      baseRef.current = { startMs: performance.now(), baseUs: 0 };
+      setEnded(false);
+      setPhase('running');
+      onEventRef.current?.('start');
+      for (const team of teams) {
+        const p = override.paths.get(team);
+        if (!p) continue;
+        sendCommand(team, { kind: 'arm', showId: override.showId, segmentId: 0, path: p });
+        sendCommand(team, { kind: 'start', showId: override.showId, tStartShowUs: 0 });
+      }
+    },
+    [sendCommand, teams],
+  );
 
   const hold = useCallback((): void => {
     if (phaseRef.current !== 'running') return;
@@ -110,13 +145,15 @@ export function useShow(
   }, [currentTShowUs, ended]);
 
   const stop = useCallback((): void => {
+    customRunActiveRef.current = false;
+    activeDurationUsRef.current = durationShowUs;
     setPhase('idle');
     setEnded(false);
     baseRef.current = { startMs: performance.now(), baseUs: 0 };
     setTShowSeconds(0);
     onEventRef.current?.('stop');
     for (const team of teams) sendCommand(team, { kind: 'stop' });
-  }, [sendCommand, teams]);
+  }, [sendCommand, teams, durationShowUs]);
 
-  return { phase, tShowSeconds, ended, speed, setSpeed, start, hold, resume, stop };
+  return { phase, tShowSeconds, ended, speed, setSpeed, start, startCustom, hold, resume, stop };
 }

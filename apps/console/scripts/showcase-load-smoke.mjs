@@ -116,23 +116,42 @@ try {
   ok(
     '项目概览指标刷新为 6 机 / 6 条路径 / 150.0 s',
     metricsTexts.length >= 3 &&
-      metricsTexts[0]?.trim() === '6' &&
+      /(?:^|\/\s*)6$/.test(metricsTexts[0]?.trim() ?? '') &&
       metricsTexts[1]?.trim() === '6' &&
       /150\.0\s*s/.test(metricsTexts[2]?.trim() ?? ''),
     JSON.stringify(metricsTexts),
   );
 
-  const avInputs = await page.locator('.media-fields input.ed-av-ref').evaluateAll((els) =>
-    els.map((el) => (/** @type {HTMLInputElement} */ (el)).value),
-  );
+  const fourKpi = page.locator('[data-testid="project-four-kpi"]');
+  const fourValid = await fourKpi.getAttribute('data-valid');
+  const fourOkPills = await fourKpi.locator('.four-pill.is-ok').count();
   ok(
-    '音视频工程槽位已填充示范 WAV 与 LED MP4 引用',
-    avInputs[0] === 'showcase-6bot-150s-clicktrack.wav' &&
-      avInputs[1] === 'showcase-6bot-150s-stage-led.mp4',
-    JSON.stringify(avInputs),
+    '项目概览四要素状态卡已点亮路线/音轨/视频/巡边状态',
+    fourValid === 'true' && fourOkPills >= 3,
+    `valid=${fourValid}, okPills=${fourOkPills}`,
   );
 
-  // 3. 核验 16 个音频卡点与 11 个视频卡点均在面板渲染且覆盖全部动作/类别
+  // 3. 切到路径编排页验证 6 机标签、150s 时间轴、画布无塌陷、0 碰撞告警，以及音/视频标签内 16+11 个卡点
+  await page.locator('[data-testid="nav-edit"]').click();
+  await page.locator('.editor-bar').waitFor({ state: 'visible', timeout: 8000 });
+  await page.waitForTimeout(300);
+
+  const tabCount = await page.locator('.editor-robot-tabs button').count();
+  const lastTick = (await page.locator('.show-timeline .timeline-tick').last().textContent().catch(() => ''))?.trim();
+  const canvasBox = await page.locator('.editor-canvas-wrap').boundingBox();
+  const violationCount = await page.locator('.editor-violation').count();
+  ok(
+    '路径编排页展示 6 机标签、150s 末刻度、画布未塌陷且零碰撞告警',
+    tabCount === 6 &&
+      lastTick === '150s' &&
+      Boolean(canvasBox && canvasBox.height >= 200) &&
+      violationCount === 0,
+    `tabs=${tabCount}, lastTick=${lastTick}, canvasH=${canvasBox?.height?.toFixed(0)}, violations=${violationCount}`,
+  );
+
+  await page.locator('[data-testid="inspector-tab-audio"]').click();
+  await page.locator('.audio-panel').waitFor({ state: 'visible', timeout: 6000 });
+  const audioTitle = (await page.locator('.audio-panel-title').textContent()) ?? '';
   const audioChipCount = await page.locator('.audio-cue-chip').count();
   const audioActionCoverage = await page.evaluate(() => ({
     marker: document.querySelectorAll('.audio-cue-chip.act-marker').length,
@@ -141,15 +160,19 @@ try {
     segment: document.querySelectorAll('.audio-cue-chip.act-segment').length,
   }));
   ok(
-    '音频轨面板生效 16 个卡点且覆盖 marker/hold/mech/segment 四类',
-    audioChipCount === 16 &&
+    '音频轨标签生效示范 WAV 与 16 个卡点且覆盖 marker/hold/mech/segment 四类',
+    audioTitle.includes('showcase-6bot-150s-clicktrack.wav') &&
+      audioChipCount === 16 &&
       audioActionCoverage.marker > 0 &&
       audioActionCoverage.hold > 0 &&
       audioActionCoverage.mech > 0 &&
       audioActionCoverage.segment > 0,
-    `count=${audioChipCount} ${JSON.stringify(audioActionCoverage)}`,
+    `title=${audioTitle}, count=${audioChipCount} ${JSON.stringify(audioActionCoverage)}`,
   );
 
+  await page.locator('[data-testid="inspector-tab-video"]').click();
+  await page.locator('.video-panel').waitFor({ state: 'visible', timeout: 6000 });
+  const videoTitle = (await page.locator('.video-panel-title').textContent()) ?? '';
   const videoChipCount = await page.locator('.video-cue-chip').count();
   const videoKindCoverage = await page.evaluate(() => ({
     chapter: document.querySelectorAll('.video-cue-chip.kind-chapter').length,
@@ -158,13 +181,14 @@ try {
     marker: document.querySelectorAll('.video-cue-chip.kind-marker').length,
   }));
   ok(
-    '视频轨面板生效 11 个卡点且覆盖 chapter/overlay/blackout/marker',
-    videoChipCount === 11 &&
+    '视频轨标签生效示范 LED MP4 与 11 个卡点且覆盖 chapter/overlay/blackout/marker',
+    videoTitle.includes('showcase-6bot-150s-stage-led.mp4') &&
+      videoChipCount === 11 &&
       videoKindCoverage.chapter === 4 &&
       videoKindCoverage.overlay === 4 &&
       videoKindCoverage.blackout === 2 &&
       videoKindCoverage.marker === 1,
-    `count=${videoChipCount} ${JSON.stringify(videoKindCoverage)}`,
+    `title=${videoTitle}, count=${videoChipCount} ${JSON.stringify(videoKindCoverage)}`,
   );
 
   // 4. 核验持久化状态（机队、150s Show、舞台四区、应用内默认静音）
@@ -198,24 +222,6 @@ try {
       audioMuted: persisted.audioMuted,
       videoMuted: persisted.videoMuted,
     }),
-  );
-
-  // 5. 切到路径编排页验证 6 机标签、150s 时间轴、画布无塌陷与零碰撞告警
-  await page.locator('.workspace-nav .rail-btn', { hasText: '路径编排' }).click();
-  await page.locator('.editor-bar').waitFor({ state: 'visible', timeout: 8000 });
-  await page.waitForTimeout(300);
-
-  const tabCount = await page.locator('.editor-robot-tabs button').count();
-  const lastTick = (await page.locator('.show-timeline .timeline-tick').last().textContent().catch(() => ''))?.trim();
-  const canvasBox = await page.locator('.editor-canvas-wrap').boundingBox();
-  const violationCount = await page.locator('.editor-violation').count();
-  ok(
-    '路径编排页展示 6 机标签、150s 末刻度、画布未塌陷且零碰撞告警',
-    tabCount === 6 &&
-      lastTick === '150s' &&
-      Boolean(canvasBox && canvasBox.height >= 200) &&
-      violationCount === 0,
-    `tabs=${tabCount}, lastTick=${lastTick}, canvasH=${canvasBox?.height?.toFixed(0)}, violations=${violationCount}`,
   );
 
   // 6. 切到现场演控 3D 视图确认四区与巡边叠加层正常渲染且全程 0 pageerror
