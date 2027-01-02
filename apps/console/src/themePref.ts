@@ -5,12 +5,14 @@
  *  - 跟随系统时监听 prefers-color-scheme 变更,即时切换免重启
  */
 import { useSyncExternalStore } from 'react';
+import { persistedSet } from './appStorage';
 
 export type ThemePref = 'auto' | 'light' | 'dark';
 export type ResolvedTheme = 'light' | 'dark';
 
 const KEY = 'roboatc.theme';
 const EVT = 'roboatc:theme-change';
+let themeListenersBound = false;
 
 export function getThemePref(): ThemePref {
   try {
@@ -22,14 +24,15 @@ export function getThemePref(): ThemePref {
 }
 
 export function setThemePref(p: ThemePref): void {
-  try {
-    localStorage.setItem(KEY, p);
-  } catch { /* 配额满静默 */ }
-  window.dispatchEvent(new CustomEvent(EVT, { detail: p }));
+  persistedSet(KEY, p);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(EVT, { detail: p }));
+  }
   applyTheme();
 }
 
 function systemDark(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
   return window.matchMedia('(prefers-color-scheme: dark)').matches;
 }
 
@@ -37,22 +40,27 @@ export function resolvedTheme(pref: ThemePref = getThemePref()): ResolvedTheme {
   return pref === 'auto' ? (systemDark() ? 'dark' : 'light') : pref;
 }
 
-/** 把解析态写到根节点——main.tsx 渲染前先调一次,避免主题闪变 */
+/** 把解析态写到根节点——main.tsx 水合前后调用,避免主题闪变并同步水合真值 */
 export function applyTheme(): void {
+  if (typeof document === 'undefined') return;
   const r = resolvedTheme();
   document.documentElement.dataset.theme = r;
   document.documentElement.style.colorScheme = r;
 }
 
-/** 持续应用:偏好变更 + 系统深浅变更(auto 时)都即时生效 */
+/** 持续应用（幂等）:偏好变更 + 系统深浅变更(auto 时)都即时生效 */
 export function initTheme(): void {
   applyTheme();
+  if (themeListenersBound || typeof window === 'undefined') return;
+  themeListenersBound = true;
   window.addEventListener(EVT, applyTheme as EventListener);
   window.addEventListener('storage', applyTheme);
-  const mq = window.matchMedia('(prefers-color-scheme: dark)');
-  mq.addEventListener('change', () => {
-    if (getThemePref() === 'auto') applyTheme();
-  });
+  if (typeof window.matchMedia === 'function') {
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    mq.addEventListener('change', () => {
+      if (getThemePref() === 'auto') applyTheme();
+    });
+  }
 }
 
 function subscribe(cb: () => void): () => void {

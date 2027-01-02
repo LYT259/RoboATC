@@ -1,45 +1,58 @@
-import { StrictMode } from 'react';
+import { lazy, StrictMode, Suspense } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import { ErrorBoundary } from './ErrorBoundary';
 import { I18nProvider, useI18n } from './i18n';
 import { hydrateTauriStore } from './appStorage';
 import { isTauriShell } from './useBackends';
-import { initTheme } from './themePref';
+import { applyTheme, initTheme } from './themePref';
 import { initIconPref } from './iconPref';
-import {
-  StageVideoWindow,
-  isStageVideoWindowMode,
-  stageVideoStringsFromI18n,
-} from './StageVideoWindow';
+import { migrateLegacyUpdateChannel } from './updateChannel';
 import './styles.css';
 import './workspace.css';
 
-function StageVideoEntry(): JSX.Element {
-  const { S } = useI18n();
-  return <StageVideoWindow strings={stageVideoStringsFromI18n(S)} />;
+// ?stageVideo=1 独立舞台 LED 大屏输出窗：仅在参数命中时动态加载 StageVideoWindow（瘦身主入口 ~25 kB）
+const StageVideoEntryLazy = lazy(() =>
+  import('./StageVideoWindow').then((m) => ({
+    default: function StageVideoEntry(): JSX.Element {
+      const { S } = useI18n();
+      return <m.StageVideoWindow strings={m.stageVideoStringsFromI18n(S)} />;
+    },
+  })),
+);
+
+function detectStageVideoWindowMode(): boolean {
+  if (typeof window === 'undefined') return false;
+  const sp = new URLSearchParams(window.location.search);
+  return sp.get('stageVideo') === '1' || sp.get('stageVideo') === 'true';
 }
 
 // ?stageVideo=1 独立舞台 LED 大屏输出窗：纯净纯黑全屏渲染，绝不挂载 App / 绝不拉起 sidecar
-const stageVideoMode = isStageVideoWindowMode();
+const stageVideoMode = detectStageVideoWindowMode();
 
-// Tauri 壳内先水合偏好（plugin-store → localStorage）再挂 React——
-// 语言/场地首帧即正确,消费方保持同步读零改动;浏览器环境为 no-op 直挂
-// tauri-shell 类：overlay 标题栏模式下 header 为红绿灯让位并充当拖拽区
-// 主题：渲染前先应用(§10.4-9 三态,免闪变),并持续跟随系统深浅
+// Tauri 壳内先水合偏好（plugin-store → localStorage）再同步主题/图标并挂 React——
+// 消除水合竞态（水合前先预涂主题防闪变，水合后再以 plugin-store 真值初始化主题与 Dock 图标）
 if (!stageVideoMode) {
   document.documentElement.classList.toggle('tauri-shell', isTauriShell());
-  initTheme();
-  // 应用图标 Dock 磁贴:三态偏好(跟随系统/固定浅/深),渲染前先推一次,
-  // 之后持续跟随——与主题同一时机初始化
-  initIconPref();
+  applyTheme();
 }
 void hydrateTauriStore().finally(() => {
+  if (!stageVideoMode) {
+    migrateLegacyUpdateChannel();
+    initTheme();
+    initIconPref();
+  }
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
       <ErrorBoundary>
         <I18nProvider>
-          {stageVideoMode ? <StageVideoEntry /> : <App />}
+          {stageVideoMode ? (
+            <Suspense fallback={<div style={{ position: 'fixed', inset: 0, background: 'black' }} />}>
+              <StageVideoEntryLazy />
+            </Suspense>
+          ) : (
+            <App />
+          )}
         </I18nProvider>
       </ErrorBoundary>
     </StrictMode>,

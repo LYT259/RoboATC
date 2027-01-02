@@ -9,6 +9,7 @@
  *  - 浏览器端 no-op;与 themePref 同构:自定义事件广播 + useSyncExternalStore。
  */
 import { useSyncExternalStore } from 'react';
+import { persistedSet } from './appStorage';
 import { isTauriShell } from './useBackends';
 
 export type IconPref = 'auto' | 'light' | 'dark';
@@ -16,6 +17,7 @@ export type ResolvedIcon = 'light' | 'dark';
 
 const KEY = 'roboatc.appIcon';
 const EVT = 'roboatc:appIcon-change';
+let iconListenersBound = false;
 
 export function getIconPref(): IconPref {
   try {
@@ -27,14 +29,15 @@ export function getIconPref(): IconPref {
 }
 
 export function setIconPref(p: IconPref): void {
-  try {
-    localStorage.setItem(KEY, p);
-  } catch { /* 配额满静默 */ }
-  window.dispatchEvent(new CustomEvent(EVT, { detail: p }));
+  persistedSet(KEY, p);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(EVT, { detail: p }));
+  }
   void pushDockIcon();
 }
 
 function systemDark(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
   return window.matchMedia('(prefers-color-scheme: dark)').matches;
 }
 
@@ -52,15 +55,19 @@ async function pushDockIcon(): Promise<void> {
   }
 }
 
-/** 持续应用:偏好变更 + 系统深浅变更(auto 时)都即时重推 */
+/** 持续应用（幂等）:偏好变更 + 系统深浅变更(auto 时)都即时重推 */
 export function initIconPref(): void {
   void pushDockIcon();
+  if (iconListenersBound || typeof window === 'undefined') return;
+  iconListenersBound = true;
   window.addEventListener(EVT, () => { void pushDockIcon(); });
   window.addEventListener('storage', () => { void pushDockIcon(); });
-  const mq = window.matchMedia('(prefers-color-scheme: dark)');
-  mq.addEventListener('change', () => {
-    if (getIconPref() === 'auto') void pushDockIcon();
-  });
+  if (typeof window.matchMedia === 'function') {
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    mq.addEventListener('change', () => {
+      if (getIconPref() === 'auto') void pushDockIcon();
+    });
+  }
 }
 
 function subscribe(cb: () => void): () => void {

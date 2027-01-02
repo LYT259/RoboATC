@@ -32,10 +32,8 @@ export { LANGUAGES, detectLang, isLang, langInfo } from './langs';
 
 const STORAGE_KEY = 'roboatc.lang';
 
-const PACKS: Record<Lang, Strings> = {
+const HAND_PACKS: Partial<Record<Lang, Strings>> = {
   'zh-CN': S,
-  'zh-TW': deriveZhTW(S),
-  'zh-HK': deriveZhHK(S),
   'en-US': EN,
   'es-MX': ES,
   'fr-CA': FR,
@@ -44,6 +42,25 @@ const PACKS: Record<Lang, Strings> = {
   'he-IL': HE,
   'ja-JP': JA,
 };
+
+/** 繁体两制按需懒派生缓存（避免非繁中语言冷启时同步执行 2,482 条 OpenCC 转换） */
+const derivedPackCache = new Map<Lang, Strings>();
+
+/** 按语言码获取词典包：`zh-TW` / `zh-HK` 首次命中才懒派生并写入 Map 缓存 */
+export function getStringsPack(lang: Lang): Strings {
+  const hand = HAND_PACKS[lang];
+  if (hand) return hand;
+  const cached = derivedPackCache.get(lang);
+  if (cached) return cached;
+  const derived = lang === 'zh-TW' ? deriveZhTW(S) : deriveZhHK(S);
+  derivedPackCache.set(lang, derived);
+  return derived;
+}
+
+/** 查询繁体派生包是否已完成懒派生并命中缓存（供冷启性能单测断言） */
+export function isDerivedPackCached(lang: 'zh-TW' | 'zh-HK'): boolean {
+  return derivedPackCache.has(lang);
+}
 
 /** 跟随系统：检测链在 langs.ts（精确 region/脚本 → 主语言 → en-US 兜底） */
 function systemLang(): Lang {
@@ -64,7 +81,7 @@ function readStoredPref(): LangPref {
  * 类组件（ErrorBoundary）读取当前语言包的非响应式出口——
  * 语言切换时类组件不重渲（错误页属罕见路径,可接受;注释见 ADR-0008 骨架范围）。
  */
-let liveStrings: Strings = PACKS['zh-CN'];
+let liveStrings: Strings = getStringsPack('zh-CN');
 export function getCurrentStrings(): Strings {
   return liveStrings;
 }
@@ -81,7 +98,7 @@ const Ctx = createContext<I18nCtx | null>(null);
 export function I18nProvider({ children }: { children: ReactNode }): JSX.Element {
   const [pref, setPrefState] = useState<LangPref>(readStoredPref);
   const lang: Lang = pref === 'auto' ? systemLang() : pref;
-  const pack = PACKS[lang];
+  const pack = getStringsPack(lang);
 
   const setPref = (p: LangPref): void => {
     setPrefState(p);

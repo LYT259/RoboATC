@@ -4,10 +4,9 @@
  *  - 每台独立目标:模拟器(127.0.0.1)或真机(自填 host,NT4 端口默认 5810)
  *  - 维护位姿/健康/轨迹状态,定时器节流刷新到 React（20Hz 位姿流不逐帧 setState）
  */
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { createNtLink, type NtLink, type RobotConnection } from '@roboatc/nt-link';
 import {
-  simTopology,
   type PoseSample,
   type RobotDispatchCommand,
   type RobotDispatchReport,
@@ -17,7 +16,7 @@ import {
   type ShowClockSample,
   type StageZoneConfig,
 } from '@roboatc/show-protocol';
-import { targetAddr, type RobotTarget } from './robotRegistry';
+import { defaultTargetForTeam, saveTargets, targetAddr, type RobotTarget } from './robotRegistry';
 
 /** 数据流引出（录制等），实现须为稳定引用（存 ref 内部轮换，不进 effect 依赖） */
 export interface RobotsTap {
@@ -62,23 +61,106 @@ interface Entry {
   pose: PoseSample | null;
   health: RobotHealth | null;
   trail: Array<{ x: number; y: number }>;
+  trailVersion: number;
   rttMs: number;
   hardware: RobotHardware | null;
 }
 
 function blankEntry(): Entry {
-  return { conn: null, addr: null, connected: false, lastPoseMs: 0, pose: null, health: null, trail: [], rttMs: -1, hardware: null };
+  return {
+    conn: null,
+    addr: null,
+    connected: false,
+    lastPoseMs: 0,
+    pose: null,
+    health: null,
+    trail: [],
+    trailVersion: 0,
+    rttMs: -1,
+    hardware: null,
+  };
+}
+
+/**
+ * 构造「连接全部」目标表：保留每台机器既有的真机/仿真目标，绝不将已配置的真机 IP 强覆为 `sim`；
+ * 缺省条目按号段填充默认目标（9001–9009 → `sim`，真实队号 → `10.TE.AM.2:5810`）。
+ */
+export function buildConnectAllTargets(
+  teams: readonly RobotId[],
+  currentTargets: Readonly<Record<number, RobotTarget>>,
+): { targets: Record<number, RobotTarget>; enabled: RobotId[] } {
+  const next: Record<number, RobotTarget> = { ...currentTargets };
+  const enabled: RobotId[] = [];
+  for (const team of teams) {
+    const existing = next[team];
+    if (!existing) {
+      next[team] = defaultTargetForTeam(team);
+    } else if (existing.kind === 'real' && !existing.host.trim()) {
+      next[team] = defaultTargetForTeam(team);
+    }
+    enabled.push(team);
+  }
+  return { targets: next, enabled };
+}
+
+/** 显式将当前机队全部切回模拟器目标（供独立「全部切模拟」操作调用） */
+export function buildSwitchAllToSimTargets(
+  teams: readonly RobotId[],
+  currentTargets: Readonly<Record<number, RobotTarget>>,
+): Record<number, RobotTarget> {
+  const next: Record<number, RobotTarget> = { ...currentTargets };
+  for (const team of teams) {
+    next[team] = { kind: 'sim' };
+  }
+  return next;
+}
+
+/** 比较两次机器人状态快照是否存在实质变化（空闲无连接且无变化时返回 true，跳过无意义重渲染） */
+export function areRobotStatesEqual(
+  prev: readonly RobotState[],
+  next: readonly RobotState[],
+  prevTrailVersions?: ReadonlyMap<RobotId, number>,
+  nextTrailVersions?: ReadonlyMap<RobotId, number>,
+): boolean {
+  if (prev.length !== next.length) return false;
+  for (let i = 0; i < prev.length; i++) {
+    const a = prev[i]!;
+    const b = next[i]!;
+    if (
+      a.robot !== b.robot ||
+      a.connected !== b.connected ||
+      a.live !== b.live ||
+      a.pose !== b.pose ||
+      a.health !== b.health ||
+      a.rttMs !== b.rttMs ||
+      a.hardware !== b.hardware ||
+      a.linked !== b.linked
+    ) {
+      return false;
+    }
+    if (prevTrailVersions && nextTrailVersions) {
+      if ((prevTrailVersions.get(a.robot) ?? 0) !== (nextTrailVersions.get(b.robot) ?? 0)) {
+        return false;
+      }
+    } else if (a.trail !== b.trail || a.trail.length !== b.trail.length) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export function useRobots(
   opts: {
     /** 活动机队（升序） */
     teams: RobotId[];
-    /** 每台连接目标;缺省 = 模拟器 */
+    /** 每台连接目标;缺省 = 按号段默认（9001–9009 为模拟器，真机队号为 10.TE.AM.2:5810） */
     targets: Record<number, RobotTarget>;
     /** 已发起连接的机（会话态;不在此列的保持离线） */
     enabled: RobotId[];
     tap?: RobotsTap;
+    /** 可选回调：调用 `connectAll()` / `switchAllToSim()` 时同步更新外部 targets / enabled 状态 */
+    onTargetsChange?: (next: Record<number, RobotTarget>) => void;
+    onEnabledChange?: (next: RobotId[]) => void;
   },
 ): {
   robots: RobotState[];
@@ -87,18 +169,49 @@ export function useRobots(
   publishClock: (sample: ShowClockSample) => void;
   publishLadder: (scale: number) => void;
   publishStageZones: (zones: StageZoneConfig) => void;
+  /** 连接全部活动机器（保留各自真机目标不覆盖为 sim，默认 9001–9009 保持 sim） */
+  connectAll: () => { targets: Record<number, RobotTarget>; enabled: RobotId[] };
+  /** 显式将全部活动机器切换为模拟器目标并落盘 */
+  switchAllToSim: () => Record<number, RobotTarget>;
 } {
   const { teams, targets, enabled } = opts;
-  // publishClock 每次 render 都是稳定引用（只读 refs），可安全传入其它 hook
+  // publishClock / sendCommand 每次 render 都是稳定引用（只读 refs），可安全传入其它 hook
   const tapRef = useRef<RobotsTap | undefined>(opts.tap);
   tapRef.current = opts.tap;
+  const teamsRef = useRef(teams);
+  teamsRef.current = teams;
+  const targetsRef = useRef(targets);
+  targetsRef.current = targets;
+  const onTargetsChangeRef = useRef(opts.onTargetsChange);
+  onTargetsChangeRef.current = opts.onTargetsChange;
+  const onEnabledChangeRef = useRef(opts.onEnabledChange);
+  onEnabledChangeRef.current = opts.onEnabledChange;
 
   const linkRef = useRef<NtLink | null>(null);
   const entriesRef = useRef(new Map<RobotId, Entry>());
+  const lastFlushedRef = useRef<{
+    states: RobotState[];
+    trailVersions: Map<RobotId, number>;
+  } | null>(null);
 
-  const [robots, setRobots] = useState<RobotState[]>(() =>
-    teams.map((robot) => ({ robot, connected: false, live: false, pose: null, health: null, trail: [], rttMs: -1, hardware: null, linked: false })),
-  );
+  const [robots, setRobots] = useState<RobotState[]>(() => {
+    const initial = [...teams].sort((a, b) => a - b).map((robot) => ({
+      robot,
+      connected: false,
+      live: false,
+      pose: null,
+      health: null,
+      trail: [],
+      rttMs: -1,
+      hardware: null,
+      linked: enabled.includes(robot),
+    }));
+    lastFlushedRef.current = {
+      states: initial,
+      trailVersions: new Map(initial.map((s) => [s.robot, 0])),
+    };
+    return initial;
+  });
 
   // link 生命周期:仅挂载建/卸载销毁(不随 teams/enabled 变化重启全量连接)
   useEffect(() => {
@@ -167,6 +280,7 @@ export function useRobots(
         entry.lastPoseMs = performance.now();
         entry.trail.push({ x: p.xM, y: p.yM });
         if (entry.trail.length > TRAIL_LIMIT) entry.trail.shift();
+        entry.trailVersion += 1;
         tapRef.current?.onPose?.(team, p);
       });
       conn.onHealth((h) => {
@@ -196,34 +310,49 @@ export function useRobots(
   }, [teams.join(','), enabled.join(','), JSON.stringify(teams.map((t) => targetAddr(t, targets[t])))]);
 
   useEffect(() => {
+    const sortedTeams = [...teams].sort((a, b) => a - b);
+    const enabledSet = new Set(enabled);
+
     const flush = () => {
       const now = performance.now();
-      const enabledSet = new Set(enabled);
-      setRobots(
-        [...teams].sort((a, b) => a - b).map((team) => {
-          const e = entriesRef.current.get(team);
-          return {
-            robot: team,
-            connected: e?.conn?.connected === true,
-            live: e !== undefined && e.lastPoseMs > 0 && now - e.lastPoseMs < 1000,
-            pose: e?.pose ?? null,
-            health: e?.health ?? null,
-            trail: e?.trail ?? [],
-            rttMs: e?.conn?.rttMs ?? -1,
-            hardware: e?.hardware ?? null,
-            linked: enabledSet.has(team),
-          };
-        }),
-      );
+      const nextTrailVersions = new Map<RobotId, number>();
+      const nextList: RobotState[] = sortedTeams.map((team) => {
+        const e = entriesRef.current.get(team);
+        const trailVer = e?.trailVersion ?? 0;
+        nextTrailVersions.set(team, trailVer);
+        return {
+          robot: team,
+          connected: e?.conn?.connected === true,
+          live: e !== undefined && e.lastPoseMs > 0 && now - e.lastPoseMs < 1000,
+          pose: e?.pose ?? null,
+          health: e?.health ?? null,
+          trail: e?.trail ?? [],
+          rttMs: e?.conn?.rttMs ?? -1,
+          hardware: e?.hardware ?? null,
+          linked: enabledSet.has(team),
+        };
+      });
+      const prev = lastFlushedRef.current;
+      if (prev && areRobotStatesEqual(prev.states, nextList, prev.trailVersions, nextTrailVersions)) {
+        return;
+      }
+      lastFlushedRef.current = { states: nextList, trailVersions: nextTrailVersions };
+      setRobots(nextList);
     };
+
+    // teams / enabled 变更立即同步一次，空闲无连接且无变化时定时器内零 setState 抖动
+    flush();
     const timer = setInterval(flush, 100);
     return () => clearInterval(timer);
   }, [teams, enabled]);
 
-  const sendCommand = (robot: RobotId, cmd: UiCommand): void => {
-    const entry = entriesRef.current.get(robot);
-    entry?.conn?.sendCommand(cmd);
-  };
+  /** 下发单机演出指令（稳定 ref 引用，避免级联失效 useShow / usePerimeterVerification） */
+  const sendCommandRef = useRef<(robot: RobotId, cmd: UiCommand) => void>(
+    (robot: RobotId, cmd: UiCommand) => {
+      const entry = entriesRef.current.get(robot);
+      entry?.conn?.sendCommand(cmd);
+    },
+  );
 
   /** 下发单机 §10.26 调度指令（引用稳定，只读 refs） */
   const sendDispatchCommandRef = useRef<(robot: RobotId, cmd: RobotDispatchCommand) => void>(
@@ -252,12 +381,30 @@ export function useRobots(
       entry.conn?.publishStageZones(zones);
     }
   });
+
+  const connectAll = useCallback(() => {
+    const built = buildConnectAllTargets(teamsRef.current, targetsRef.current);
+    saveTargets(built.targets);
+    onTargetsChangeRef.current?.(built.targets);
+    onEnabledChangeRef.current?.(built.enabled);
+    return built;
+  }, []);
+
+  const switchAllToSim = useCallback(() => {
+    const next = buildSwitchAllToSimTargets(teamsRef.current, targetsRef.current);
+    saveTargets(next);
+    onTargetsChangeRef.current?.(next);
+    return next;
+  }, []);
+
   return {
     robots,
-    sendCommand,
+    sendCommand: sendCommandRef.current,
     sendDispatchCommand: sendDispatchCommandRef.current,
     publishClock: publishClockRef.current,
     publishLadder: publishLadderRef.current,
     publishStageZones: publishStageZonesRef.current,
+    connectAll,
+    switchAllToSim,
   };
 }
