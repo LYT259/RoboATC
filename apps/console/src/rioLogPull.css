@@ -8,6 +8,12 @@
   inline-size: 100%;
   max-inline-size: 980px;
   margin-block-start: 14px;
+  min-inline-size: 0;
+}
+
+.rlp-section-host.is-embedded {
+  max-inline-size: none;
+  margin-block-start: 0;
 }
 
 .rlp-panel {
@@ -20,9 +26,12 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-inline-size: 0;
+  box-sizing: border-box;
 }
 
-.rlp-panel.is-compact {
+.rlp-panel.is-compact,
+.rlp-panel.is-embedded {
   padding-block: 8px;
   padding-inline: 10px;
   gap: 6px;
@@ -226,6 +235,8 @@
   border: 1px solid var(--border);
   background: var(--bg-elev);
   color: var(--text);
+  max-inline-size: 100%;
+  box-sizing: border-box;
 }
 
 .rlp-input.is-team {

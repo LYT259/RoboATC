@@ -14,11 +14,33 @@ import type { RobotState } from './useRobots';
 
 export type PfState = 'ok' | 'warn' | 'fail';
 
+export type PreflightJumpTarget =
+  | 'project'
+  | 'robots'
+  | 'edit'
+  | 'checks'
+  | 'perform'
+  | 'review'
+  | 'perimeter'
+  | 'diagnostics';
+
 export interface PfCheck {
   id?: string;
   state: PfState;
   label: string;
   detail?: string;
+  /** 可选失败/警告项直跳目标（供 Phase B 开演预检页一键定位修复） */
+  jumpTarget?: PreflightJumpTarget;
+}
+
+export interface PreflightPanelStrings {
+  recordingLabel?: string;
+  jumpLabel?: (target: PreflightJumpTarget, check: PfCheck) => string;
+  telemetryTitle?: string;
+  topicsSummary?: (count: number) => string;
+  colTopic?: string;
+  colValue?: string;
+  colRate?: string;
 }
 
 const BATT_WARN_V = 11.5;
@@ -46,6 +68,8 @@ export function buildPreflight(opts: {
   perimeterSnapshot?: PerimeterCheckSnapshot | null;
   perimeterSummary?: PerimeterVerificationSummary | null;
   activeTeams?: number[];
+  /** 可选覆盖录制中词条 */
+  recordingLabel?: string;
 }): PfCheck[] {
   const {
     S,
@@ -65,6 +89,7 @@ export function buildPreflight(opts: {
     perimeterSnapshot,
     perimeterSummary,
     activeTeams,
+    recordingLabel,
   } = opts;
   const checks: PfCheck[] = [];
 
@@ -72,6 +97,7 @@ export function buildPreflight(opts: {
     id: 'multi-ds',
     state: multiDsConnected ? 'ok' : 'fail',
     label: S.pfMultiDs,
+    jumpTarget: 'robots',
   });
 
   // §10.21:Preflight 显示当前安全阶梯档位（P1 5%/P2 25%/P3 100%）
@@ -79,6 +105,7 @@ export function buildPreflight(opts: {
     id: 'ladder',
     state: 'ok',
     label: S.pfLadder(ladderLevel ?? 'P1'),
+    jumpTarget: 'checks',
   });
 
   // §10.24 四要素门禁:缺项 = fail(内容必备——每机路线/音频/视频/验证路线)
@@ -88,12 +115,23 @@ export function buildPreflight(opts: {
     state: issues.length === 0 ? 'ok' : 'fail',
     label: issues.length === 0 ? S.pfFourOk : S.pfFourMissing(issues.length),
     detail: issues.length > 0 ? issues.join('; ') : undefined,
+    jumpTarget: 'project',
   });
 
   // Stage 2 §10.24 动态巡边自检强制开演门禁（fail-closed）
   const expectedTeams = activeTeams ?? robots.map((r) => r.robot);
   const summary = perimeterSummary ?? perimeterSnapshot?.summary ?? null;
-  const perimState = perimeterSnapshot?.state ?? (summary?.phase === 'passed' ? 'passed' : summary?.phase === 'failed' ? 'failed' : summary?.phase === 'aborted' ? 'aborted' : summary?.phase && summary.phase !== 'idle' ? 'running' : 'idle');
+  const perimState =
+    perimeterSnapshot?.state ??
+    (summary?.phase === 'passed'
+      ? 'passed'
+      : summary?.phase === 'failed'
+        ? 'failed'
+        : summary?.phase === 'aborted'
+          ? 'aborted'
+          : summary?.phase && summary.phase !== 'idle'
+            ? 'running'
+            : 'idle');
   const perimPassed =
     Boolean(summary && isPerimeterReadyToStart(summary, expectedTeams)) &&
     (perimeterSnapshot ? perimeterSnapshot.readyToStart : true);
@@ -109,6 +147,7 @@ export function buildPreflight(opts: {
       state: 'ok',
       label: S.pfPerimPassed(expectedTeams.length),
       detail: S.perimMetricClearance(safeM, sepText),
+      jumpTarget: 'perimeter',
     });
   } else if (perimState === 'running') {
     const pct = Math.round((perimeterSnapshot?.overallProgressRatio ?? 0) * 100);
@@ -117,6 +156,7 @@ export function buildPreflight(opts: {
       state: 'fail',
       label: S.pfPerimRunning(pct),
       detail: S.pfPerimBlockedRunning,
+      jumpTarget: 'perimeter',
     });
   } else if (perimState === 'failed') {
     const failIssues = perimeterSnapshot?.blockingIssues ?? [];
@@ -133,6 +173,7 @@ export function buildPreflight(opts: {
       state: 'fail',
       label: S.pfPerimFailed(Math.max(1, failedRobots || failIssues.length)),
       detail: detailText,
+      jumpTarget: 'perimeter',
     });
   } else if (perimState === 'aborted') {
     const abortReason = perimeterSnapshot?.blockingIssues[0]?.message ?? S.pfPerimBlockedAborted;
@@ -141,6 +182,7 @@ export function buildPreflight(opts: {
       state: 'fail',
       label: S.pfPerimAborted,
       detail: abortReason,
+      jumpTarget: 'perimeter',
     });
   } else {
     checks.push({
@@ -148,6 +190,7 @@ export function buildPreflight(opts: {
       state: 'fail',
       label: S.pfPerimIdle,
       detail: S.pfPerimBlockedIdle,
+      jumpTarget: 'perimeter',
     });
   }
 
@@ -156,6 +199,7 @@ export function buildPreflight(opts: {
     id: 'robots-live',
     state: live === robots.length && robots.length > 0 ? 'ok' : live > 0 ? 'warn' : 'fail',
     label: S.pfRobots(live, robots.length),
+    jumpTarget: 'robots',
   });
 
   const batts: Array<{ r: number; v: number }> = [];
@@ -163,32 +207,54 @@ export function buildPreflight(opts: {
     const ds = dsMap.get(r.robot);
     if (ds?.linked && Number.isFinite(ds.batteryVolts)) batts.push({ r: r.robot, v: ds.batteryVolts });
   }
-  const worst = batts.reduce<Array<{ r: number; v: number }>>((acc, b) => (acc.length === 0 || b.v < acc[0]!.v ? [b] : acc), []);
-  const battState: PfState = worst.length === 0 ? 'warn'
-    : worst[0]!.v < BATT_CRIT_V ? 'fail'
-    : worst[0]!.v < BATT_WARN_V ? 'warn' : 'ok';
+  const worst = batts.reduce<Array<{ r: number; v: number }>>(
+    (acc, b) => (acc.length === 0 || b.v < acc[0]!.v ? [b] : acc),
+    [],
+  );
+  const battState: PfState =
+    worst.length === 0
+      ? 'warn'
+      : worst[0]!.v < BATT_CRIT_V
+        ? 'fail'
+        : worst[0]!.v < BATT_WARN_V
+          ? 'warn'
+          : 'ok';
   checks.push({
     id: 'battery',
     state: battState,
     label: S.pfBattery,
-    detail: batts.length === 0 ? '—'
-      : `${S.pfBatteryTeam(worst[0]!.r, worst[0]!.v)}${worst[0]!.v < BATT_WARN_V ? ` · ${S.pfBatteryLow(worst[0]!.v)}` : ''}`,
+    detail:
+      batts.length === 0
+        ? '—'
+        : `${S.pfBatteryTeam(worst[0]!.r, worst[0]!.v)}${worst[0]!.v < BATT_WARN_V ? ` · ${S.pfBatteryLow(worst[0]!.v)}` : ''}`,
+    jumpTarget: 'robots',
   });
 
-  checks.push({ id: 'field', state: 'ok', label: S.pfField(fieldName) });
+  checks.push({ id: 'field', state: 'ok', label: S.pfField(fieldName), jumpTarget: 'project' });
   checks.push({
     id: 'paths',
     state: violations > 0 ? 'fail' : 'ok',
     label: S.pfPaths(show.paths.length, show.durationShowUs / 1e6),
     detail: violations > 0 ? S.pfViolations(violations) : undefined,
+    jumpTarget: 'edit',
   });
 
   checks.push(
     recording
-      ? { id: 'recorder', state: 'warn' as PfState, label: S.pfTitle + ': recording' }
+      ? {
+          id: 'recorder',
+          state: 'warn' as PfState,
+          label: recordingLabel ?? `${S.pfTitle}: ${S.wsReview}`,
+          jumpTarget: 'review',
+        }
       : pendingLines > 0 && !exported
-        ? { id: 'recorder', state: 'warn' as PfState, label: S.pfRecorderPending(pendingLines) }
-        : { id: 'recorder', state: 'ok' as PfState, label: S.pfRecorder },
+        ? {
+            id: 'recorder',
+            state: 'warn' as PfState,
+            label: S.pfRecorderPending(pendingLines),
+            jumpTarget: 'review',
+          }
+        : { id: 'recorder', state: 'ok' as PfState, label: S.pfRecorder, jumpTarget: 'review' },
   );
 
   // ---- 闸门升级（§10.7-3 v1.10）----
@@ -197,6 +263,7 @@ export function buildPreflight(opts: {
       id: 'disk',
       state: diskFreeGb < 1 ? 'fail' : diskFreeGb < 5 ? 'warn' : 'ok',
       label: S.pfDisk(diskFreeGb),
+      jumpTarget: 'review',
     });
   }
   if (robotsAtStart != null) {
@@ -204,24 +271,60 @@ export function buildPreflight(opts: {
       id: 'at-start',
       state: robotsAtStart === robots.length ? 'ok' : 'warn',
       label: S.pfAtStart(robotsAtStart, robots.length),
+      jumpTarget: 'perform',
     });
   }
 
   return checks;
 }
 
+function defaultJumpLabel(target: PreflightJumpTarget, S: ReturnType<typeof useI18n>['S']): string {
+  switch (target) {
+    case 'project':
+      return `${S.wsProject} ›`;
+    case 'robots':
+      return `${S.rvRobots} ›`;
+    case 'edit':
+      return `${S.wsEdit} ›`;
+    case 'perform':
+      return `${S.wsPerform} ›`;
+    case 'review':
+      return `${S.wsReview} ›`;
+    case 'perimeter':
+      return `${S.perimTitle} ›`;
+    case 'diagnostics':
+      return `${S.wsDiagnostics} ›`;
+    case 'checks':
+    default:
+      return `${S.wsChecks} ›`;
+  }
+}
+
 export function PreflightPanel({
   checks,
   perimeterReady,
+  onJumpTo,
+  jumpLabel,
+  strings,
+  columns,
 }: {
   checks: PfCheck[];
   perimeterReady?: boolean;
+  /** 可选失败/警告项直跳回调（点击按钮直达对应修复页面或区块） */
+  onJumpTo?: (target: PreflightJumpTarget, check: PfCheck) => void;
+  /** 可选多语直跳按钮文案回调 */
+  jumpLabel?: (target: PreflightJumpTarget, check: PfCheck) => string;
+  /** 可选多语词条覆盖 */
+  strings?: Partial<PreflightPanelStrings>;
+  /** 可选固定列数（如 2 列清晰门禁检查单） */
+  columns?: 1 | 2;
 }): JSX.Element {
   const { S } = useI18n();
   const failedChecks = checks.filter((c) => c.state === 'fail');
   const fails = failedChecks.length;
   const warns = checks.filter((c) => c.state === 'warn').length;
   const gateReady = fails === 0 && (perimeterReady ?? true);
+  const resolveJumpLabel = jumpLabel ?? strings?.jumpLabel ?? ((t: PreflightJumpTarget) => defaultJumpLabel(t, S));
 
   return (
     <section className="preflight" aria-label={S.pfTitle} data-gate={gateReady ? 'ready' : 'blocked'}>
@@ -247,20 +350,55 @@ export function PreflightPanel({
           <span className="preflight-gate-reasons">
             {failedChecks
               .slice(0, 3)
-              .map((c) => (c.detail ? `${c.label}（${c.detail}）` : c.label))
-              .join('；')}
+              .map((c) => (c.detail ? `${c.label} (${c.detail})` : c.label))
+              .join(' · ')}
           </span>
         )}
       </div>
 
-      <ul className="preflight-list">
-        {checks.map((c, i) => (
-          <li key={c.id ?? i} className={`pf-${c.state}`} data-check-id={c.id}>
-            <span className="pf-mark">{c.state === 'ok' ? '✓' : c.state === 'warn' ? '⚠' : '✗'}</span>
-            <span className="pf-label">{c.label}</span>
-            {c.detail && <span className="pf-detail">{c.detail}</span>}
-          </li>
-        ))}
+      <ul
+        className="preflight-list"
+        style={
+          columns === 2
+            ? { gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))' }
+            : columns === 1
+              ? { gridTemplateColumns: '1fr' }
+              : undefined
+        }
+      >
+        {checks.map((c, i) => {
+          const canJump = Boolean(onJumpTo && c.state !== 'ok' && c.jumpTarget);
+          return (
+            <li key={c.id ?? i} className={`pf-${c.state}`} data-check-id={c.id}>
+              <span className="pf-mark">{c.state === 'ok' ? '✓' : c.state === 'warn' ? '⚠' : '✗'}</span>
+              <span className="pf-label">{c.label}</span>
+              {c.detail && <span className="pf-detail">{c.detail}</span>}
+              {canJump && c.jumpTarget && (
+                <button
+                  type="button"
+                  className="pf-jump-btn"
+                  data-testid={`pf-jump-${c.id ?? i}`}
+                  style={{
+                    marginInlineStart: 'auto',
+                    font: 'inherit',
+                    fontSize: '11px',
+                    paddingBlock: '1px',
+                    paddingInline: '7px',
+                    borderRadius: '5px',
+                    border: '1px solid var(--border)',
+                    background: 'var(--bg-elev)',
+                    color: 'var(--accent)',
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                  }}
+                  onClick={() => onJumpTo!(c.jumpTarget!, c)}
+                >
+                  {resolveJumpLabel(c.jumpTarget, c)}
+                </button>
+              )}
+            </li>
+          );
+        })}
       </ul>
     </section>
   );
@@ -270,12 +408,18 @@ export function PreflightPanel({
  * TelemetryTable —— 数值表（§9.4 AS 甄别:轻量排障视图——§8.4 图表的表格形态）。
  * 每机一行:电池/时钟链路/演出态/电压 sparkline。实时刷新(随 App 渲染周期)。
  */
-export function TelemetryTable({ robots, dsMap }: {
+export function TelemetryTable({
+  robots,
+  dsMap,
+  strings,
+}: {
   robots: RobotState[];
   dsMap: Map<number, MultiDsRobotStatus>;
+  strings?: Partial<PreflightPanelStrings>;
 }): JSX.Element {
+  const { S } = useI18n();
   return (
-    <section className="telemetry-table" aria-label="遥测数值表">
+    <section className="telemetry-table" aria-label={strings?.telemetryTitle ?? S.vtTitle}>
       <table>
         <thead>
           <tr><th>#</th><th>Batt</th><th>DS</th><th>Show</th></tr>
@@ -302,7 +446,14 @@ export function TelemetryTable({ robots, dsMap }: {
  * TopicBrowser —— 通用 NT topic 浏览器（§9.4 AS"任意 topic 绘图"的排障起步形态）。
  * 列出当前订阅到的全部 /roboatc/ topic + 最近值 + 更新频率;后续接通用绘图。
  */
-export function TopicBrowser({ robots }: { robots: RobotState[] }): JSX.Element {
+export function TopicBrowser({
+  robots,
+  strings,
+}: {
+  robots: RobotState[];
+  strings?: Partial<PreflightPanelStrings>;
+}): JSX.Element {
+  const { S } = useI18n();
   const topics: Array<{ name: string; value: string; hz: string }> = [];
   for (const r of robots) {
     const ds = r.robot;
@@ -333,9 +484,19 @@ export function TopicBrowser({ robots }: { robots: RobotState[] }): JSX.Element 
   topics.push({ name: '/roboatc/clock', value: 'show-clock', hz: '10Hz' });
   return (
     <details className="topic-browser">
-      <summary>NT Topics（{topics.length} 活跃）</summary>
+      <summary>
+        {strings?.topicsSummary
+          ? strings.topicsSummary(topics.length)
+          : `${S.tbTitle} (${topics.length})`}
+      </summary>
       <table>
-        <thead><tr><th>topic</th><th>值</th><th>频率</th></tr></thead>
+        <thead>
+          <tr>
+            <th>{strings?.colTopic ?? S.tbColTopic}</th>
+            <th>{strings?.colValue ?? S.tbColValue}</th>
+            <th>{strings?.colRate ?? S.tbColUpdated}</th>
+          </tr>
+        </thead>
         <tbody>
           {topics.map((tp) => (
             <tr key={tp.name}>

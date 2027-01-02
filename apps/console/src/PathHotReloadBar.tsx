@@ -9,23 +9,72 @@
  *  - 全部文案通过 `strings` / `i18n` props 注入并提供完整中文默认表与英文预置表，
  *    Wave 2 可直接通过 `React.lazy` 挂载并接入控制台 10 语词典。
  */
-import { useEffect, useRef, useState } from 'react';
-import {
-  HOT_RELOAD_GATE_REASON_LABELS_ZH,
-  HOT_RELOAD_PENDING_NOTICE_ZH,
-  shortFingerprint,
-  type HotReloadGateBlockReason,
-  type HotReloadPathDiff,
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type {
+  HotReloadGateBlockReason,
+  HotReloadGateDecision,
+  HotReloadPathDiff,
+  HotReloadSafetyContext,
 } from '@roboatc/field-model';
-import {
-  usePathHotReload,
-  type HotReloadApplyMode,
-  type PathHotReloadApi,
-  type PathHotReloadSnapshot,
-  type UsePathHotReloadOptions,
+import type {
+  HotReloadApplyMode,
+  PathHotReloadApi,
+  PathHotReloadSnapshot,
+  UsePathHotReloadOptions,
 } from './usePathHotReload';
+import {
+  getHotReloadStore,
+  useHotReloadStoreSnapshot,
+  type HotReloadRuntimeStore,
+} from './runtime/hotReloadStore';
 import type { Strings } from './ui-strings';
 import './pathHotReload.css';
+
+const FALLBACK_DEBOUNCE_MS = 250;
+const FALLBACK_POLL_INTERVAL_MS = 1000;
+const PENDING_NOTICE_ZH = '有新版待应用，请先停演进入空闲态';
+
+const GATE_REASON_LABELS_ZH: Record<HotReloadGateBlockReason, string> = {
+  invalid_safety_context: '安全上下文缺失或非法',
+  estop_latched: '全场急停已锁存',
+  show_mode_locked: '演出模式已锁定',
+  perimeter_running: '正在执行低速巡边自检',
+  show_phase_armed: '演出已装载待发（armed）',
+  show_phase_running: '演出正在运行（running）',
+  show_phase_held: '演出暂停保持中（held）',
+  show_phase_stopped: '演出处于停演归位态（stopped）',
+  unknown_show_phase: '未知演出阶段',
+};
+
+const FALLBACK_HOT_RELOAD_SAFETY: HotReloadSafetyContext = {
+  showPhase: 'idle',
+  estopLatched: false,
+  showModeLocked: false,
+  perimeterRunning: false,
+};
+
+function formatShortFingerprint(fingerprint: string | null | undefined, len = 8): string {
+  if (!fingerprint) return '—';
+  const raw = fingerprint.startsWith('sha256:') ? fingerprint.slice(7) : fingerprint;
+  return raw.slice(0, Math.max(4, len));
+}
+
+function evalFallbackGate(safety: HotReloadSafetyContext): HotReloadGateDecision {
+  const reasons: HotReloadGateBlockReason[] = [];
+  if (safety.estopLatched) reasons.push('estop_latched');
+  if (safety.showModeLocked) reasons.push('show_mode_locked');
+  if (safety.perimeterRunning) reasons.push('perimeter_running');
+  if (safety.showPhase === 'armed') reasons.push('show_phase_armed');
+  else if (safety.showPhase === 'running') reasons.push('show_phase_running');
+  else if (safety.showPhase === 'held') reasons.push('show_phase_held');
+  else if (safety.showPhase === 'stopped') reasons.push('show_phase_stopped');
+  else if (safety.showPhase !== 'idle') reasons.push('unknown_show_phase');
+  if (reasons.length === 0) {
+    return { allowed: true, reason: null, reasons: [], message: '' };
+  }
+  const detail = reasons.map((r) => GATE_REASON_LABELS_ZH[r]).join('、');
+  return { allowed: false, reason: reasons[0] ?? null, reasons, message: `${PENDING_NOTICE_ZH}（${detail}）` };
+}
 
 /* ============================================================
  * 可注入多语言文案表（中文默认 + 英文预置）
@@ -84,8 +133,8 @@ export const PATH_HOT_RELOAD_STRINGS_ZH: PathHotReloadBarStrings = {
   modeAutoIdleOnly: '自动应用（仅空闲）',
   gateReady: '安全门就绪 · 空闲可应用',
   gateBlockedPrefix: '安全门拦截：',
-  gateBlockedNotice: HOT_RELOAD_PENDING_NOTICE_ZH,
-  gateReasonLabels: { ...HOT_RELOAD_GATE_REASON_LABELS_ZH },
+  gateBlockedNotice: PENDING_NOTICE_ZH,
+  gateReasonLabels: { ...GATE_REASON_LABELS_ZH },
   metricWaypoints: '航点数',
   metricDuration: '总时长',
   metricDrift: '起 / 终点漂移',
@@ -463,14 +512,15 @@ export function PathHotReloadBar({
               key={w.id}
               className={`phr-watch-chip phr-mono is-${w.status}`}
               data-testid={`phr-watch-chip-${w.robot}`}
+              title={`#${w.robot} ${w.filename}`}
             >
               <span>#{w.robot}</span>
-              <span>{w.filename}</span>
+              <span className="phr-watch-name">{w.filename}</span>
               {w.hasCompanionSettings && (
                 <span className="phr-dim">{S.settingsAttachedBadge}</span>
               )}
               {w.lastAppliedFingerprint && (
-                <span className="phr-faint">{shortFingerprint(w.lastAppliedFingerprint, 6)}</span>
+                <span className="phr-faint">{formatShortFingerprint(w.lastAppliedFingerprint, 6)}</span>
               )}
               {onRemoveWatch && (
                 <button
@@ -557,7 +607,7 @@ export function PathHotReloadBar({
                     </strong>
                     <span className="phr-pill phr-mono">{item.imported.format}</span>
                     <span className="phr-faint phr-mono">
-                      {shortFingerprint(d.beforeFingerprint, 6)} → {shortFingerprint(d.afterFingerprint, 6)}
+                      {formatShortFingerprint(d.beforeFingerprint, 6)} → {formatShortFingerprint(d.afterFingerprint, 6)}
                     </span>
                     {item.deferredFromAuto && (
                       <span className="phr-pill is-warn">{S.deferredFromAutoBadge}</span>
@@ -672,7 +722,7 @@ export function PathHotReloadBar({
             {S.rollbackHint(
               snapshot.lastApplied.robot,
               snapshot.lastApplied.filename,
-              shortFingerprint(snapshot.lastApplied.appliedFingerprint, 8),
+              formatShortFingerprint(snapshot.lastApplied.appliedFingerprint, 8),
             )}
           </span>
           {onRollbackLast && (
@@ -706,19 +756,155 @@ export interface PathHotReloadSectionProps extends UsePathHotReloadOptions {
   compact?: boolean;
   strings?: Partial<PathHotReloadBarStrings>;
   i18n?: Partial<PathHotReloadBarStrings> | Strings;
+  /** 可选注入独立 HotReloadRuntimeStore 实例（缺省使用全局会话级单例） */
+  store?: HotReloadRuntimeStore;
   /** 可选向外部暴露完整 Hook API（供调试或测试钩子使用） */
   apiRef?: { current: PathHotReloadApi | null };
 }
+
+const seededHotReloadStores = new WeakSet<HotReloadRuntimeStore>();
 
 export function PathHotReloadSection({
   availableTeams,
   compact,
   strings,
   i18n,
+  store: storeProp,
   apiRef,
-  ...hookOptions
+  show,
+  safety,
+  footprintsByRobot,
+  bumperOffsetsByRobot,
+  stage,
+  stageZones,
+  marginM,
+  marginMode,
+  initialApplyMode,
+  debounceMs,
+  pollIntervalMs,
+  onApplyPath,
+  onRollbackPath,
+  onShowChange,
 }: PathHotReloadSectionProps): JSX.Element {
-  const api = usePathHotReload(hookOptions);
+  const store = storeProp ?? getHotReloadStore();
+  const storeSnap = useHotReloadStoreSnapshot(store);
+
+  const effectiveSafety = safety ?? FALLBACK_HOT_RELOAD_SAFETY;
+
+  // 先同步最新 Show / 安全门上下文与回调，再确保会话级引擎加载就位（卸载时保留全部句柄、待应用队列与回滚栈）
+  useEffect(() => {
+    store.updateContext({
+      show,
+      safety: effectiveSafety,
+      footprintsByRobot,
+      bumperOffsetsByRobot,
+      stage,
+      stageZones,
+      marginM,
+      marginMode,
+      onApplyPath,
+      onRollbackPath,
+      onShowChange,
+    });
+    if (!seededHotReloadStores.has(store)) {
+      seededHotReloadStores.add(store);
+      if (initialApplyMode !== undefined) {
+        store.setApplyMode(initialApplyMode);
+      }
+    }
+    void store.ensureLoaded();
+  }, [
+    store,
+    show,
+    effectiveSafety,
+    footprintsByRobot,
+    bumperOffsetsByRobot,
+    stage,
+    stageZones,
+    marginM,
+    marginMode,
+    initialApplyMode,
+    onApplyPath,
+    onRollbackPath,
+    onShowChange,
+  ]);
+
+  const snapshot = useMemo<PathHotReloadSnapshot>(() => {
+    if (storeSnap.engineSnapshot) return storeSnap.engineSnapshot;
+    const fsSupported =
+      typeof window !== 'undefined' &&
+      typeof (window as unknown as { showOpenFilePicker?: unknown }).showOpenFilePicker ===
+        'function';
+    return {
+      applyMode: storeSnap.applyMode,
+      pollingEnabled: storeSnap.pollingEnabled,
+      pollIntervalMs: pollIntervalMs ?? FALLBACK_POLL_INTERVAL_MS,
+      debounceMs: debounceMs ?? FALLBACK_DEBOUNCE_MS,
+      fsAccessSupported: fsSupported,
+      safety: effectiveSafety,
+      gate: evalFallbackGate(effectiveSafety),
+      watches: [],
+      pending: [],
+      rollbackStack: [],
+      errors: [],
+      auditLog: [],
+      lastApplied: null,
+      lastPollAtMs: null,
+      hasRiskyPending: false,
+    };
+  }, [storeSnap, effectiveSafety, pollIntervalMs, debounceMs]);
+
+  const api = useMemo<PathHotReloadApi>(
+    () => ({
+      snapshot,
+      pickAndWatchFile: (robot, opts) => store.pickAndWatchFile(robot, opts),
+      watchFileHandle: (handle, opts) => store.addFileHandleWatch(handle, opts),
+      checkManualFiles: (files, robot, opts) => store.checkManualFiles(files, robot, opts),
+      ingestManualText: (rawText, opts) => {
+        void store.ingestManualContent(rawText, opts);
+        return opts.watchId ?? '';
+      },
+      attachCompanionSettings: (watchId, settingsText, settingsFilename) =>
+        store.attachCompanionSettings(watchId, settingsText, settingsFilename),
+      removeWatch: (watchId) => store.removeWatch(watchId),
+      setApplyMode: (mode) => store.setApplyMode(mode),
+      setPollingEnabled: (enabled) => store.setPollingEnabled(enabled),
+      pollNow: () => store.pollNow(true),
+      applyPending: (pendingId) =>
+        store.applyPending(pendingId) ?? {
+          ok: false,
+          gate: snapshot.gate,
+          reason: 'engine_not_loaded',
+        },
+      applyAllPending: () =>
+        store.applyAllPending() ?? {
+          ok: false,
+          gate: snapshot.gate,
+          reason: 'engine_not_loaded',
+        },
+      dismissPending: (pendingId) => store.dismissPending(pendingId),
+      rollbackLast: (snapshotId) =>
+        store.rollbackLast(snapshotId) ?? {
+          ok: false,
+          gate: snapshot.gate,
+          reason: 'engine_not_loaded',
+        },
+      clearErrors: () => store.clearErrors(),
+      testHooks: {
+        registerMockWatch: (initialContent, opts) => {
+          void store.registerMockWatch(initialContent, opts);
+          return '';
+        },
+        updateMockFile: (watchId, nextContent, nextSettingsText) =>
+          store.updateMockFile(watchId, nextContent, nextSettingsText),
+        flushDebounce: (watchId) => store.flushDebounce(watchId),
+        pollNow: (immediate) => store.pollNow(immediate ?? true),
+        getSnapshot: () => store.getSnapshot().engineSnapshot ?? snapshot,
+      },
+    }),
+    [snapshot, store],
+  );
+
   useEffect(() => {
     if (apiRef) {
       apiRef.current = api;
@@ -732,27 +918,27 @@ export function PathHotReloadSection({
 
   return (
     <PathHotReloadBar
-      snapshot={api.snapshot}
+      snapshot={snapshot}
       availableTeams={availableTeams}
       compact={compact}
       strings={strings}
       i18n={i18n}
       onPickAndWatch={(robot) => {
-        void api.pickAndWatchFile(robot);
+        void store.pickAndWatchFile(robot);
       }}
       onManualFiles={(files, robot) => {
-        void api.checkManualFiles(files, robot);
+        void store.checkManualFiles(files, robot);
       }}
-      onRemoveWatch={api.removeWatch}
-      onSetApplyMode={api.setApplyMode}
+      onRemoveWatch={(watchId) => store.removeWatch(watchId)}
+      onSetApplyMode={(mode) => store.setApplyMode(mode)}
       onPollNow={() => {
-        void api.pollNow();
+        void store.pollNow(true);
       }}
-      onApplyPending={api.applyPending}
-      onApplyAllPending={api.applyAllPending}
-      onDismissPending={api.dismissPending}
-      onRollbackLast={api.rollbackLast}
-      onClearErrors={api.clearErrors}
+      onApplyPending={(pendingId) => store.applyPending(pendingId)}
+      onApplyAllPending={() => store.applyAllPending()}
+      onDismissPending={(pendingId) => store.dismissPending(pendingId)}
+      onRollbackLast={(snapshotId) => store.rollbackLast(snapshotId)}
+      onClearErrors={() => store.clearErrors()}
     />
   );
 }

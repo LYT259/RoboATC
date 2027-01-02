@@ -302,6 +302,8 @@ export interface RobotLogPullPanelProps {
   i18n?: Partial<Strings> | Partial<Record<string, unknown>>;
   strings?: Partial<RobotLogPullStrings>;
   compact?: boolean;
+  /** 嵌入双栏复盘页时自适应占满栏宽 */
+  embedded?: boolean;
 }
 
 function phaseLabel(phase: RioLogPullPhase, S: RobotLogPullStrings): string {
@@ -355,6 +357,7 @@ export function RobotLogPullPanel({
   i18n,
   strings,
   compact = false,
+  embedded = false,
 }: RobotLogPullPanelProps): JSX.Element {
   const S = useMemo<RobotLogPullStrings>(
     () => ({
@@ -403,7 +406,7 @@ export function RobotLogPullPanel({
 
   return (
     <section
-      className={`rlp-panel${compact ? ' is-compact' : ''}`}
+      className={`rlp-panel${compact ? ' is-compact' : ''}${embedded ? ' is-embedded' : ''}`}
       data-testid="rio-log-pull-panel"
       aria-label={S.title}
     >
@@ -809,6 +812,8 @@ export interface RobotLogPullSectionProps {
   bridgeUrl?: string;
   attachedDiagNames?: readonly string[];
   notice?: string | null;
+  compact?: boolean;
+  embedded?: boolean;
   onOpenInReplay?: (payload: WpilogReplayPayload) => void;
   onAttachToDiagnostics?: (attachment: WpilogDiagnosticAttachment) => void;
 }
@@ -821,13 +826,18 @@ export function RobotLogPullSection({
   bridgeUrl,
   attachedDiagNames,
   notice = null,
+  compact = false,
+  embedded = false,
   onOpenInReplay,
   onAttachToDiagnostics,
 }: RobotLogPullSectionProps): JSX.Element {
   const resolvedBridge = useMemo(() => resolveInitialBridgeUrl(bridgeUrl), [bridgeUrl]);
   const attachedCount = attachedDiagNames?.length ?? 0;
   return (
-    <div className="rlp-section-host" data-testid="rio-log-pull-section">
+    <div
+      className={`rlp-section-host${embedded ? ' is-embedded' : ''}`}
+      data-testid="rio-log-pull-section"
+    >
       <RobotLogPullPanel
         initialTeam={initialTeam}
         knownTeams={knownTeams}
@@ -837,6 +847,8 @@ export function RobotLogPullSection({
         attachedDiagBadge={attachedCount > 0 ? S.rioLogAttachedCountBadge(attachedCount) : null}
         notice={notice}
         i18n={S}
+        compact={compact}
+        embedded={embedded}
         onOpenInReplay={onOpenInReplay}
         onAttachToDiagnostics={onAttachToDiagnostics}
       />

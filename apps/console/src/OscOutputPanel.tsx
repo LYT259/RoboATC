@@ -2,49 +2,35 @@
  * OscOutputPanel —— §10.2 舞台灯光/音响 OSC 1.0 时间码输出、QLab 预设与实时报文流监控面板。
  *
  * 架构与安全不变量：
- *  1. 内置 `OscTimecodeScheduler` 调度状态机，经本地 WebSocket 连接独立侧车 `scripts/osc-udp-bridge.mjs`
- *     向局域网灯光台 / QLab 输出真实 UDP OSC 1.0 数据报（无桥接时仍支持本地协议预览与演练）；
- *  2. **急停 Fail-Closed**：触发急停或点击急停按钮立即发送 `/roboatc/estop` + QLab `/panic` 并锁存，
+ *  1. 接入会话级常驻 `runtime/oscService` 单例（退化为纯视图控制器）：切至 `perform` 演控页卸载
+ *     面板时绝不断开 `osc-udp-bridge` WebSocket、不重置时间码调度器，演出期间 QLab `/panic` 与
+ *     时间码全时段不断流；
+ *  2. **急停 Fail-Closed**：触发急停或点击急停按钮立即同步锁存并发送 `/roboatc/estop` + QLab `/panic`，
  *     锁存期间阻断一切常规卡点与时间码发送，严禁自动恢复，必须经两步确认显式解除锁存（且解除不发 `/start`）；
- *  3. 报文监控队列严格有界（最多保留 80 条），卸载自动断开 WebSocket，零泄漏；
+ *  3. 支持可选 `collapsible` / `defaultCollapsed` 紧凑折叠卡模式（折叠态仍保持急停按钮与锁存告警可达）；
  *  4. 全部文案通过 `strings` prop（含中文默认表与英文预置表）注入，严格复用中性灰浅/深 CSS token。
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
-  LIGHTING_DEFAULT_OSC_PORT,
-  OSC_TARGET_PRESETS,
-  OscTimecodeScheduler,
-  QLAB_DEFAULT_OSC_PORT,
-  audioCuesToOscCues,
-  buildOscCueMessage,
-  buildQlabCueStartMessage,
-  encodeOscMessage,
-  formatOscMessageSummary,
   formatOscTimecode,
   validateOscTargetConfig,
-  videoCuesToOscCues,
   type AudioTrack,
   type OscCueDescriptor,
-  type OscMessage,
   type OscShowState,
   type OscTargetConfig,
   type OscTargetPreset,
   type VideoTrackConfig,
 } from '@roboatc/field-model';
+import {
+  getOscService,
+  useOscServiceSnapshot,
+  type OscMonitorEntry,
+  type OscRuntimeService,
+} from './runtime/oscService';
 import type { Strings } from './ui-strings';
 import './replayOsc.css';
 
-const MAX_MONITOR_ENTRIES = 80;
-
-export interface OscMonitorEntry {
-  seq: number;
-  tsMs: number;
-  transport: 'udp' | 'local' | 'blocked';
-  category: 'timecode' | 'cue' | 'state' | 'estop';
-  address: string;
-  summary: string;
-  bytes: number;
-}
+export type { OscMonitorEntry };
 
 export interface OscOutputPanelStrings {
   title: string;
@@ -237,21 +223,28 @@ export interface OscOutputPanelProps {
   bridgeUrl?: string;
   initialTarget?: Partial<OscTargetConfig>;
   onTriggerGlobalEstop?: () => void;
+  /** 可选注入独立 OscRuntimeService 实例（缺省使用全局会话级单例） */
+  service?: OscRuntimeService;
+  /** 可选折叠紧凑卡片模式（用于开演检查页右栏；折叠态仍保持急停按钮与锁存横幅可达） */
+  collapsible?: boolean;
+  defaultCollapsed?: boolean;
   i18n?: Strings;
   strings?: Partial<OscOutputPanelStrings>;
   compact?: boolean;
 }
 
-type BridgeStatus = 'offline' | 'connecting' | 'connected';
 type MonitorFilter = 'all' | 'cue' | 'estop';
 
-function classifyOscAddress(address: string): OscMonitorEntry['category'] {
-  if (address === '/roboatc/estop' || address === '/panic' || address.endsWith('/panic')) {
-    return 'estop';
-  }
-  if (address === '/roboatc/timecode') return 'timecode';
-  if (address === '/roboatc/state') return 'state';
-  return 'cue';
+const seededOscServices = new WeakSet<OscRuntimeService>();
+
+function localizeServiceBridgeError(raw: string | null, S: OscOutputPanelStrings): string | null {
+  if (!raw) return null;
+  if (raw.startsWith('桥接 WebSocket 地址')) return S.errBridgeUrl;
+  if (raw.startsWith('无法连接到本地 osc-udp-bridge')) return S.errBridgeConnect;
+  if (raw.startsWith('远端 UDP 桥接处于急停锁存态')) return S.errBridgeRemoteLatched;
+  const blocked = /^桥接已拦截 (.+?)（原因：(.+?)）$/.exec(raw);
+  if (blocked) return S.errBridgeBlocked(blocked[1]!, blocked[2]!);
+  return raw;
 }
 
 export function OscOutputPanel({
@@ -264,9 +257,12 @@ export function OscOutputPanel({
   cues,
   audioTrack,
   videoTrack,
-  bridgeUrl: initialBridgeUrl = 'ws://127.0.0.1:18320',
+  bridgeUrl: initialBridgeUrl,
   initialTarget,
   onTriggerGlobalEstop,
+  service,
+  collapsible = false,
+  defaultCollapsed = false,
   i18n,
   strings,
   compact = false,
@@ -278,393 +274,154 @@ export function OscOutputPanel({
     }),
     [i18n, strings],
   );
-  const stringsRef = useRef(S);
-  stringsRef.current = S;
 
-  const resolvedCues = useMemo<readonly OscCueDescriptor[]>(() => {
-    const merged: OscCueDescriptor[] = [];
-    if (cues && cues.length > 0) merged.push(...cues);
-    if (audioTrack && audioTrack.cues.length > 0) {
-      merged.push(...audioCuesToOscCues(audioTrack.cues, audioTrack.offsetS));
-    }
-    if (videoTrack && videoTrack.cues.length > 0) {
-      merged.push(...videoCuesToOscCues(videoTrack.cues, videoTrack.offsetS));
-    }
-    merged.sort((a, b) => a.showTimeS - b.showTimeS);
-    return merged;
-  }, [cues, audioTrack, videoTrack]);
+  const osc = service ?? getOscService();
+  const snap = useOscServiceSnapshot(osc);
 
-  const [bridgeUrl, setBridgeUrl] = useState(initialBridgeUrl);
-  const [bridgeStatus, setBridgeStatus] = useState<BridgeStatus>('offline');
-  const [bridgeError, setBridgeError] = useState<string | null>(null);
-  const [outputEnabled, setOutputEnabled] = useState(true);
-
-  const [host, setHost] = useState(initialTarget?.host ?? '127.0.0.1');
-  const [portText, setPortText] = useState(String(initialTarget?.port ?? QLAB_DEFAULT_OSC_PORT));
-  const [preset, setPreset] = useState<OscTargetPreset>(initialTarget?.preset ?? 'dual');
-  const [fps, setFps] = useState<number>(initialTarget?.fps ?? 30);
-  const [timecodeHz, setTimecodeHz] = useState<number>(initialTarget?.timecodeHz ?? 10);
-  const [useBundles, setUseBundles] = useState<boolean>(initialTarget?.useBundles ?? false);
-  const [qlabWorkspaceId, setQlabWorkspaceId] = useState<string>(initialTarget?.qlabWorkspaceId ?? '');
-
-  const [estopLatched, setEstopLatched] = useState(false);
+  const [collapsed, setCollapsed] = useState<boolean>(Boolean(collapsible && defaultCollapsed));
   const [confirmingUnlock, setConfirmingUnlock] = useState(false);
-  const [monitorEntries, setMonitorEntries] = useState<OscMonitorEntry[]>([]);
   const [monitorFilter, setMonitorFilter] = useState<MonitorFilter>('all');
-  const [monitorPaused, setMonitorPaused] = useState(false);
-  const [statsTick, setStatsTick] = useState(0);
+  const [portDraft, setPortDraft] = useState<string | null>(null);
+  const portInputValue = portDraft ?? String(snap.target.port);
 
-  const schedulerRef = useRef<OscTimecodeScheduler | null>(null);
-  if (schedulerRef.current === null) {
-    schedulerRef.current = new OscTimecodeScheduler({
-      preset,
-      fps,
-      timecodeHz,
-      useBundles,
-      qlabWorkspaceId: qlabWorkspaceId || undefined,
+  // 仅在服务初次启用且尚未被用户操作时应用调用方显式传入的初始 bridgeUrl / target（切页往返绝不覆盖）
+  useEffect(() => {
+    if (seededOscServices.has(osc)) return;
+    seededOscServices.add(osc);
+    const cur = osc.getSnapshot();
+    if (cur.bridgeStatus === 'offline' && cur.stats.packetsSent === 0) {
+      if (initialBridgeUrl !== undefined) osc.setBridgeUrl(initialBridgeUrl);
+      if (initialTarget) osc.updateTarget(initialTarget);
+    }
+  }, [osc, initialBridgeUrl, initialTarget]);
+
+  // 预热懒加载调度器（卸载绝不断开 WebSocket 或销毁调度器）
+  useEffect(() => {
+    void osc.ensureLoaded().catch(() => {});
+  }, [osc]);
+
+  // 同步全局急停回调（保留最新有效回调，卸载时不清除）
+  useEffect(() => {
+    if (onTriggerGlobalEstop) {
+      osc.setGlobalEstopHandler(onTriggerGlobalEstop);
+    }
+  }, [osc, onTriggerGlobalEstop]);
+
+  // 调度主循环：面板挂载期间同步演出时钟 / 状态 / 卡点 / 上游急停到常驻 oscService
+  useEffect(() => {
+    if (!snap.outputEnabled && !estopActive) return;
+    void osc.tick({
+      showId,
+      showState,
+      showTimeS,
+      playing,
+      speedScale,
+      estopActive,
+      cues,
+      audioTrack,
+      videoTrack,
     });
-  }
-  const scheduler = schedulerRef.current;
-  const wsRef = useRef<WebSocket | null>(null);
-  const logSeqRef = useRef(1);
-  const monitorPausedRef = useRef(monitorPaused);
-  monitorPausedRef.current = monitorPaused;
+  }, [
+    osc,
+    snap.outputEnabled,
+    showId,
+    showState,
+    showTimeS,
+    playing,
+    speedScale,
+    estopActive,
+    cues,
+    audioTrack,
+    videoTrack,
+  ]);
 
   const validatedTarget = useMemo(
     () =>
       validateOscTargetConfig({
-        host,
-        port: Number(portText),
-        preset,
-        fps,
-        timecodeHz,
-        useBundles,
-        qlabWorkspaceId,
+        host: snap.target.host,
+        port: portInputValue.trim() === '' ? 0 : Number(portInputValue),
+        preset: snap.target.preset,
+        fps: snap.target.fps,
+        timecodeHz: snap.target.timecodeHz,
+        useBundles: snap.target.useBundles,
+        qlabWorkspaceId: snap.target.qlabWorkspaceId,
       }),
-    [host, portText, preset, fps, timecodeHz, useBundles, qlabWorkspaceId],
+    [snap.target, portInputValue],
   );
 
-  // 同步调度器参数与远端桥接目标
-  useEffect(() => {
-    scheduler.updateConfig({
-      preset,
-      fps,
-      timecodeHz,
-      useBundles,
-      qlabWorkspaceId,
-    });
-    const ws = wsRef.current;
-    if (ws && ws.readyState === WebSocket.OPEN && validatedTarget.ok) {
-      ws.send(
-        JSON.stringify({
-          type: 'configure',
-          targetHost: validatedTarget.value.host,
-          targetPort: validatedTarget.value.port,
-        }),
-      );
-    }
-  }, [scheduler, preset, fps, timecodeHz, useBundles, qlabWorkspaceId, validatedTarget]);
-
-  const appendMonitor = useCallback(
-    (messages: OscMessage[], packets: Uint8Array[], transport: 'udp' | 'local') => {
-      if (messages.length === 0 || monitorPausedRef.current) return;
-      const nowMs = Date.now();
-      const totalBytes = packets.reduce((acc, p) => acc + p.length, 0);
-      const added: OscMonitorEntry[] = messages.map((msg, idx) => ({
-        seq: logSeqRef.current++,
-        tsMs: nowMs,
-        transport,
-        category: classifyOscAddress(msg.address),
-        address: msg.address,
-        summary: formatOscMessageSummary(msg),
-        bytes: packets[idx]?.length ?? Math.round(totalBytes / messages.length),
-      }));
-      setMonitorEntries((prev) => [...added.reverse(), ...prev].slice(0, MAX_MONITOR_ENTRIES));
-    },
-    [],
+  const localizedBridgeError = useMemo(
+    () => localizeServiceBridgeError(snap.bridgeError, S),
+    [snap.bridgeError, S],
   );
-
-  const sendPacketsToBridge = useCallback((packets: Uint8Array[]): 'udp' | 'local' => {
-    const ws = wsRef.current;
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      for (const pkt of packets) {
-        ws.send(pkt);
-      }
-      return 'udp';
-    }
-    return 'local';
-  }, []);
-
-  const disconnectBridge = useCallback(() => {
-    const ws = wsRef.current;
-    wsRef.current = null;
-    if (ws) {
-      try {
-        ws.close();
-      } catch {
-        /* ignore */
-      }
-    }
-    setBridgeStatus('offline');
-  }, []);
-
-  const connectBridge = useCallback(() => {
-    disconnectBridge();
-    setBridgeError(null);
-    const trimmed = bridgeUrl.trim();
-    if (!/^wss?:\/\/[^\s]+$/.test(trimmed)) {
-      setBridgeError(stringsRef.current.errBridgeUrl);
-      return;
-    }
-    setBridgeStatus('connecting');
-    try {
-      const ws = new WebSocket(trimmed);
-      ws.binaryType = 'arraybuffer';
-      wsRef.current = ws;
-
-      ws.addEventListener('open', () => {
-        if (wsRef.current !== ws) return;
-        setBridgeStatus('connected');
-        setBridgeError(null);
-        if (validatedTarget.ok) {
-          ws.send(
-            JSON.stringify({
-              type: 'configure',
-              targetHost: validatedTarget.value.host,
-              targetPort: validatedTarget.value.port,
-            }),
-          );
-        }
-      });
-
-      ws.addEventListener('message', (ev) => {
-        if (typeof ev.data !== 'string') return;
-        try {
-          const msg = JSON.parse(ev.data) as {
-            type?: string;
-            error?: string;
-            estopLatched?: boolean;
-            reason?: string;
-            address?: string;
-          };
-          if (msg.type === 'status') {
-            // Fail-Closed：重连到已处于急停锁存态的桥接时，立即同步锁存本地调度器与告警横幅
-            if (msg.estopLatched === true) {
-              scheduler.latchExternalEstop();
-              setEstopLatched(true);
-              setConfirmingUnlock(false);
-              setBridgeError(stringsRef.current.errBridgeRemoteLatched);
-              setStatsTick((n) => n + 1);
-            }
-          } else if (msg.type === 'blocked') {
-            if (msg.reason === 'estop_latched') {
-              scheduler.latchExternalEstop();
-              setEstopLatched(true);
-              setConfirmingUnlock(false);
-            }
-            const addr = typeof msg.address === 'string' && msg.address ? msg.address : '(unknown)';
-            const reason = typeof msg.reason === 'string' && msg.reason ? msg.reason : 'blocked';
-            setBridgeError(stringsRef.current.errBridgeBlocked(addr, reason));
-            if (!monitorPausedRef.current) {
-              const nowMs = Date.now();
-              setMonitorEntries((prev) => {
-                const idx = prev.findIndex(
-                  (e) => e.transport === 'udp' && e.address === addr && nowMs - e.tsMs < 2000,
-                );
-                if (idx >= 0) {
-                  const next = [...prev];
-                  const orig = next[idx]!;
-                  next[idx] = {
-                    ...orig,
-                    transport: 'blocked',
-                    category: 'estop',
-                    summary: `[BLOCKED:${reason}] ${orig.summary}`,
-                    bytes: 0,
-                  };
-                  return next;
-                }
-                const blockedEntry: OscMonitorEntry = {
-                  seq: logSeqRef.current++,
-                  tsMs: nowMs,
-                  transport: 'blocked',
-                  category: 'estop',
-                  address: addr,
-                  summary: `[BLOCKED:${reason}] ${addr}`,
-                  bytes: 0,
-                };
-                return [blockedEntry, ...prev].slice(0, MAX_MONITOR_ENTRIES);
-              });
-            }
-            setStatsTick((n) => n + 1);
-          } else if (msg.type === 'error' && msg.error) {
-            setBridgeError(msg.error);
-          }
-        } catch {
-          /* ignore */
-        }
-      });
-
-      ws.addEventListener('close', () => {
-        if (wsRef.current === ws) {
-          wsRef.current = null;
-          setBridgeStatus('offline');
-        }
-      });
-
-      ws.addEventListener('error', () => {
-        if (wsRef.current === ws) {
-          setBridgeError(stringsRef.current.errBridgeConnect);
-          setBridgeStatus('offline');
-        }
-      });
-    } catch (err) {
-      setBridgeError(err instanceof Error ? err.message : String(err));
-      setBridgeStatus('offline');
-    }
-  }, [bridgeUrl, disconnectBridge, scheduler, validatedTarget]);
-
-  // 组件卸载自动断开 WebSocket
-  useEffect(() => disconnectBridge, [disconnectBridge]);
-
-  // 调度主循环：响应演出时钟 / 状态 / 卡点 / 急停
-  useEffect(() => {
-    if (!outputEnabled && !estopActive) return;
-    const out = scheduler.tick({
-      showId,
-      state: showState,
-      showTimeS,
-      playing,
-      speedScale,
-      wallNowMs: Date.now(),
-      estopActive,
-      cues: resolvedCues,
-    });
-    const snap = scheduler.getSnapshot();
-    setEstopLatched(snap.estopLatched);
-    if (out.messages.length > 0) {
-      const transport = sendPacketsToBridge(out.packets);
-      appendMonitor(out.messages, out.packets, transport);
-      setStatsTick((n) => n + 1);
-    } else if (out.suppressedByEstop) {
-      setStatsTick((n) => n + 1);
-    }
-  }, [
-    appendMonitor,
-    estopActive,
-    outputEnabled,
-    playing,
-    resolvedCues,
-    scheduler,
-    sendPacketsToBridge,
-    showId,
-    showState,
-    showTimeS,
-    speedScale,
-  ]);
 
   const applyPreset = (nextPreset: OscTargetPreset) => {
-    setPreset(nextPreset);
-    const defaultPort =
-      nextPreset === 'roboatc' ? LIGHTING_DEFAULT_OSC_PORT : QLAB_DEFAULT_OSC_PORT;
-    setPortText(String(defaultPort));
+    setPortDraft(null);
+    osc.applyPreset(nextPreset);
   };
 
   const handleEstopPanic = () => {
     setConfirmingUnlock(false);
-    const out = scheduler.triggerEstop({
+    osc.triggerEstop({
       reason: 'osc-panel-estop',
       showTimeS,
       showId,
-      wallNowMs: Date.now(),
+      notifyGlobal: true,
     });
-    setEstopLatched(true);
-    const ws = wsRef.current;
-    let transport: 'udp' | 'local' = 'local';
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(
-        JSON.stringify({
-          type: 'estop',
-          reason: 'osc-panel-estop',
-          showTimeS,
-          showId,
-          qlabWorkspaceId: qlabWorkspaceId || undefined,
-        }),
-      );
-      transport = 'udp';
-    }
-    appendMonitor(out.messages, out.packets, transport);
-    setStatsTick((n) => n + 1);
-    onTriggerGlobalEstop?.();
   };
 
   const handleConfirmClearLatch = () => {
     // 安全不变量：上游仍处于急停态时严禁提前解除 OSC 急停锁存
     if (estopActive) return;
-    if (!scheduler.clearEstopLatch(true)) return;
-    setEstopLatched(false);
+    if (!osc.clearEstopLatch(true, { upstreamEstopActive: estopActive })) return;
     setConfirmingUnlock(false);
-    setBridgeError(null);
-    const ws = wsRef.current;
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ type: 'clearEstop', confirmed: true }));
-    }
-    setStatsTick((n) => n + 1);
   };
 
   const handleSendTestCue = () => {
-    if (estopLatched || !validatedTarget.ok) return;
-    const presetInfo = OSC_TARGET_PRESETS[preset];
-    const msgs: OscMessage[] = [];
-    if (presetInfo.sendRoboatcCues) {
-      msgs.push(
-        buildOscCueMessage({
-          id: 'test-1',
-          showTimeS,
-          kind: 'marker',
-          label: 'OSC Test Cue',
-          source: 'show',
-        }),
-      );
-    }
-    if (presetInfo.sendQlabCues) {
-      msgs.push(buildQlabCueStartMessage('test-1', qlabWorkspaceId || undefined));
-    }
-    const pkts = msgs.map((m) => encodeOscMessage(m));
-    const transport = sendPacketsToBridge(pkts);
-    appendMonitor(msgs, pkts, transport);
+    if (snap.estopLatched || !validatedTarget.ok) return;
+    void osc.sendTestCue(showTimeS);
   };
 
-  const snap = scheduler.getSnapshot();
-  // statsTick 用于保证快照统计在急停拦截或重置后重渲染
-  void statsTick;
-
   const filteredMonitor = useMemo(() => {
-    if (monitorFilter === 'all') return monitorEntries;
-    if (monitorFilter === 'estop') return monitorEntries.filter((e) => e.category === 'estop');
-    return monitorEntries.filter((e) => e.category === 'cue' || e.category === 'state');
-  }, [monitorEntries, monitorFilter]);
+    if (monitorFilter === 'all') return snap.monitorEntries;
+    if (monitorFilter === 'estop') return snap.monitorEntries.filter((e) => e.category === 'estop');
+    return snap.monitorEntries.filter((e) => e.category === 'cue' || e.category === 'state');
+  }, [snap.monitorEntries, monitorFilter]);
 
   const statusLabel =
-    bridgeStatus === 'connected'
+    snap.bridgeStatus === 'connected'
       ? S.statusConnected
-      : bridgeStatus === 'connecting'
+      : snap.bridgeStatus === 'connecting'
         ? S.statusConnecting
         : S.statusOffline;
 
+  const isCollapsed = collapsible && collapsed;
+
   return (
     <section
-      className={`ro-panel ro-osc-panel${compact ? ' is-compact' : ''}`}
+      className={`ro-panel ro-osc-panel${compact ? ' is-compact' : ''}${isCollapsed ? ' is-collapsed' : ''}`}
       data-testid="osc-output-panel"
       aria-label={S.title}
     >
       <header className="ro-head">
         <div className="ro-title-group">
+          {collapsible && (
+            <button
+              type="button"
+              className="ro-btn ro-btn-collapse"
+              aria-expanded={!isCollapsed}
+              aria-label={S.title}
+              data-testid="osc-collapse-toggle"
+              onClick={() => setCollapsed((v) => !v)}
+            >
+              {isCollapsed ? '▸' : '▾'}
+            </button>
+          )}
           <h3 className="ro-title">{S.title}</h3>
           <span
             className={`ro-pill${
-              bridgeStatus === 'connected'
+              snap.bridgeStatus === 'connected'
                 ? ' is-ok'
-                : bridgeStatus === 'connecting'
+                : snap.bridgeStatus === 'connecting'
                   ? ' is-warn'
                   : ''
             }`}
@@ -673,24 +430,24 @@ export function OscOutputPanel({
             {statusLabel}
           </span>
           <span className="ro-pill ro-mono" data-testid="osc-timecode-readout">
-            {formatOscTimecode(showTimeS, fps)}
+            {formatOscTimecode(showTimeS, snap.target.fps)}
           </span>
         </div>
 
         <div className="ro-actions">
           <button
             type="button"
-            className={`ro-btn${outputEnabled ? ' is-ok' : ''}`}
-            aria-pressed={outputEnabled}
-            onClick={() => setOutputEnabled((v) => !v)}
+            className={`ro-btn${snap.outputEnabled ? ' is-ok' : ''}`}
+            aria-pressed={snap.outputEnabled}
+            onClick={() => osc.setOutputEnabled(!snap.outputEnabled)}
             data-testid="osc-output-toggle"
           >
-            {outputEnabled ? S.outputEnabled : S.outputPaused}
+            {snap.outputEnabled ? S.outputEnabled : S.outputPaused}
           </button>
           <button
             type="button"
             className="ro-btn"
-            disabled={estopLatched || !validatedTarget.ok}
+            disabled={snap.estopLatched || !validatedTarget.ok}
             onClick={handleSendTestCue}
             data-testid="osc-test-cue"
           >
@@ -707,8 +464,8 @@ export function OscOutputPanel({
         </div>
       </header>
 
-      {/* Fail-Closed 急停锁存告警与两步确认解除 */}
-      {estopLatched && (
+      {/* Fail-Closed 急停锁存告警与两步确认解除（折叠态下依然强制可见） */}
+      {snap.estopLatched && (
         <div className="ro-estop-banner" role="alert" data-testid="osc-estop-latched">
           <span>{S.estopLatchedBanner}</span>
           <div className="ro-actions">
@@ -748,219 +505,231 @@ export function OscOutputPanel({
         </div>
       )}
 
-      {/* 预设与目标配置 */}
-      <div className="ro-osc-config">
-        <div className="ro-track-row">
-          <span className="ro-field-label">{S.presetLabel}</span>
-          <div className="ro-seg" role="group" aria-label={S.presetLabel}>
-            {(
-              [
-                ['dual', S.presetDual],
-                ['qlab', S.presetQlab],
-                ['roboatc', S.presetRoboatc],
-              ] as const
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                className={preset === key ? 'is-active' : ''}
-                aria-pressed={preset === key}
-                onClick={() => applyPreset(key)}
-                data-testid={`osc-preset-${key}`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="ro-track-row">
-          <label className="ro-field">
-            <span>{S.bridgeUrlLabel}</span>
-            <input
-              type="text"
-              className="ro-text-input"
-              data-testid="osc-bridge-url-input"
-              value={bridgeUrl}
-              onChange={(e) => setBridgeUrl(e.target.value)}
-            />
-          </label>
-          {bridgeStatus === 'connected' ? (
-            <button
-              type="button"
-              className="ro-btn"
-              data-testid="osc-disconnect-btn"
-              onClick={disconnectBridge}
-            >
-              {S.disconnectBtn}
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="ro-btn ro-btn-accent"
-              data-testid="osc-connect-btn"
-              onClick={connectBridge}
-            >
-              {S.connectBtn}
-            </button>
-          )}
-          <label className="ro-field">
-            <span>{S.hostLabel}</span>
-            <input
-              type="text"
-              className="ro-text-input is-short"
-              data-testid="osc-host-input"
-              value={host}
-              onChange={(e) => setHost(e.target.value)}
-            />
-          </label>
-          <label className="ro-field">
-            <span>{S.portLabel}</span>
-            <input
-              type="number"
-              className="ro-num-input"
-              data-testid="osc-port-input"
-              min={1}
-              max={65535}
-              value={portText}
-              onChange={(e) => setPortText(e.target.value)}
-            />
-          </label>
-        </div>
-
-        {!compact && (
-          <div className="ro-track-row">
-            <label className="ro-field">
-              <span>{S.fpsLabel}</span>
-              <select
-                className="ro-select"
-                value={fps}
-                onChange={(e) => setFps(Number(e.target.value))}
-              >
-                {[24, 25, 29.97, 30, 60].map((v) => (
-                  <option key={v} value={v}>
-                    {v} fps
-                  </option>
+      {!isCollapsed && (
+        <>
+          {/* 预设与目标配置 */}
+          <div className="ro-osc-config">
+            <div className="ro-track-row">
+              <span className="ro-field-label">{S.presetLabel}</span>
+              <div className="ro-seg" role="group" aria-label={S.presetLabel}>
+                {(
+                  [
+                    ['dual', S.presetDual],
+                    ['qlab', S.presetQlab],
+                    ['roboatc', S.presetRoboatc],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    className={snap.target.preset === key ? 'is-active' : ''}
+                    aria-pressed={snap.target.preset === key}
+                    onClick={() => applyPreset(key)}
+                    data-testid={`osc-preset-${key}`}
+                  >
+                    {label}
+                  </button>
                 ))}
-              </select>
-            </label>
-            <label className="ro-field">
-              <span>{S.hzLabel}</span>
-              <select
-                className="ro-select"
-                value={timecodeHz}
-                onChange={(e) => setTimecodeHz(Number(e.target.value))}
-              >
-                {[5, 10, 20, 30].map((v) => (
-                  <option key={v} value={v}>
-                    {v} Hz
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="ro-field">
-              <span>{S.workspaceLabel}</span>
-              <input
-                type="text"
-                className="ro-text-input is-short"
-                placeholder={S.workspacePh}
-                value={qlabWorkspaceId}
-                onChange={(e) => setQlabWorkspaceId(e.target.value)}
-              />
-            </label>
-            <label className="ro-check">
-              <input
-                type="checkbox"
-                checked={useBundles}
-                onChange={(e) => setUseBundles(e.target.checked)}
-              />
-              <span>{S.bundleModeLabel}</span>
-            </label>
-          </div>
-        )}
-
-        {!validatedTarget.ok && (
-          <p className="ro-alert is-bad" role="alert">
-            {validatedTarget.error}
-          </p>
-        )}
-        {bridgeError && (
-          <p className="ro-alert is-warn" role="status">
-            {bridgeError}
-          </p>
-        )}
-      </div>
-
-      {/* 实时报文流监控 */}
-      <div className="ro-monitor" data-testid="osc-packet-monitor">
-        <div className="ro-monitor-head">
-          <div className="ro-title-group">
-            <span className="ro-field-label">{S.monitorTitle}</span>
-            <span className="ro-pill ro-mono">
-              {S.statsReadout(
-                snap.stats.packetsBuilt,
-                snap.stats.cuesSent,
-                snap.stats.estopsSent,
-                snap.stats.suppressedByEstop,
-              )}
-            </span>
-          </div>
-          <div className="ro-actions">
-            <div className="ro-seg" role="group" aria-label={S.monitorTitle}>
-              {(
-                [
-                  ['all', S.filterAll],
-                  ['cue', S.filterCue],
-                  ['estop', S.filterEstop],
-                ] as const
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  className={monitorFilter === key ? 'is-active' : ''}
-                  aria-pressed={monitorFilter === key}
-                  onClick={() => setMonitorFilter(key)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-            <button
-              type="button"
-              className="ro-btn"
-              onClick={() => setMonitorPaused((p) => !p)}
-            >
-              {monitorPaused ? S.resumeLogBtn : S.pauseLogBtn}
-            </button>
-            <button
-              type="button"
-              className="ro-btn"
-              onClick={() => setMonitorEntries([])}
-            >
-              {S.clearLogBtn}
-            </button>
-          </div>
-        </div>
-
-        <div className="ro-monitor-list" role="log" aria-live="polite">
-          {filteredMonitor.length === 0 ? (
-            <p className="ro-muted-hint">{S.monitorEmpty}</p>
-          ) : (
-            filteredMonitor.map((entry) => (
-              <div key={entry.seq} className={`ro-monitor-row cat-${entry.category}`}>
-                <span className="ro-mono ro-dim">
-                  {new Date(entry.tsMs).toISOString().slice(11, 23)}
-                </span>
-                <span className={`ro-tag trans-${entry.transport}`}>
-                  {entry.transport.toUpperCase()}
-                </span>
-                <code className="ro-mono ro-monitor-summary">{entry.summary}</code>
-                <span className="ro-mono ro-dim">{entry.bytes}B</span>
               </div>
-            ))
-          )}
-        </div>
-      </div>
+            </div>
+
+            <div className="ro-track-row">
+              <label className="ro-field">
+                <span>{S.bridgeUrlLabel}</span>
+                <input
+                  type="text"
+                  className="ro-text-input"
+                  data-testid="osc-bridge-url-input"
+                  value={snap.bridgeUrl}
+                  onChange={(e) => osc.setBridgeUrl(e.target.value)}
+                />
+              </label>
+              {snap.bridgeStatus === 'connected' ? (
+                <button
+                  type="button"
+                  className="ro-btn"
+                  data-testid="osc-disconnect-btn"
+                  onClick={() => osc.disconnectBridge()}
+                >
+                  {S.disconnectBtn}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="ro-btn ro-btn-accent"
+                  data-testid="osc-connect-btn"
+                  onClick={() => osc.connectBridge()}
+                >
+                  {S.connectBtn}
+                </button>
+              )}
+              <label className="ro-field">
+                <span>{S.hostLabel}</span>
+                <input
+                  type="text"
+                  className="ro-text-input is-short"
+                  data-testid="osc-host-input"
+                  value={snap.target.host}
+                  onChange={(e) => osc.updateTarget({ host: e.target.value })}
+                />
+              </label>
+              <label className="ro-field">
+                <span>{S.portLabel}</span>
+                <input
+                  type="number"
+                  className="ro-num-input"
+                  data-testid="osc-port-input"
+                  min={1}
+                  max={65535}
+                  value={portInputValue}
+                  onChange={(e) => {
+                    const nextText = e.target.value;
+                    setPortDraft(nextText);
+                    const n = nextText.trim() === '' ? 0 : Number(nextText);
+                    osc.updateTarget({ port: n });
+                  }}
+                  onBlur={() => {
+                    if (snap.target.port > 0) setPortDraft(null);
+                  }}
+                />
+              </label>
+            </div>
+
+            {!compact && (
+              <div className="ro-track-row">
+                <label className="ro-field">
+                  <span>{S.fpsLabel}</span>
+                  <select
+                    className="ro-select"
+                    value={snap.target.fps}
+                    onChange={(e) => osc.updateTarget({ fps: Number(e.target.value) })}
+                  >
+                    {[24, 25, 29.97, 30, 60].map((v) => (
+                      <option key={v} value={v}>
+                        {v} fps
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="ro-field">
+                  <span>{S.hzLabel}</span>
+                  <select
+                    className="ro-select"
+                    value={snap.target.timecodeHz}
+                    onChange={(e) => osc.updateTarget({ timecodeHz: Number(e.target.value) })}
+                  >
+                    {[5, 10, 20, 30].map((v) => (
+                      <option key={v} value={v}>
+                        {v} Hz
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="ro-field">
+                  <span>{S.workspaceLabel}</span>
+                  <input
+                    type="text"
+                    className="ro-text-input is-short"
+                    placeholder={S.workspacePh}
+                    value={snap.target.qlabWorkspaceId}
+                    onChange={(e) => osc.updateTarget({ qlabWorkspaceId: e.target.value })}
+                  />
+                </label>
+                <label className="ro-check">
+                  <input
+                    type="checkbox"
+                    checked={snap.target.useBundles}
+                    onChange={(e) => osc.updateTarget({ useBundles: e.target.checked })}
+                  />
+                  <span>{S.bundleModeLabel}</span>
+                </label>
+              </div>
+            )}
+
+            {!validatedTarget.ok && (
+              <p className="ro-alert is-bad" role="alert">
+                {validatedTarget.error}
+              </p>
+            )}
+            {localizedBridgeError && (
+              <p className="ro-alert is-warn" role="status">
+                {localizedBridgeError}
+              </p>
+            )}
+          </div>
+
+          {/* 实时报文流监控 */}
+          <div className="ro-monitor" data-testid="osc-packet-monitor">
+            <div className="ro-monitor-head">
+              <div className="ro-title-group">
+                <span className="ro-field-label">{S.monitorTitle}</span>
+                <span className="ro-pill ro-mono">
+                  {S.statsReadout(
+                    snap.stats.packetsSent,
+                    snap.stats.cuesSent,
+                    snap.stats.estopsSent,
+                    snap.stats.suppressedByEstop,
+                  )}
+                </span>
+              </div>
+              <div className="ro-actions">
+                <div className="ro-seg" role="group" aria-label={S.monitorTitle}>
+                  {(
+                    [
+                      ['all', S.filterAll],
+                      ['cue', S.filterCue],
+                      ['estop', S.filterEstop],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      className={monitorFilter === key ? 'is-active' : ''}
+                      aria-pressed={monitorFilter === key}
+                      onClick={() => setMonitorFilter(key)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  className="ro-btn"
+                  onClick={() => osc.setMonitorPaused(!snap.monitorPaused)}
+                >
+                  {snap.monitorPaused ? S.resumeLogBtn : S.pauseLogBtn}
+                </button>
+                <button
+                  type="button"
+                  className="ro-btn"
+                  onClick={() => osc.clearMonitor()}
+                >
+                  {S.clearLogBtn}
+                </button>
+              </div>
+            </div>
+
+            <div className="ro-monitor-list" role="log" aria-live="polite">
+              {filteredMonitor.length === 0 ? (
+                <p className="ro-muted-hint">{S.monitorEmpty}</p>
+              ) : (
+                filteredMonitor.map((entry) => (
+                  <div key={entry.seq} className={`ro-monitor-row cat-${entry.category}`}>
+                    <span className="ro-mono ro-dim">
+                      {new Date(entry.tsMs).toISOString().slice(11, 23)}
+                    </span>
+                    <span className={`ro-tag trans-${entry.transport}`}>
+                      {entry.transport.toUpperCase()}
+                    </span>
+                    <code className="ro-mono ro-monitor-summary">{entry.summary}</code>
+                    <span className="ro-mono ro-dim">{entry.bytes}B</span>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </>
+      )}
     </section>
   );
 }

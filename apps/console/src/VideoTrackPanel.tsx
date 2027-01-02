@@ -7,7 +7,7 @@
  *  - 应用内静音与独立音量滑块仅作用于 `<video>` 元素，绝不触碰操作系统音量；
  *  - 小窗预览与舞台黑屏/字幕区段实时同步，作为操作员信控监视器（Confidence Monitor）。
  */
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   VIDEO_CUE_KINDS,
   formatVideoTimecode,
@@ -270,27 +270,96 @@ export interface VideoTrackPanelProps {
   locked: boolean;
   /** 紧凑模式（用于现场演控页状态条） */
   compact?: boolean;
+  /** 44px 演控命令栏超紧凑单行状态芯片模式（含黑屏/LED大屏快捷芯片与展开浮层） */
+  chipMode?: boolean;
   /** 可选多语言词表覆盖（第二波接 10 语 Strings） */
   strings?: Partial<VideoTrackPanelStrings>;
 }
 
 const pillStyle: React.CSSProperties = {
   fontSize: '11px',
-  fontFamily: 'var(--font-mono, ui-monospace, monospace)',
+  fontFamily: 'var(--font-mono)',
   fontVariantNumeric: 'tabular-nums',
-  padding: '2px 7px',
+  paddingBlock: '2px',
+  paddingInline: '7px',
   borderRadius: '999px',
-  border: '1px solid var(--border, #30363d)',
-  background: 'var(--bg-elev, #1f242c)',
-  color: 'var(--text-dim, #8b949e)',
+  border: '1px solid var(--border)',
+  background: 'var(--bg-elev)',
+  color: 'var(--text-dim)',
   whiteSpace: 'nowrap',
 };
+
+const ellipStyle: React.CSSProperties = {
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+  minWidth: 0,
+};
+
+const rowWrapStyle: React.CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: '6px',
+  flexWrap: 'wrap',
+  minWidth: 0,
+};
+
+const chipBtnStyle: React.CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '4px',
+  fontSize: '11.5px',
+  paddingBlock: '3px',
+  paddingInline: '7px',
+  whiteSpace: 'nowrap',
+};
+
+const chipPopoverStyle: React.CSSProperties = {
+  position: 'absolute',
+  insetBlockStart: 'calc(100% + 6px)',
+  insetInlineEnd: 0,
+  zIndex: 40,
+  minWidth: '290px',
+  maxWidth: 'min(380px, 92vw)',
+  margin: 0,
+  padding: '10px',
+  display: 'flex',
+  flexDirection: 'column',
+  alignItems: 'stretch',
+  gap: '7px',
+  borderRadius: '10px',
+  border: '1px solid var(--border-strong)',
+  background: 'var(--bg-panel)',
+  boxShadow: 'var(--shadow)',
+  fontSize: '12px',
+};
+
+const cueFieldStyle: React.CSSProperties = {
+  width: '100%',
+  minWidth: 0,
+  boxSizing: 'border-box',
+  fontSize: '12px',
+};
+
+const cueNumStyle: React.CSSProperties = {
+  ...cueFieldStyle,
+  fontFamily: 'var(--font-mono)',
+};
+
+const cueFullRowStyle: React.CSSProperties = {
+  ...cueFieldStyle,
+  gridColumn: '1 / -1',
+};
+
+const okPillStyle = (ok: boolean): React.CSSProperties =>
+  ok ? { ...pillStyle, borderColor: 'var(--ok-border)', color: 'var(--ok)' } : pillStyle;
 
 export function VideoTrackPanel({
   video,
   tShowSeconds,
   locked,
   compact = false,
+  chipMode = false,
   strings,
 }: VideoTrackPanelProps): JSX.Element {
   const S = useMemo<VideoTrackPanelStrings>(
@@ -298,11 +367,31 @@ export function VideoTrackPanel({
     [strings],
   );
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const chipWrapRef = useRef<HTMLDivElement | null>(null);
+  const [chipOpen, setChipOpen] = useState(false);
   const [cueAtS, setCueAtS] = useState<string>('2.0');
   const [cueEndS, setCueEndS] = useState<string>('');
   const [cueLabel, setCueLabel] = useState<string>('');
   const [cueKind, setCueKind] = useState<VideoCueKind>('marker');
   const [cueText, setCueText] = useState<string>('');
+
+  useEffect(() => {
+    if (!chipMode || !chipOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (chipWrapRef.current && !chipWrapRef.current.contains(e.target as Node)) {
+        setChipOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setChipOpen(false);
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [chipMode, chipOpen]);
 
   const {
     track,
@@ -373,25 +462,151 @@ export function VideoTrackPanel({
       ? activeCues.activeOverlays.map((c) => c.text ?? c.label).join(' · ')
       : null;
 
+  if (chipMode) {
+    return (
+      <div
+        ref={chipWrapRef}
+        className="video-chip-wrap"
+        data-testid="video-chip-mode"
+        style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', gap: '4px', minWidth: 0 }}
+      >
+        <button
+          type="button"
+          className={`video-blackout-btn ${manualBlackout ? 'active' : ''}`}
+          aria-pressed={manualBlackout}
+          data-testid="video-chip-blackout"
+          style={chipBtnStyle}
+          onClick={() => video.setManualBlackout(!manualBlackout)}
+        >
+          ▣ {manualBlackout ? S.manualBlackoutOn : S.manualBlackoutOff}
+        </button>
+        <button
+          type="button"
+          className="video-stage-open-btn"
+          data-testid="video-chip-stage"
+          style={stage.connected ? { ...chipBtnStyle, borderColor: 'var(--ok-border)', color: 'var(--ok)' } : chipBtnStyle}
+          onClick={() => video.openStageWindow()}
+        >
+          {stage.open ? S.focusStageBtn : S.openStageBtn}
+        </button>
+        <button
+          type="button"
+          className="video-chip-expand-btn"
+          aria-expanded={chipOpen}
+          aria-label={S.title}
+          data-testid="video-chip-expand"
+          style={{
+            ...chipBtnStyle,
+            fontSize: '11px',
+            maxWidth: '128px',
+            overflow: 'hidden',
+            border: '1px solid var(--border)',
+            borderRadius: '6px',
+            background: 'var(--bg-elev)',
+            color: safety.shouldBlackout
+              ? safety.reason === 'estop'
+                ? 'var(--bad)'
+                : 'var(--warn)'
+              : 'var(--text-dim)',
+            cursor: 'pointer',
+          }}
+          onClick={() => setChipOpen((v) => !v)}
+        >
+          <span style={ellipStyle}>
+            {safety.shouldBlackout ? S.blackoutReason(safety.reason) : (track.ref ?? S.empty)}
+          </span>
+          <span aria-hidden="true">{chipOpen ? '▴' : '▾'}</span>
+        </button>
+
+        {chipOpen && (
+          <div
+            className="video-chip-popover video-strip"
+            role="dialog"
+            aria-label={S.title}
+            data-testid="video-chip-popover"
+            style={chipPopoverStyle}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
+              <span className="video-strip-title" title={track.ref ?? S.empty} style={{ ...ellipStyle, fontWeight: 600 }}>
+                ▣ {track.ref ?? S.empty}
+              </span>
+              <span className="video-pill" style={pillStyle}>
+                {playbackRate.toFixed(2)}× · {timecode}
+              </span>
+            </div>
+            <div style={rowWrapStyle}>
+              <span className="video-pill" style={pillStyle}>
+                {S.clockReadout(tShowSeconds, videoTimeS)}
+              </span>
+              {loaded && (
+                <span className="video-pill" style={pillStyle}>
+                  {S.syncInfo(driftMs, resyncCount)}
+                </span>
+              )}
+              <span className={`video-pill ${stage.connected ? 'ok' : ''}`} style={okPillStyle(stage.connected)}>
+                {stage.connected ? S.stageConnected : S.stageDisconnected}
+              </span>
+            </div>
+            <div style={rowWrapStyle}>
+              <button
+                type="button"
+                className={`video-mute-btn ${muted ? 'muted' : ''}`}
+                aria-pressed={muted}
+                onClick={() => video.setMuted(!muted)}
+              >
+                {muted ? S.mutedLabel : S.unmutedLabel}
+              </button>
+              <button
+                type="button"
+                className={`video-blackout-btn ${manualBlackout ? 'active' : ''}`}
+                aria-pressed={manualBlackout}
+                onClick={() => video.setManualBlackout(!manualBlackout)}
+              >
+                {manualBlackout ? S.manualBlackoutOn : S.manualBlackoutOff}
+              </button>
+              {stage.open && (
+                <button type="button" className="video-stage-close-btn" onClick={video.closeStageWindow}>
+                  {S.closeStageBtn}
+                </button>
+              )}
+            </div>
+            {safety.shouldBlackout && (
+              <span
+                className="video-safety-badge"
+                role="status"
+                style={{
+                  ...pillStyle,
+                  borderColor: safety.reason === 'estop' ? 'var(--bad)' : 'var(--warn-border)',
+                  color: safety.reason === 'estop' ? 'var(--bad)' : 'var(--warn)',
+                }}
+              >
+                ● {S.blackoutReason(safety.reason)}
+              </span>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
+
   if (compact) {
     return (
       <section
         className="video-strip"
         aria-label={S.title}
         style={{
-          display: 'flex',
-          alignItems: 'center',
+          ...rowWrapStyle,
           gap: '8px',
-          flexWrap: 'wrap',
-          padding: '5px 10px',
-          marginBottom: '6px',
-          border: '1px solid var(--border, #30363d)',
+          paddingBlock: '5px',
+          paddingInline: '10px',
+          marginBlockEnd: '6px',
+          border: '1px solid var(--border)',
           borderRadius: '8px',
-          background: 'var(--bg-panel, #161b22)',
+          background: 'var(--bg-panel)',
           fontSize: '12px',
         }}
       >
-        <span className="video-strip-title" style={{ fontWeight: 600 }}>
+        <span className="video-strip-title" title={track.ref ?? S.empty} style={{ ...ellipStyle, fontWeight: 600, maxWidth: '220px' }}>
           ▣ {track.ref ?? S.empty}
         </span>
         <span className="video-pill" style={pillStyle}>
@@ -405,14 +620,7 @@ export function VideoTrackPanel({
             {S.syncInfo(driftMs, resyncCount)}
           </span>
         )}
-        <span
-          className={`video-pill ${stage.connected ? 'ok' : ''}`}
-          style={{
-            ...pillStyle,
-            borderColor: stage.connected ? 'var(--ok-border, #2ea043)' : 'var(--border, #30363d)',
-            color: stage.connected ? 'var(--ok, #3fb950)' : 'var(--text-dim, #8b949e)',
-          }}
-        >
+        <span className={`video-pill ${stage.connected ? 'ok' : ''}`} style={okPillStyle(stage.connected)}>
           {stage.connected ? S.stageConnected : S.stageDisconnected}
           {stage.connected ? ` (${stage.driftMs >= 0 ? '+' : ''}${stage.driftMs}ms)` : ''}
         </span>
@@ -432,11 +640,7 @@ export function VideoTrackPanel({
         >
           {manualBlackout ? S.manualBlackoutOn : S.manualBlackoutOff}
         </button>
-        <button
-          type="button"
-          className="video-stage-open-btn"
-          onClick={() => video.openStageWindow()}
-        >
+        <button type="button" className="video-stage-open-btn" onClick={() => video.openStageWindow()}>
           {stage.open ? S.focusStageBtn : S.openStageBtn}
         </button>
         {safety.shouldBlackout && (
@@ -445,8 +649,8 @@ export function VideoTrackPanel({
             role="status"
             style={{
               ...pillStyle,
-              borderColor: safety.reason === 'estop' ? 'var(--bad, #f85149)' : 'var(--warn-border, #d29922)',
-              color: safety.reason === 'estop' ? 'var(--bad, #f85149)' : 'var(--warn, #d29922)',
+              borderColor: safety.reason === 'estop' ? 'var(--bad)' : 'var(--warn-border)',
+              color: safety.reason === 'estop' ? 'var(--bad)' : 'var(--warn)',
             }}
           >
             ● {S.blackoutReason(safety.reason)}
@@ -456,52 +660,39 @@ export function VideoTrackPanel({
     );
   }
 
+  const videoRefSummary = loading
+    ? S.loading
+    : loaded
+      ? `${track.ref ?? ''} · ${durationS.toFixed(1)}s${track.widthPx && track.heightPx ? ` · ${track.widthPx}×${track.heightPx}` : ''}`
+      : track.ref
+        ? `${track.ref} (${S.refOnly})`
+        : S.empty;
+
   return (
     <section
       className="video-panel"
       aria-label={S.title}
       style={{
-        border: '1px solid var(--border, #30363d)',
+        border: '1px solid var(--border)',
         borderRadius: '10px',
-        background: 'var(--bg-panel, #161b22)',
-        padding: '10px 12px',
+        background: 'var(--bg-panel)',
+        paddingBlock: '10px',
+        paddingInline: '12px',
         display: 'flex',
         flexDirection: 'column',
         gap: '8px',
-        marginTop: '8px',
+        marginBlockStart: '8px',
+        minWidth: 0,
+        maxWidth: '100%',
+        boxSizing: 'border-box',
       }}
     >
       {/* 顶栏：标题、媒体与同步遥测、快捷按钮 */}
-      <div
-        className="video-panel-head"
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: '8px',
-          flexWrap: 'wrap',
-        }}
-      >
-        <div
-          className="video-panel-title"
-          style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}
-        >
+      <div className="video-panel-head" style={{ ...rowWrapStyle, justifyContent: 'space-between', gap: '8px' }}>
+        <div className="video-panel-title" style={{ ...rowWrapStyle, maxWidth: '100%' }}>
           <h3 style={{ margin: 0, fontSize: '13px', fontWeight: 600 }}>▣ {S.title}</h3>
-          <span
-            className={`video-pill ${loaded ? 'ok' : ''}`}
-            style={{
-              ...pillStyle,
-              borderColor: loaded ? 'var(--ok-border, #2ea043)' : 'var(--border, #30363d)',
-              color: loaded ? 'var(--ok, #3fb950)' : 'var(--text-dim, #8b949e)',
-            }}
-          >
-            {loading
-              ? S.loading
-              : loaded
-                ? `${track.ref ?? ''} · ${durationS.toFixed(1)}s${track.widthPx && track.heightPx ? ` · ${track.widthPx}×${track.heightPx}` : ''}`
-                : track.ref
-                  ? `${track.ref} (${S.refOnly})`
-                  : S.empty}
+          <span className={`video-pill ${loaded ? 'ok' : ''}`} title={videoRefSummary} style={{ ...okPillStyle(loaded), ...ellipStyle, maxWidth: '100%' }}>
+            {videoRefSummary}
           </span>
           <span className="video-pill" style={pillStyle}>
             {playbackRate.toFixed(2)}× · {timecode}
@@ -511,23 +702,13 @@ export function VideoTrackPanel({
               {S.syncInfo(driftMs, resyncCount)}
             </span>
           )}
-          <span
-            className={`video-pill video-stage-pill ${stage.connected ? 'ok' : ''}`}
-            style={{
-              ...pillStyle,
-              borderColor: stage.connected ? 'var(--ok-border, #2ea043)' : 'var(--border, #30363d)',
-              color: stage.connected ? 'var(--ok, #3fb950)' : 'var(--text-dim, #8b949e)',
-            }}
-          >
+          <span className={`video-pill video-stage-pill ${stage.connected ? 'ok' : ''}`} style={okPillStyle(stage.connected)}>
             {stage.connected ? S.stageConnected : S.stageDisconnected}
             {stage.connected && stage.fullscreen ? ` · ${S.stageFullscreen}` : ''}
           </span>
         </div>
 
-        <div
-          className="video-panel-actions"
-          style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}
-        >
+        <div className="video-panel-actions" style={rowWrapStyle}>
           <button
             type="button"
             disabled={locked || loading}
@@ -569,18 +750,18 @@ export function VideoTrackPanel({
       </div>
 
       {error && (
-        <p className="video-error" role="alert" style={{ margin: 0, fontSize: '12px', color: 'var(--bad, #f85149)' }}>
+        <p className="video-error" role="alert" style={{ margin: 0, fontSize: '12px', color: 'var(--bad)' }}>
           ⚠ {S.loadErr(error)}
         </p>
       )}
       {warning && !error && (
-        <p className="video-warning" role="status" style={{ margin: 0, fontSize: '11.5px', color: 'var(--warn, #d29922)' }}>
+        <p className="video-warning" role="status" style={{ margin: 0, fontSize: '11.5px', color: 'var(--warn)' }}>
           ⓘ {warning}
         </p>
       )}
 
       {/* 主体：左侧小窗预览 + 右侧同步/安全/音量控件（窄侧栏自动堆叠单列） */}
-      <div className="video-panel-body">
+      <div className="video-panel-body" style={{ minWidth: 0 }}>
         {/* 信控小窗预览 */}
         <div
           className="video-preview-box"
@@ -591,8 +772,8 @@ export function VideoTrackPanel({
             aspectRatio: '16 / 9',
             borderRadius: '8px',
             overflow: 'hidden',
-            background: '#000000',
-            border: '1px solid var(--border, #30363d)',
+            background: 'var(--bg-deep)',
+            border: '1px solid var(--border)',
           }}
         >
           <video
@@ -606,7 +787,7 @@ export function VideoTrackPanel({
               objectFit: track.fitMode,
               display: 'block',
               opacity: loaded && !safety.shouldBlackout ? 1 : 0,
-              background: '#000000',
+              background: 'var(--bg-deep)',
             }}
           />
 
@@ -617,15 +798,15 @@ export function VideoTrackPanel({
               style={{
                 position: 'absolute',
                 inset: 0,
-                background: 'rgba(0, 0, 0, 0.92)',
+                background: 'var(--overlay)',
                 display: 'flex',
                 flexDirection: 'column',
                 alignItems: 'center',
                 justifyContent: 'center',
                 gap: '4px',
-                color: safety.reason === 'estop' ? 'var(--bad, #f85149)' : 'var(--text-dim, #8b949e)',
+                color: safety.reason === 'estop' ? 'var(--bad)' : 'var(--text-dim)',
                 fontSize: '11.5px',
-                fontFamily: 'var(--font-mono, ui-monospace, monospace)',
+                fontFamily: 'var(--font-mono)',
                 textAlign: 'center',
                 padding: '8px',
               }}
@@ -641,13 +822,14 @@ export function VideoTrackPanel({
               className="video-preview-chapter"
               style={{
                 position: 'absolute',
-                top: '6px',
+                insetBlockStart: '6px',
                 insetInlineStart: '6px',
                 fontSize: '10.5px',
-                padding: '2px 6px',
+                paddingBlock: '2px',
+                paddingInline: '6px',
                 borderRadius: '4px',
-                background: 'rgba(0, 0, 0, 0.65)',
-                color: '#ffffff',
+                background: 'var(--overlay)',
+                color: 'var(--text)',
               }}
             >
               {activeCues.activeChapter.label}
@@ -658,15 +840,15 @@ export function VideoTrackPanel({
               className="video-preview-overlay"
               style={{
                 position: 'absolute',
-                left: '8px',
-                right: '8px',
-                bottom: '6px',
+                insetInline: '8px',
+                insetBlockEnd: '6px',
                 textAlign: 'center',
                 fontSize: '11px',
-                padding: '3px 6px',
+                paddingBlock: '3px',
+                paddingInline: '6px',
                 borderRadius: '4px',
-                background: 'rgba(0, 0, 0, 0.72)',
-                color: '#ffffff',
+                background: 'var(--overlay)',
+                color: 'var(--text)',
               }}
             >
               {activeOverlayLine}
@@ -677,13 +859,13 @@ export function VideoTrackPanel({
         {/* 右侧控制栏 */}
         <div
           className="video-controls-col"
-          style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}
+          style={{ display: 'flex', flexDirection: 'column', gap: '8px', minWidth: 0 }}
         >
           {/* 第一行：偏移微调 + 画面适配 + 静音/应用内音量 */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', minWidth: 0 }}>
             <label
               className="video-offset-label"
-              style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '11.5px', color: 'var(--text-dim, #8b949e)' }}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap', fontSize: '11.5px', color: 'var(--text-dim)' }}
             >
               <span>{S.offsetLabel}</span>
               <button
@@ -702,7 +884,7 @@ export function VideoTrackPanel({
                 max={3600}
                 disabled={locked}
                 value={track.offsetS}
-                style={{ width: '68px', fontFamily: 'var(--font-mono, monospace)', fontSize: '11.5px' }}
+                style={{ width: '68px', fontFamily: 'var(--font-mono)', fontSize: '11.5px' }}
                 onChange={(e) => {
                   const v = Number(e.target.value);
                   if (Number.isFinite(v)) video.setOffsetS(v);
@@ -729,7 +911,7 @@ export function VideoTrackPanel({
 
             <label
               className="video-volume-label"
-              style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '11.5px', color: 'var(--text-dim, #8b949e)' }}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '11.5px', color: 'var(--text-dim)' }}
             >
               <span>{S.volumeLabel}</span>
               <input
@@ -743,12 +925,12 @@ export function VideoTrackPanel({
                 style={{ width: '74px' }}
                 onChange={(e) => video.setVolume(Number(e.target.value))}
               />
-              <span style={{ fontFamily: 'var(--font-mono, monospace)' }}>{Math.round(volume * 100)}%</span>
+              <span style={{ fontFamily: 'var(--font-mono)' }}>{Math.round(volume * 100)}%</span>
             </label>
           </div>
 
           {/* 第二行：急停黑屏开关 + 手动黑屏 + 适配模式 + 时钟读数 */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', minWidth: 0 }}>
             <label
               className="video-estop-blackout-toggle"
               style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '12px', cursor: 'pointer' }}
@@ -780,15 +962,21 @@ export function VideoTrackPanel({
               <option value="cover">{S.fitCover}</option>
             </select>
 
-            <span className="video-pill" style={pillStyle}>
+            <span className="video-pill" style={{ ...pillStyle, maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis' }}>
               {S.clockReadout(tShowSeconds, videoTimeS)}
             </span>
           </div>
 
-          {/* 第三行：卡点编辑区 */}
+          {/* 第三行：卡点编辑区（窄栏自适应防 结束(s) / 标签输入框截断） */}
           <div
             className="video-cue-row"
-            style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(84px, 1fr))',
+              alignItems: 'center',
+              gap: '6px',
+              minWidth: 0,
+            }}
           >
             <button type="button" disabled={locked} className="video-tap-btn" onClick={handleTapCue}>
               + {S.tapCueBtn}
@@ -802,7 +990,7 @@ export function VideoTrackPanel({
               min={0}
               disabled={locked}
               value={cueAtS}
-              style={{ width: '64px', fontFamily: 'var(--font-mono, monospace)', fontSize: '12px' }}
+              style={cueNumStyle}
               onChange={(e) => setCueAtS(e.target.value)}
             />
             <input
@@ -814,7 +1002,7 @@ export function VideoTrackPanel({
               min={0}
               disabled={locked}
               value={cueEndS}
-              style={{ width: '64px', fontFamily: 'var(--font-mono, monospace)', fontSize: '12px' }}
+              style={cueNumStyle}
               onChange={(e) => setCueEndS(e.target.value)}
             />
             <select
@@ -822,6 +1010,7 @@ export function VideoTrackPanel({
               aria-label={S.cueKindLabel}
               disabled={locked}
               value={cueKind}
+              style={cueFieldStyle}
               onChange={(e) => setCueKind(e.target.value as VideoCueKind)}
             >
               {VIDEO_CUE_KINDS.map((k) => (
@@ -837,7 +1026,7 @@ export function VideoTrackPanel({
               placeholder={S.cueLabelPh}
               disabled={locked}
               value={cueLabel}
-              style={{ minWidth: '110px', flex: '1 1 110px', fontSize: '12px' }}
+              style={cueFullRowStyle}
               onChange={(e) => setCueLabel(e.target.value)}
             />
             {cueKind === 'overlay' && (
@@ -848,7 +1037,7 @@ export function VideoTrackPanel({
                 placeholder={S.cueTextPh}
                 disabled={locked}
                 value={cueText}
-                style={{ minWidth: '120px', flex: '1 1 120px', fontSize: '12px' }}
+                style={cueFullRowStyle}
                 onChange={(e) => setCueText(e.target.value)}
               />
             )}
@@ -864,7 +1053,7 @@ export function VideoTrackPanel({
         <div
           className="video-cue-chips"
           aria-label={S.cueListLabel}
-          style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}
+          style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', minWidth: 0 }}
         >
           {track.cues.map((c, idx) => (
             <span
@@ -875,32 +1064,34 @@ export function VideoTrackPanel({
                 alignItems: 'center',
                 gap: '5px',
                 fontSize: '11.5px',
-                padding: '2px 8px',
+                paddingBlock: '2px',
+                paddingInline: '8px',
                 borderRadius: '999px',
                 border: `1px solid ${
                   c.kind === 'blackout'
-                    ? 'var(--bad, #f85149)'
+                    ? 'var(--bad)'
                     : c.kind === 'overlay'
-                      ? 'var(--accent-border, #388bfd)'
+                      ? 'var(--accent-border)'
                       : c.kind === 'chapter'
-                        ? 'var(--ok-border, #2ea043)'
-                        : 'var(--border, #30363d)'
+                        ? 'var(--ok-border)'
+                        : 'var(--border)'
                 }`,
-                background: 'var(--bg-elev, #1f242c)',
+                background: 'var(--bg-elev)',
+                maxWidth: '100%',
               }}
             >
-              <strong style={{ fontFamily: 'var(--font-mono, monospace)' }}>
+              <strong style={{ fontFamily: 'var(--font-mono)' }}>
                 {videoCueShowTimeS(c, track.offsetS).toFixed(2)}s
                 {c.endS !== undefined ? `–${(c.endS + track.offsetS).toFixed(2)}s` : ''}
               </strong>
               <span>{c.label}</span>
-              <small style={{ color: 'var(--text-dim, #8b949e)' }}>{kindLabel(c.kind)}</small>
+              <small style={{ color: 'var(--text-dim)' }}>{kindLabel(c.kind)}</small>
               {!locked && (
                 <button
                   type="button"
                   className="video-cue-del"
                   aria-label={S.delCueLabel}
-                  style={{ border: 'none', background: 'none', color: 'var(--text-dim, #8b949e)', cursor: 'pointer', padding: '0 2px' }}
+                  style={{ border: 'none', background: 'none', color: 'var(--text-dim)', cursor: 'pointer', paddingInline: '2px', paddingBlock: 0 }}
                   onClick={() => video.deleteCue(c.id ?? idx)}
                 >
                   ×
@@ -919,18 +1110,19 @@ export function VideoTrackPanel({
           aria-label={S.triggeredTitle}
           style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', fontSize: '11.5px' }}
         >
-          <span style={{ color: 'var(--text-dim, #8b949e)', fontWeight: 600 }}>{S.triggeredTitle}:</span>
+          <span style={{ color: 'var(--text-dim)', fontWeight: 600 }}>{S.triggeredTitle}:</span>
           {recentTriggers.slice(0, 4).map((ev) => (
             <span
               key={ev.seq}
               className="video-trigger-badge"
               style={{
                 fontSize: '11.5px',
-                fontFamily: 'var(--font-mono, monospace)',
-                padding: '2px 8px',
+                fontFamily: 'var(--font-mono)',
+                paddingBlock: '2px',
+                paddingInline: '8px',
                 borderRadius: '999px',
-                background: 'var(--accent-bg, rgba(56, 139, 253, 0.15))',
-                color: 'var(--accent, #58a6ff)',
+                background: 'var(--accent-bg)',
+                color: 'var(--accent)',
               }}
             >
               ★ {S.cueFired(ev.cue.label, ev.showTimeS)}

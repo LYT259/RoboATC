@@ -23,6 +23,7 @@ import {
   type PerimeterCheckThresholds,
   type PerimeterFaultInjectionKind,
   type PerimeterRobotTelemetrySample,
+  type RobotFootprint,
   type RobotPose2D,
 } from '@roboatc/field-model';
 import type {
@@ -56,6 +57,8 @@ export interface UsePerimeterVerificationOptions {
   readonlyMode: boolean;
   showRunning: boolean;
   ladderLevel: LadderLevel;
+  /** 可选按机器人配置的真实含保险杠外廓（透传至 PerimeterCheckEngine 替代统一默认外廓） */
+  footprintsByRobot?: ReadonlyMap<RobotId, RobotFootprint> | Readonly<Record<number, RobotFootprint>>;
   thresholds?: Partial<PerimeterCheckThresholds>;
   sendShowCommand?: (robot: RobotId, cmd: PerimeterShowCommand) => void;
   publishClock?: (sample: ShowClockSample) => void;
@@ -107,13 +110,31 @@ export function usePerimeterVerification(
     readonlyMode,
     showRunning,
     ladderLevel,
+    footprintsByRobot,
     thresholds,
   } = opts;
 
   const [mode, setModeState] = useState<PerimeterExecutionMode>('sim');
   const [injectedFault, setInjectedFault] = useState<PerimeterFaultInjectionKind>('none');
 
-  // 稳定签名：舞台四区、场地尺寸、机队或演出 ID 变化即重建状态机并重新锁门禁
+  const footprintsSig = useMemo(() => {
+    if (!footprintsByRobot) return null;
+    const entries: Array<[number, number, number]> = [];
+    if (footprintsByRobot instanceof Map) {
+      for (const [id, fp] of footprintsByRobot.entries()) {
+        if (fp) entries.push([id, fp.lengthM, fp.widthM]);
+      }
+    } else {
+      for (const [k, fp] of Object.entries(footprintsByRobot)) {
+        const id = Number(k);
+        if (Number.isFinite(id) && fp) entries.push([id, fp.lengthM, fp.widthM]);
+      }
+    }
+    entries.sort((a, b) => a[0] - b[0]);
+    return entries;
+  }, [footprintsByRobot]);
+
+  // 稳定签名：舞台四区、场地尺寸、机队、真实含保险杠外廓或演出 ID 变化即重建状态机并重新锁门禁
   const configSig = useMemo(
     () =>
       JSON.stringify({
@@ -122,9 +143,10 @@ export function usePerimeterVerification(
         fieldId: fieldMap.id,
         sizeM: fieldMap.sizeM,
         stageZones,
+        footprints: footprintsSig,
         thresholds: thresholds ?? null,
       }),
-    [activeTeams, fieldMap.id, fieldMap.sizeM, showId, stageZones, thresholds],
+    [activeTeams, fieldMap.id, fieldMap.sizeM, footprintsSig, showId, stageZones, thresholds],
   );
 
   const createBundle = useCallback(() => {
@@ -134,13 +156,14 @@ export function usePerimeterVerification(
       stageOrMap: fieldMap,
       stageZones,
       footprint: DEFAULT_FOOTPRINT,
+      footprintsByRobot,
       sampleStepM: 0.5,
       thresholds,
       initialNowMs: Date.now(),
     });
     const driver = new PerimeterSimDriver(engine);
     return { engine, driver };
-  }, [activeTeams, fieldMap, showId, stageZones, thresholds]);
+  }, [activeTeams, fieldMap, footprintsByRobot, showId, stageZones, thresholds]);
 
   const bundleRef = useRef<{ engine: PerimeterCheckEngine; driver: PerimeterSimDriver } | null>(null);
   if (!bundleRef.current) {

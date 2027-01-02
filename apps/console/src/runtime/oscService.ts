@@ -255,24 +255,47 @@ export class OscRuntimeService {
     if (this.mod) return this.mod;
     if (!this.modPromise) {
       this.modPromise = import('@roboatc/field-model')
-        .then((m) => {
-          if (this.disposed) throw new Error('OscRuntimeService has been disposed');
-          this.mod = m;
-          if (!this.scheduler) {
-            this.scheduler = new m.OscTimecodeScheduler({
-              preset: this.target.preset,
-              fps: this.target.fps,
-              timecodeHz: this.target.timecodeHz,
-              useBundles: this.target.useBundles,
-              qlabWorkspaceId: this.target.qlabWorkspaceId || undefined,
-            });
-            if (this.estopLatched) {
-              this.scheduler.latchExternalEstop();
+        .then(
+          ({
+            OscTimecodeScheduler,
+            OSC_TARGET_PRESETS,
+            audioCuesToOscCues,
+            videoCuesToOscCues,
+            buildOscCueMessage,
+            buildQlabCueStartMessage,
+            encodeOscMessage,
+            formatOscMessageSummary,
+            validateOscTargetConfig,
+          }) => {
+            if (this.disposed) throw new Error('OscRuntimeService has been disposed');
+            const loaded: FieldModelOscModule = {
+              OscTimecodeScheduler,
+              OSC_TARGET_PRESETS,
+              audioCuesToOscCues,
+              videoCuesToOscCues,
+              buildOscCueMessage,
+              buildQlabCueStartMessage,
+              encodeOscMessage,
+              formatOscMessageSummary,
+              validateOscTargetConfig,
+            };
+            this.mod = loaded;
+            if (!this.scheduler) {
+              this.scheduler = new OscTimecodeScheduler({
+                preset: this.target.preset,
+                fps: this.target.fps,
+                timecodeHz: this.target.timecodeHz,
+                useBundles: this.target.useBundles,
+                qlabWorkspaceId: this.target.qlabWorkspaceId || undefined,
+              });
+              if (this.estopLatched) {
+                this.scheduler.latchExternalEstop();
+              }
             }
-          }
-          this.emit();
-          return m;
-        })
+            this.emit();
+            return loaded;
+          },
+        )
         .catch((err) => {
           this.modPromise = null;
           throw err;
@@ -412,8 +435,8 @@ export class OscRuntimeService {
       this.emit();
       return;
     }
-    // 预热懒加载 OSC 调度器
-    void this.ensureLoaded();
+    // 预热懒加载 OSC 调度器（忽略静默卸载/预热期异常，防 unhandledRejection）
+    void this.ensureLoaded().catch(() => {});
 
     this.bridgeStatus = 'connecting';
     this.emit();

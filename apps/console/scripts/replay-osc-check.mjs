@@ -302,13 +302,16 @@ ok(
 );
 
 const oscPanelSrc = readFileSync(new URL('../src/OscOutputPanel.tsx', import.meta.url), 'utf8');
+const oscServiceSrc = readFileSync(new URL('../src/runtime/oscService.ts', import.meta.url), 'utf8');
 ok(
-  'OscOutputPanel 惰性初始化 scheduler（不随 10~60Hz 渲染重复构造）且同步处理桥接 status/blocked 急停锁存',
-  oscPanelSrc.includes('useRef<OscTimecodeScheduler | null>(null)') &&
+  'OscOutputPanel 接入会话级常驻 runtime/oscService（切页不断流）且由 oscService 惰性初始化 scheduler 并处理 status/blocked 急停锁存',
+  oscPanelSrc.includes("from './runtime/oscService'") &&
+    oscPanelSrc.includes('useOscServiceSnapshot') &&
     !oscPanelSrc.includes('useRef<OscTimecodeScheduler>(') &&
-    oscPanelSrc.includes('scheduler.latchExternalEstop()') &&
-    oscPanelSrc.includes("msg.type === 'blocked'") &&
-    oscPanelSrc.includes("transport: 'blocked'"),
+    oscServiceSrc.includes('ensureLoaded') &&
+    oscServiceSrc.includes('scheduler?.latchExternalEstop()') &&
+    oscServiceSrc.includes("msg.type === 'blocked'") &&
+    oscServiceSrc.includes("transport: 'blocked'"),
 );
 
 // ============================================================

@@ -32,6 +32,8 @@ export interface LinkQualityStrings {
   gradeHealthy: string;
   gradeDegraded: string;
   gradeCritical: string;
+  gradeIdle?: string;
+  standbyHint?: string;
   kpiFleetHealth: string;
   kpiFleetP95Rtt: string;
   kpiFleetLoss: string;
@@ -90,6 +92,8 @@ export const DEFAULT_LINK_QUALITY_STRINGS: LinkQualityStrings = {
   gradeHealthy: '健康',
   gradeDegraded: '降级',
   gradeCritical: '严重告警',
+  gradeIdle: '未连接 / 待机',
+  standbyHint: '暂无已连接机器人，当前处于离线待机状态。',
   kpiFleetHealth: '机队健康',
   kpiFleetP95Rtt: '全队 P95 RTT',
   kpiFleetLoss: '最高丢包率',
@@ -222,6 +226,8 @@ export function linkQualityStringsFromI18n(s: Strings): LinkQualityStrings {
     gradeHealthy: s.lqGradeHealthy,
     gradeDegraded: s.lqGradeDegraded,
     gradeCritical: s.lqGradeCritical,
+    gradeIdle: `${s.wsOffline} · ${s.msimStateIdle}`,
+    standbyHint: s.lqNoRobotsHint,
     kpiFleetHealth: s.lqKpiFleetHealth,
     kpiFleetP95Rtt: s.lqKpiFleetP95Rtt,
     kpiFleetLoss: s.lqKpiFleetLoss,
@@ -386,10 +392,46 @@ function fmtRelativeTime(tMs: number, nowMs: number, s: LinkQualityStrings): str
   return s.minutesAgo(m, sec);
 }
 
+type LinkDisplayGrade = LinkHealthGrade | 'idle';
+
 function gradeText(grade: LinkHealthGrade, s: LinkQualityStrings): string {
   if (grade === 'critical') return s.gradeCritical;
   if (grade === 'degraded') return s.gradeDegraded;
   return s.gradeHealthy;
+}
+
+function resolveRobotDisplayGrade(m: RobotLinkMetrics): LinkDisplayGrade {
+  if (m.grade === 'critical') return 'critical';
+  if (m.grade === 'degraded') return 'degraded';
+  const hasLiveLink = m.ntConnected === true || m.dsLinked === true;
+  if (!hasLiveLink) return 'idle';
+  if (m.live === false) return 'degraded';
+  return 'healthy';
+}
+
+function resolveFleetDisplayGrade(summary: FleetLinkSummary): LinkDisplayGrade {
+  if (summary.robots.length === 0) return 'idle';
+  if (summary.worstGrade === 'critical') return 'critical';
+  if (summary.worstGrade === 'degraded') return 'degraded';
+  let hasHealthyOnline = false;
+  let hasDegraded = false;
+  for (const r of summary.robots) {
+    const g = resolveRobotDisplayGrade(r);
+    if (g === 'critical') return 'critical';
+    if (g === 'degraded') hasDegraded = true;
+    else if (g === 'healthy') hasHealthyOnline = true;
+  }
+  if (hasDegraded) return 'degraded';
+  return hasHealthyOnline ? 'healthy' : 'idle';
+}
+
+function displayGradeClass(grade: LinkDisplayGrade): string {
+  return grade === 'idle' ? 'is-neutral' : `is-${grade}`;
+}
+
+function displayGradeText(grade: LinkDisplayGrade, s: LinkQualityStrings): string {
+  if (grade === 'idle') return s.gradeIdle ?? s.badgeNtIdle;
+  return gradeText(grade, s);
 }
 
 function channelText(ch: LinkEventChannel, s: LinkQualityStrings): string {
@@ -452,6 +494,19 @@ export function LinkQualityPanel({
   }, [summary.alerts, selectedRobot]);
 
   const windowSec = Math.max(1, Math.round(summary.windowMs / 1000));
+  const fleetDisplayGrade = useMemo(() => resolveFleetDisplayGrade(summary), [summary]);
+  const fleetCounts = useMemo(() => {
+    let healthy = 0;
+    let degraded = 0;
+    let critical = 0;
+    for (const r of robotList) {
+      const g = resolveRobotDisplayGrade(r);
+      if (g === 'healthy') healthy++;
+      else if (g === 'degraded') degraded++;
+      else if (g === 'critical') critical++;
+    }
+    return { healthy, degraded, critical };
+  }, [robotList]);
 
   const formatRobotLabel = (id: RobotId): string => {
     const custom = robotNames?.[id];
@@ -467,8 +522,12 @@ export function LinkQualityPanel({
       <header className="ltt-header">
         <div className="ltt-title-group">
           <h2 className="ltt-title">{S.title}</h2>
-          <span className={`ltt-pill is-${summary.worstGrade}`} data-testid="lq-fleet-grade">
-            {gradeText(summary.worstGrade, S)}
+          <span
+            className={`ltt-pill ${displayGradeClass(fleetDisplayGrade)}`}
+            data-testid="lq-fleet-grade"
+            data-grade={fleetDisplayGrade}
+          >
+            {displayGradeText(fleetDisplayGrade, S)}
           </span>
           <span className="ltt-subtitle">{S.subtitle(windowSec)}</span>
         </div>
@@ -485,11 +544,11 @@ export function LinkQualityPanel({
         <div className="lq-kpi-card">
           <span className="lq-kpi-label">{S.kpiFleetHealth}</span>
           <strong className="lq-kpi-value">
-            <span className="ltt-tone-ok">{summary.healthyCount}</span>
+            <span className={fleetCounts.healthy > 0 ? 'ltt-tone-ok' : ''}>{fleetCounts.healthy}</span>
             <span className="lq-kpi-sep">/</span>
-            <span className="ltt-tone-warn">{summary.degradedCount}</span>
+            <span className={fleetCounts.degraded > 0 ? 'ltt-tone-warn' : ''}>{fleetCounts.degraded}</span>
             <span className="lq-kpi-sep">/</span>
-            <span className="ltt-tone-bad">{summary.criticalCount}</span>
+            <span className={fleetCounts.critical > 0 ? 'ltt-tone-bad' : ''}>{fleetCounts.critical}</span>
           </strong>
         </div>
         <div className="lq-kpi-card">
@@ -530,9 +589,15 @@ export function LinkQualityPanel({
         </div>
       ) : (
         robotList.length > 0 && (
-          <div className="lq-all-clear" role="status" data-testid="lq-all-clear">
-            {S.alertsAllClear}
-          </div>
+          fleetDisplayGrade === 'healthy' && fleetCounts.healthy > 0 ? (
+            <div className="lq-all-clear" role="status" data-testid="lq-all-clear">
+              {S.alertsAllClear}
+            </div>
+          ) : (
+            <div className="lq-standby-notice" role="status" data-testid="lq-standby-notice">
+              {S.standbyHint ?? S.noRobotsHint}
+            </div>
+          )
         )
       )}
 
@@ -668,11 +733,13 @@ function RobotLinkCard({
 
   const rttSpark = safeSparkPoints(m.rttSeries);
   const jitterSpark = safeSparkPoints(m.jitterSeries);
+  const cardGrade = resolveRobotDisplayGrade(m);
 
   return (
     <article
-      className={`lq-robot-card is-${m.grade} ${selected ? 'is-selected' : ''}`}
+      className={`lq-robot-card ${displayGradeClass(cardGrade)} ${selected ? 'is-selected' : ''}`}
       data-testid={`lq-robot-card-${m.robot}`}
+      data-grade={cardGrade}
     >
       <div className="lq-card-head">
         {onSelect ? (
@@ -682,7 +749,9 @@ function RobotLinkCard({
         ) : (
           <strong className="lq-robot-name">{label}</strong>
         )}
-        <span className={`ltt-pill is-${m.grade}`}>{gradeText(m.grade, S)}</span>
+        <span className={`ltt-pill ${displayGradeClass(cardGrade)}`}>
+          {displayGradeText(cardGrade, S)}
+        </span>
       </div>
 
       <div className="lq-badges">

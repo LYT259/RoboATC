@@ -7,21 +7,81 @@
  *  - 急停按钮永远可达且双击绝不复位；解除急停与解除急停后保持锁均采用显式二次人工确认，严守安全红线；
  *  - 支持完整卡片与 `compact` 紧凑模式，便于 Wave 2 挂入项目准备页与现场演控侧栏。
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { MechChannel, MechComponentPose, RobotId } from '@roboatc/show-protocol';
-import {
-  MANAGED_SIM_CUE_PRESETS,
-  MANAGED_SIM_SCENARIO_IDS,
-  type ManagedSimBackendMode,
-  type ManagedSimBlockReason,
-  type ManagedSimCuePresetId,
-  type ManagedSimLifecycleState,
-  type ManagedSimSafetyContext,
-  type ManagedSimScenarioId,
+import type {
+  ManagedSimBackendMode,
+  ManagedSimBlockReason,
+  ManagedSimCuePresetId,
+  ManagedSimGateResult,
+  ManagedSimLifecycleState,
+  ManagedSimSafetyContext,
+  ManagedSimScenarioId,
+  ManagedSimSnapshot,
 } from './managedSim';
-import { useManagedSim, type ManagedSimApi } from './useManagedSim';
+import type { ManagedSimApi } from './useManagedSim';
+import {
+  getManagedSimBridge,
+  useManagedSimBridgeSnapshot,
+  type ManagedSimRuntimeBridge,
+} from './runtime/managedSimBridge';
 import type { Strings } from './ui-strings';
 import './managedSim.css';
+
+const SCENARIO_IDS: readonly ManagedSimScenarioId[] = [
+  'showcase-cues',
+  'yolo-conflict',
+  'intake-fail',
+  'combined',
+  'none',
+];
+
+const CUE_PRESETS: readonly ManagedSimCuePresetId[] = [
+  'salute',
+  'turret-left',
+  'turret-right',
+  'shooter-aim',
+  'intake-deploy',
+  'arm-wave',
+  'hold-safe',
+];
+
+const FALLBACK_DEFAULT_TEAMS: readonly RobotId[] = [9001, 9002, 9003, 9004, 9005, 9006];
+
+function buildFallbackIdleGates(safety: ManagedSimSafetyContext): {
+  start: ManagedSimGateResult;
+  stop: ManagedSimGateResult;
+  scenario: ManagedSimGateResult;
+  cue: ManagedSimGateResult;
+  clearEstop: ManagedSimGateResult;
+  releaseHold: ManagedSimGateResult;
+} {
+  const startReason: ManagedSimBlockReason | null = safety.readonlyMode
+    ? 'readonly_station'
+    : safety.globalEstopLatched
+      ? 'global_estop_latched'
+      : safety.realHardwareConnected
+        ? 'real_hardware_connected'
+        : safety.dryTestLocked
+          ? 'dry_test_locked'
+          : safety.showPhase !== 'idle'
+            ? 'show_active'
+            : null;
+  const allowedGate: ManagedSimGateResult = { allowed: true, reason: null, detail: null };
+  const blocked = (reason: ManagedSimBlockReason): ManagedSimGateResult => ({
+    allowed: false,
+    reason,
+    detail: null,
+  });
+  return {
+    start: startReason ? blocked(startReason) : allowedGate,
+    stop: blocked('already_idle'),
+    scenario: startReason ? blocked(startReason) : allowedGate,
+    cue: blocked('not_running'),
+    clearEstop: blocked('not_estopped'),
+    releaseHold: blocked('not_in_hold'),
+  };
+}
 
 export interface ManagedSimPanelStrings {
   title: string;
@@ -290,6 +350,8 @@ export function managedSimPanelStringsFromI18n(S: Strings): ManagedSimPanelStrin
 export interface ManagedSimPanelProps {
   sim: ManagedSimApi;
   compact?: boolean;
+  /** 嵌入式子页签模式（用于「机队与联调」子页签，收紧边距与圆角） */
+  embedded?: boolean;
   strings?: Partial<ManagedSimPanelStrings>;
 }
 
@@ -321,6 +383,7 @@ function radToDeg(rad: number): string {
 export function ManagedSimPanel({
   sim,
   compact = false,
+  embedded = false,
   strings,
 }: ManagedSimPanelProps): JSX.Element {
   const S = useMemo<ManagedSimPanelStrings>(
@@ -332,11 +395,19 @@ export function ManagedSimPanel({
   const [cueTarget, setCueTarget] = useState<RobotId | 'all'>('all');
   const [ctrlPortDraft, setCtrlPortDraft] = useState<string>(() => String(snapshot.config.ports.controlPort));
   const [ntPortDraft, setNtPortDraft] = useState<string>(() => String(snapshot.config.ports.ntPortStart));
+  const prevCtrlPortRef = useRef(snapshot.config.ports.controlPort);
+  const prevNtPortRef = useRef(snapshot.config.ports.ntPortStart);
   useEffect(() => {
-    setCtrlPortDraft(String(snapshot.config.ports.controlPort));
+    if (prevCtrlPortRef.current !== snapshot.config.ports.controlPort) {
+      prevCtrlPortRef.current = snapshot.config.ports.controlPort;
+      setCtrlPortDraft(String(snapshot.config.ports.controlPort));
+    }
   }, [snapshot.config.ports.controlPort]);
   useEffect(() => {
-    setNtPortDraft(String(snapshot.config.ports.ntPortStart));
+    if (prevNtPortRef.current !== snapshot.config.ports.ntPortStart) {
+      prevNtPortRef.current = snapshot.config.ports.ntPortStart;
+      setNtPortDraft(String(snapshot.config.ports.ntPortStart));
+    }
   }, [snapshot.config.ports.ntPortStart]);
   const effectiveCueTarget: RobotId | 'all' =
     cueTarget === 'all' || snapshot.config.teams.includes(cueTarget) ? cueTarget : 'all';
@@ -361,7 +432,7 @@ export function ManagedSimPanel({
 
   return (
     <section
-      className={`msim-panel ${compact ? 'is-compact' : ''} tone-${statusTone}`}
+      className={`msim-panel ${compact ? 'is-compact' : ''} ${embedded ? 'is-embedded' : ''} tone-${statusTone}`}
       data-testid="managed-sim-panel"
       data-msim-state={snapshot.state}
       data-msim-estop={snapshot.estopLatched ? 'true' : 'false'}
@@ -524,7 +595,7 @@ export function ManagedSimPanel({
             disabled={!scenarioGate.allowed}
             onChange={(e) => void sim.setScenario(e.target.value as ManagedSimScenarioId)}
           >
-            {MANAGED_SIM_SCENARIO_IDS.map((sc) => (
+            {SCENARIO_IDS.map((sc) => (
               <option key={sc} value={sc}>
                 {S.scenarioName(sc)}
               </option>
@@ -623,7 +694,7 @@ export function ManagedSimPanel({
         </div>
 
         <div className="msim-cue-grid">
-          {MANAGED_SIM_CUE_PRESETS.map((preset) => {
+          {CUE_PRESETS.map((preset) => {
             const active = snapshot.activeCue?.preset === preset;
             return (
               <button
@@ -697,43 +768,154 @@ export interface ManagedSimSectionProps {
   safety: ManagedSimSafetyContext;
   i18n: Strings;
   compact?: boolean;
+  /** 嵌入式子页签模式（用于「机队与联调」子页签） */
+  embedded?: boolean;
+  /** 可选注入独立 ManagedSimRuntimeBridge 实例（缺省使用全局会话级单例） */
+  bridge?: ManagedSimRuntimeBridge;
   onMechSample?: (robot: RobotId, sample: { channel: MechChannel; value: number }) => void;
   onComponentPoses?: (robot: RobotId, poses: MechComponentPose[]) => void;
   onGlobalEstopRequest?: (reason: string) => void;
   onRegisterEstop?: (fn: (reason: string) => void) => void;
 }
 
-/** 自包含懒加载宿主组件（挂入 ProjectSetupSection.afterOverviewSlot，跨页切换保持运行态与急停锁存） */
+const seededManagedSimBridges = new WeakSet<ManagedSimRuntimeBridge>();
+
+/** 自包含懒加载宿主组件：接入会话级常驻 `runtime/managedSimBridge`（切至 `perform → 3D` 持续推送机构姿态与轮询） */
 export function ManagedSimSection({
   initialTeams,
   safety,
   i18n,
   compact = false,
+  embedded = false,
+  bridge: bridgeProp,
   onMechSample,
   onComponentPoses,
   onGlobalEstopRequest,
   onRegisterEstop,
 }: ManagedSimSectionProps): JSX.Element {
-  const sim = useManagedSim({
-    initialTeams,
-    safety,
-    shared: true,
-    onMechSample,
-    onComponentPoses,
-    onGlobalEstopRequest,
-  });
+  const bridge = bridgeProp ?? getManagedSimBridge();
+  const bridgeSnap = useManagedSimBridgeSnapshot(bridge);
+
+  // 同步遥测汇出与急停总线回调（卸载时不清空，保证切至 perform -> 3D 仍持续推送 5 节点机构姿态）
+  useEffect(() => {
+    bridge.setSinks({
+      onMechSample,
+      onComponentPoses,
+      onGlobalEstopRequest,
+    });
+  }, [bridge, onMechSample, onComponentPoses, onGlobalEstopRequest]);
+
+  // 同步最新安全门上下文（全局急停锁存实时 fail-closed 同步）
+  useEffect(() => {
+    bridge.updateSafety(safety);
+  }, [
+    bridge,
+    safety.dryTestLocked,
+    safety.realHardwareConnected,
+    safety.showPhase,
+    safety.globalEstopLatched,
+    safety.readonlyMode,
+  ]);
+
+  // 预热懒加载控制器，并仅在首次空闲挂载时同步初始队号（切页往返不覆盖用户运行态配置）
+  useEffect(() => {
+    void bridge.ensureLoaded().then((ctrl) => {
+      if (seededManagedSimBridges.has(bridge)) return;
+      seededManagedSimBridges.add(bridge);
+      if (initialTeams && initialTeams.length > 0 && ctrl.getSnapshot().state === 'idle') {
+        void bridge.setTeamCount(initialTeams.length);
+      }
+    });
+  }, [bridge, initialTeams]);
 
   useEffect(() => {
     onRegisterEstop?.((reason: string) => {
-      void sim.estop(reason, { notifyGlobal: false });
+      void bridge.estop(reason, { notifyGlobal: false });
     });
-  }, [onRegisterEstop, sim.estop]);
+  }, [bridge, onRegisterEstop]);
+
+  const fallbackSnapshot = useMemo<ManagedSimSnapshot>(
+    () => ({
+      state: 'idle',
+      backendMode: null,
+      fallbackReason: null,
+      config: {
+        teams:
+          initialTeams && initialTeams.length > 0
+            ? [...initialTeams]
+            : [...FALLBACK_DEFAULT_TEAMS],
+        scenario: 'showcase-cues',
+        seed: 42,
+        freeRun: false,
+        allowFallback: true,
+        ports: {
+          host: '127.0.0.1',
+          controlPort: 15890,
+          ntPortStart: 15801,
+          dsPortStart: 15101,
+          isolatedMode: true,
+        },
+      },
+      estopLatched: safety.globalEstopLatched,
+      estopReason: null,
+      postEstopHold: false,
+      activeCue: null,
+      startedAtMs: null,
+      lastUpdatedAtMs: 0,
+      lastError: null,
+      robots: [],
+      auditLog: [],
+    }),
+    [initialTeams, safety.globalEstopLatched],
+  );
+
+  const activeSnapshot = bridgeSnap.controllerSnapshot ?? fallbackSnapshot;
+  const activeGates = useMemo(
+    () => bridgeSnap.gates ?? buildFallbackIdleGates(safety),
+    [bridgeSnap.gates, safety],
+  );
+
+  const sim = useMemo<ManagedSimApi>(
+    () => ({
+      snapshot: activeSnapshot,
+      startGate: activeGates.start,
+      stopGate: activeGates.stop,
+      scenarioGate: activeGates.scenario,
+      cueGate: activeGates.cue,
+      clearEstopGate: activeGates.clearEstop,
+      releaseHoldGate: activeGates.releaseHold,
+      start: () => bridge.start(),
+      stop: () => bridge.stop(),
+      estop: (reason, opts) => bridge.estop(reason, opts),
+      clearEstop: (confirmed) => bridge.clearEstop(confirmed),
+      releasePostEstopHold: (confirmed) => bridge.releasePostEstopHold(confirmed),
+      setScenario: (sc) => bridge.setScenario(sc),
+      setTeamCount: (count) => {
+        void bridge.setTeamCount(count);
+      },
+      setSeed: (seed) => {
+        void bridge.setSeed(seed);
+      },
+      setControlPort: (port) => {
+        void bridge.setControlPort(port);
+      },
+      setNtPortStart: (port) => {
+        void bridge.setNtPortStart(port);
+      },
+      setIsolatedMode: (isolated) => {
+        void bridge.setIsolatedMode(isolated);
+      },
+      triggerCuePreview: (preset, targetRobot) => bridge.triggerCuePreview(preset, targetRobot),
+      resetError: () => bridge.resetError(),
+    }),
+    [activeSnapshot, activeGates, bridge],
+  );
 
   const strings = useMemo(() => managedSimPanelStringsFromI18n(i18n), [i18n]);
 
   return (
-    <div className="msim-section-wrap">
-      <ManagedSimPanel sim={sim} compact={compact} strings={strings} />
+    <div className={`msim-section-wrap${embedded ? ' is-embedded' : ''}`}>
+      <ManagedSimPanel sim={sim} compact={compact} embedded={embedded} strings={strings} />
     </div>
   );
 }

@@ -161,6 +161,9 @@ export interface ReplayMediaBarProps {
   i18n?: Strings;
   strings?: Partial<ReplayMediaBarStrings>;
   compact?: boolean;
+  /** 紧凑折叠模式（适配活跃回放一屏锁死布局，折叠态保留顶栏时钟/走带/静音状态） */
+  collapsible?: boolean;
+  defaultCollapsed?: boolean;
 }
 
 export function ReplayMediaBar({
@@ -174,6 +177,8 @@ export function ReplayMediaBar({
   i18n,
   strings,
   compact = false,
+  collapsible = false,
+  defaultCollapsed = false,
 }: ReplayMediaBarProps): JSX.Element {
   const S = useMemo<ReplayMediaBarStrings>(
     () => ({
@@ -186,6 +191,7 @@ export function ReplayMediaBar({
   const videoInputRef = useRef<HTMLInputElement | null>(null);
   const draggingRef = useRef(false);
   const [showVideoPreview, setShowVideoPreview] = useState(true);
+  const [collapsed, setCollapsed] = useState<boolean>(Boolean(collapsible && defaultCollapsed));
 
   const totalS = Math.max(
     1,
@@ -221,14 +227,28 @@ export function ReplayMediaBar({
     { mode: 'show', label: S.clockShow },
   ];
 
+  const isCollapsed = collapsible && collapsed;
+
   return (
     <section
-      className={`ro-panel ro-replay-bar${compact ? ' is-compact' : ''}`}
+      className={`ro-panel ro-replay-bar${compact ? ' is-compact' : ''}${isCollapsed ? ' is-collapsed' : ''}`}
       data-testid="replay-media-bar"
       aria-label={S.title}
     >
       <header className="ro-head">
         <div className="ro-title-group">
+          {collapsible && (
+            <button
+              type="button"
+              className="ro-btn ro-btn-collapse"
+              aria-expanded={!isCollapsed}
+              aria-label={S.title}
+              data-testid="replay-media-collapse-toggle"
+              onClick={() => setCollapsed((v) => !v)}
+            >
+              {isCollapsed ? '▸' : '▾'}
+            </button>
+          )}
           <h3 className="ro-title">{S.title}</h3>
           <span className="ro-pill ro-mono" data-testid="replay-media-timecode">
             {formatOscTimecode(replayTimeS, media.video.fps)}
@@ -247,6 +267,28 @@ export function ReplayMediaBar({
               </button>
             ))}
           </div>
+          {isCollapsed && (
+            <span className="ro-collapse-summary">
+              <button
+                type="button"
+                className={`ro-btn${media.audio.muted ? ' is-warn' : ''}`}
+                aria-pressed={media.audio.muted}
+                onClick={() => media.setAudioMuted(!media.audio.muted)}
+                data-testid="replay-audio-mute"
+              >
+                ♪ {media.audio.muted ? S.mutedBtn : S.unmutedBtn}
+              </button>
+              <button
+                type="button"
+                className={`ro-btn${media.video.muted ? ' is-warn' : ''}`}
+                aria-pressed={media.video.muted}
+                onClick={() => media.setVideoMuted(!media.video.muted)}
+                data-testid="replay-video-mute"
+              >
+                ▣ {media.video.muted ? S.mutedBtn : S.unmutedBtn}
+              </button>
+            </span>
+          )}
         </div>
 
         <div className="ro-actions">
@@ -272,8 +314,10 @@ export function ReplayMediaBar({
         </div>
       </header>
 
-      {/* 音视频控制双行 */}
-      <div className="ro-track-grid">
+      {!isCollapsed && (
+        <>
+          {/* 音视频控制双行 */}
+          <div className="ro-track-grid">
         {/* 音频轨 */}
         <div className="ro-track-card" data-testid="replay-audio-track">
           <div className="ro-track-row">
@@ -575,6 +619,8 @@ export function ReplayMediaBar({
           </div>
         )}
       </div>
+        </>
+      )}
     </section>
   );
 }
@@ -587,6 +633,8 @@ export interface ReplayMediaPanelProps {
   i18n?: Strings;
   strings?: Partial<ReplayMediaBarStrings>;
   compact?: boolean;
+  collapsible?: boolean;
+  defaultCollapsed?: boolean;
 }
 
 /** 懒加载专用自包含入口：把 useReplayMediaSync + ReplayMediaBar 留在同一异步分包内，零膨胀首屏主包 */
@@ -598,6 +646,8 @@ export function ReplayMediaPanel({
   i18n,
   strings,
   compact = false,
+  collapsible = false,
+  defaultCollapsed = false,
 }: ReplayMediaPanelProps): JSX.Element {
   const clock = useMemo(
     () =>
@@ -631,6 +681,8 @@ export function ReplayMediaPanel({
       i18n={i18n}
       strings={strings}
       compact={compact}
+      collapsible={collapsible}
+      defaultCollapsed={defaultCollapsed}
     />
   );
 }
