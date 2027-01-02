@@ -95,29 +95,97 @@ export async function readSidecarLogs(maxBytes?: number): Promise<SidecarLogsPay
   }
 }
 
+function hasUnsafePathSegments(pathname: string): boolean {
+  for (const seg of pathname.split('/')) {
+    if (!seg) continue;
+    let decoded = seg;
+    try {
+      decoded = decodeURIComponent(seg);
+    } catch {
+      return true;
+    }
+    if (
+      decoded === '.' ||
+      decoded === '..' ||
+      decoded.includes('/') ||
+      decoded.includes('\\')
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function matchesAllowedPrefix(parsed: URL, prefix: string): boolean {
+  let allowed: URL;
+  try {
+    allowed = new URL(prefix.trim());
+  } catch {
+    return false;
+  }
+  if (allowed.protocol !== 'https:' || allowed.username || allowed.password) {
+    return false;
+  }
+  if (parsed.origin !== allowed.origin) {
+    return false;
+  }
+  if (allowed.search && parsed.search !== allowed.search) {
+    return false;
+  }
+  if (allowed.pathname === '/') {
+    return true;
+  }
+  if (allowed.pathname.endsWith('/')) {
+    return parsed.pathname.startsWith(allowed.pathname);
+  }
+  const baseNoSlash = allowed.pathname.replace(/\/+$/, '');
+  return (
+    parsed.pathname === baseNoSlash ||
+    parsed.pathname.startsWith(`${baseNoSlash}/`)
+  );
+}
+
+/**
+ * 校验并归一化外链（fail-closed）：
+ *  - 强制 `https:` 协议且禁止 URL userinfo（防止 `https://trusted@evil.com` 欺骗）；
+ *  - 禁止编码路径穿越段（如 `%2e%2e`、`%2f`、`%5c`）；
+ *  - 若传入 `allowedPrefixes`，按解析后的 `origin` 与目录边界归一化路径严格比对。
+ * 通过时返回归一化后的 `parsed.href`，否则返回 `null`。
+ */
+export function normalizeAllowedExternalUrl(
+  url: string,
+  allowedPrefixes?: readonly string[],
+): string | null {
+  if (typeof url !== 'string') return null;
+  const trimmed = url.trim();
+  if (!trimmed) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:') return null;
+  if (parsed.username || parsed.password) return null;
+  if (hasUnsafePathSegments(parsed.pathname)) return null;
+  if (allowedPrefixes && allowedPrefixes.length > 0) {
+    if (!allowedPrefixes.some((prefix) => matchesAllowedPrefix(parsed, prefix))) {
+      return null;
+    }
+  }
+  return parsed.href;
+}
+
 /** 校验外链是否满足安全协议（仅 `https:`）及可选前缀白名单（fail-closed） */
 export function isAllowedExternalUrl(
   url: string,
   allowedPrefixes?: readonly string[],
 ): boolean {
-  if (typeof url !== 'string') return false;
-  const trimmed = url.trim();
-  if (!trimmed) return false;
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    return false;
-  }
-  if (parsed.protocol !== 'https:') return false;
-  if (allowedPrefixes && allowedPrefixes.length > 0) {
-    return allowedPrefixes.some((prefix) => trimmed.startsWith(prefix));
-  }
-  return true;
+  return normalizeAllowedExternalUrl(url, allowedPrefixes) !== null;
 }
 
 /**
- * 打开外部 HTTPS 链接：
+ * 打开外部 HTTPS 链接（向下游统一传递归一化后的安全 URL）：
  *  - Tauri 壳内优先调用 `tauri-plugin-shell`（规避 WKWebView 中 `window.open` 静默失效）；
  *  - 浏览器模式回退至 `window.open(..., '_blank', 'noopener,noreferrer')`。
  */
@@ -125,12 +193,12 @@ export async function openExternalUrl(
   url: string,
   opts?: OpenExternalUrlOptions,
 ): Promise<boolean> {
-  if (!isAllowedExternalUrl(url, opts?.allowedPrefixes)) return false;
-  const trimmed = url.trim();
+  const safeHref = normalizeAllowedExternalUrl(url, opts?.allowedPrefixes);
+  if (!safeHref) return false;
   if (isTauriShell()) {
     try {
       const shell = await import('@tauri-apps/plugin-shell');
-      await shell.open(trimmed);
+      await shell.open(safeHref);
       return true;
     } catch {
       return false;
@@ -140,7 +208,7 @@ export async function openExternalUrl(
     return false;
   }
   try {
-    const opened = window.open(trimmed, '_blank', 'noopener,noreferrer');
+    const opened = window.open(safeHref, '_blank', 'noopener,noreferrer');
     return opened !== null;
   } catch {
     return false;
@@ -176,7 +244,7 @@ export async function listenNativeMenuEdit(
   }
 }
 
-/** 订阅原生帮助菜单外链打开事件（`menu:open-url`），自动校验安全白名单 */
+/** 订阅原生帮助菜单外链打开事件（`menu:open-url`），自动校验并归一化安全白名单 URL */
 export async function listenNativeMenuOpenUrl(
   handler: (url: string) => void,
   opts?: OpenExternalUrlOptions,
@@ -185,8 +253,9 @@ export async function listenNativeMenuOpenUrl(
   try {
     const ev = await import('@tauri-apps/api/event');
     return await ev.listen<string>('menu:open-url', (e) => {
-      if (typeof e.payload === 'string' && isAllowedExternalUrl(e.payload, opts?.allowedPrefixes)) {
-        handler(e.payload.trim());
+      if (typeof e.payload === 'string') {
+        const safeHref = normalizeAllowedExternalUrl(e.payload, opts?.allowedPrefixes);
+        if (safeHref) handler(safeHref);
       }
     });
   } catch {

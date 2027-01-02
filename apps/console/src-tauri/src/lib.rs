@@ -74,6 +74,28 @@ fn sidecar_log_paths(log_dir: &Path, which: &str) -> Result<(PathBuf, PathBuf), 
     ))
 }
 
+/// 校验日志目录本身不是符号链接（防共享 `/tmp` 预建符号链接逃逸；macOS `/var` 祖先软链不受影响）。
+/// 返回 `Ok(true)` 表示目录存在，`Ok(false)` 表示尚不存在（仅当 `allow_missing == true`）。
+fn ensure_safe_log_dir(log_dir: &Path, allow_missing: bool) -> Result<bool, String> {
+    let meta = match fs::symlink_metadata(log_dir) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if allow_missing {
+                return Ok(false);
+            }
+            return Err(format!("日志目录不存在: {e}"));
+        }
+        Err(e) => return Err(format!("读取日志目录元数据失败: {e}")),
+    };
+    if meta.file_type().is_symlink() {
+        return Err("拒绝使用符号链接作为日志目录".into());
+    }
+    if !meta.file_type().is_dir() {
+        return Err("日志目录路径不是目录".into());
+    }
+    Ok(true)
+}
+
 /// 校验目标日志文件严格位于本应用日志目录内且不是符号链接（防路径穿越与符号链接逃逸）。
 /// 返回 `Ok(true)` 表示常规文件存在，`Ok(false)` 表示不存在（仅当 `allow_missing == true`）。
 fn ensure_safe_log_file_path(
@@ -81,6 +103,10 @@ fn ensure_safe_log_file_path(
     path: &Path,
     allow_missing: bool,
 ) -> Result<bool, String> {
+    let dir_exists = ensure_safe_log_dir(log_dir, allow_missing)?;
+    if !dir_exists {
+        return Ok(false);
+    }
     let meta = match fs::symlink_metadata(path) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -145,6 +171,7 @@ impl RotatingLogWriter {
             return Err("日志上限必须大于 0".into());
         }
         let (active_path, backup_path) = sidecar_log_paths(log_dir, which)?;
+        let _ = ensure_safe_log_dir(log_dir, true)?;
         fs::create_dir_all(log_dir).map_err(|e| format!("创建日志目录失败: {e}"))?;
         let active_exists = ensure_safe_log_file_path(log_dir, &active_path, true)?;
         let _ = ensure_safe_log_file_path(log_dir, &backup_path, true)?;
@@ -613,6 +640,47 @@ fn redact_home_paths(input: &str) -> String {
     out
 }
 
+fn is_ident_start(b: u8) -> bool {
+    b.is_ascii_alphabetic() || b == b'_'
+}
+
+fn is_ident_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+}
+
+/// 判断键值对字段名是否为敏感凭据键：
+/// - 精确匹配 `token`/`api_key`/`apikey`/`api-key`/`password`/`passwd`/`passphrase`/`secret`
+/// - 下划线/连字符复合后缀（如 `ROBOATC_LAN_TOKEN`、`MULTI_DS_LAN_TOKEN`、`OPENAI_API_KEY`、`ANTHROPIC_API_KEY`）
+/// - 驼峰复合后缀（如 `pairingToken`、`wpaPassphrase`、`clientSecret`、`wifiPassword`）
+/// - 避免误伤非敏感计数/配置后缀（如 `tokenCount`、`maxTokens`、`token_len`）
+fn is_sensitive_kv_key(ident: &str) -> bool {
+    let lower = ident.to_ascii_lowercase();
+    const SUFFIXES: &[&str] = &[
+        "api_key",
+        "apikey",
+        "api-key",
+        "passphrase",
+        "password",
+        "passwd",
+        "secret",
+        "token",
+    ];
+    for &suf in SUFFIXES {
+        if lower == suf {
+            return true;
+        }
+        if lower.ends_with(suf) && lower.len() > suf.len() {
+            let prefix_len = lower.len() - suf.len();
+            let prev = ident.as_bytes()[prefix_len - 1];
+            let suf_first = ident.as_bytes()[prefix_len];
+            if prev == b'_' || prev == b'-' || suf_first.is_ascii_uppercase() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn redact_tokens_and_secrets(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = String::with_capacity(input.len());
@@ -696,28 +764,17 @@ fn redact_tokens_and_secrets(input: &str) -> String {
             }
         }
 
-        // 5. 常见键值敏感字段（api_key/apikey/access_token/auth_token/password/passwd/secret/token）
-        let kv_key = [
-            "access_token",
-            "auth_token",
-            "api_key",
-            "apikey",
-            "password",
-            "passwd",
-            "secret",
-            "token",
-        ]
-        .iter()
-        .copied()
-        .find(|k| starts_with_ignore_ascii_case(rest, k));
-        if let Some(key) = kv_key {
-            let prev_ok = i == 0
-                || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
-            if prev_ok {
-                let mut sep_pos = i + key.len();
-                // 跳过可选引号（JSON 键场景 "token": "..."）
-                let mut after_key = sep_pos;
-                if after_key < bytes.len() && (bytes[after_key] == b'"' || bytes[after_key] == b'\'')
+        // 5. 常见与复合敏感键值（含 *_TOKEN、*_API_KEY、pairingToken、wpaPassphrase、passphrase 等）
+        if is_ident_start(bytes[i]) && (i == 0 || !is_ident_char(bytes[i - 1])) {
+            let mut ident_end = i + 1;
+            while ident_end < bytes.len() && is_ident_char(bytes[ident_end]) {
+                ident_end += 1;
+            }
+            let ident = &input[i..ident_end];
+            if is_sensitive_kv_key(ident) {
+                let mut after_key = ident_end;
+                if after_key < bytes.len()
+                    && (bytes[after_key] == b'"' || bytes[after_key] == b'\'')
                 {
                     after_key += 1;
                 }
@@ -727,7 +784,7 @@ fn redact_tokens_and_secrets(input: &str) -> String {
                 if after_key < bytes.len()
                     && (bytes[after_key] == b'=' || bytes[after_key] == b':')
                 {
-                    sep_pos = after_key + 1;
+                    let mut sep_pos = after_key + 1;
                     while sep_pos < bytes.len() && bytes[sep_pos] == b' ' {
                         sep_pos += 1;
                     }
@@ -749,7 +806,10 @@ fn redact_tokens_and_secrets(input: &str) -> String {
                                 break;
                             }
                         } else if b.is_ascii_whitespace()
-                            || matches!(b, b',' | b';' | b'&' | b')' | b']' | b'}' | b'"' | b'\'')
+                            || matches!(
+                                b,
+                                b',' | b';' | b'&' | b')' | b']' | b'}' | b'"' | b'\''
+                            )
                         {
                             break;
                         }
@@ -2334,6 +2394,41 @@ mod tests {
     }
 
     #[test]
+    fn sanitize_log_text_redacts_compound_roboatc_secret_keys_and_preserves_counts() {
+        let sample = concat!(
+            "env ROBOATC_LAN_TOKEN=lan-secret-9988 MULTI_DS_LAN_TOKEN=\"ds-tok-7766\"\n",
+            "OPENAI_API_KEY=oa-live-key-1122 ANTHROPIC_API_KEY=ant-live-key-3344\n",
+            "{\"pairingToken\":\"pair-xyz-5566\",\"wpaPassphrase\":\"wifi-pass-8899\",",
+            "\"passphrase\":\"radio-pass-0011\",\"tokenCount\":42,\"maxTokens\":1024}\n"
+        );
+        let cleaned = sanitize_log_text(sample);
+        for leaked in [
+            "lan-secret-9988",
+            "ds-tok-7766",
+            "oa-live-key-1122",
+            "ant-live-key-3344",
+            "pair-xyz-5566",
+            "wifi-pass-8899",
+            "radio-pass-0011",
+        ] {
+            assert!(
+                !cleaned.contains(leaked),
+                "复合敏感键的值不应泄漏: {leaked}; cleaned={cleaned}"
+            );
+        }
+        assert!(cleaned.contains("ROBOATC_LAN_TOKEN=[REDACTED]"));
+        assert!(cleaned.contains("MULTI_DS_LAN_TOKEN=\"[REDACTED]\""));
+        assert!(cleaned.contains("OPENAI_API_KEY=[REDACTED]"));
+        assert!(cleaned.contains("ANTHROPIC_API_KEY=[REDACTED]"));
+        assert!(cleaned.contains("\"pairingToken\":\"[REDACTED]\""));
+        assert!(cleaned.contains("\"wpaPassphrase\":\"[REDACTED]\""));
+        assert!(cleaned.contains("\"passphrase\":\"[REDACTED]\""));
+        // 非敏感计数/配置字段保持原样
+        assert!(cleaned.contains("\"tokenCount\":42"));
+        assert!(cleaned.contains("\"maxTokens\":1024"));
+    }
+
+    #[test]
     fn budget_allocator_and_utf8_helpers_edge_cases() {
         assert_eq!(allocate_log_budgets(&[5000, 100_000, 0], 64_000), vec![5000, 59_000, 0]);
         assert_eq!(allocate_log_budgets(&[100, 100, 100], 10), vec![3, 3, 4]);
@@ -2383,6 +2478,19 @@ mod tests {
         assert!(
             RotatingLogWriter::open(&tmp.0, "sim", 1024).is_err(),
             "写入阶段必须拒绝向符号链接目标写入"
+        );
+
+        // 日志目录本身是符号链接时同样拒绝（防共享 /tmp 预建符号链接）
+        let parent = TempTestDir::new("symlink-dir-parent");
+        let linked_log_dir = parent.0.join("roboatc-link");
+        symlink(&outside.0, &linked_log_dir).unwrap();
+        assert!(
+            read_sidecar_logs_from_dir(&linked_log_dir, Some(1024)).is_err(),
+            "读取阶段必须拒绝符号链接日志目录"
+        );
+        assert!(
+            RotatingLogWriter::open(&linked_log_dir, "sim", 1024).is_err(),
+            "写入阶段必须拒绝符号链接日志目录"
         );
     }
 }
