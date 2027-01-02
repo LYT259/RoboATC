@@ -82,6 +82,7 @@ import {
   type LanClientMessage,
   type LanMonitorSnapshot,
   type LanServerMessage,
+  type MultiDsControl,
   type PerimeterVerificationSummary,
   type RobotDispatchDirective,
   type RobotYieldState,
@@ -1320,5 +1321,36 @@ describe('dispatch 运行时与共享协议（ntTopics / ConflictPrediction / Ke
     assert.deepEqual(validateRobotYieldState(yieldEstop), []);
     assert.equal(yieldEstop.mode, 'estop_latched');
     assert.equal(canAutoResumeAfterYield(yieldEstop, true), false);
+  });
+});
+
+describe('MultiDsControl —— :5899 控制通道联合类型完整覆盖（向后兼容扩展）', () => {
+  it('包含原有 8 条与新增 6 条 :5899 控制指令', () => {
+    const msgs: MultiDsControl[] = [
+      { type: 'enable', team: 9001 },
+      { type: 'disable', team: 9001 },
+      { type: 'estop', team: 9001 },
+      { type: 'clearEstop', team: 9001 },
+      { type: 'enableAll' },
+      { type: 'disableAll' },
+      { type: 'estopAll' },
+      { type: 'estopAll', reason: 'operator', selectedTeam: 9001, team: 9001 },
+      { type: 'clearEstopAll', confirmed: true },
+      { type: 'rebootRio', team: 8810, confirmed: true },
+      { type: 'stopRobot', team: 9002, reason: 'manual_hold' },
+      { type: 'clearSingleStop', team: 9002, confirmed: true },
+      { type: 'clearSingleStop', team: 9002 },
+      { type: 'resumeAfterYield', team: 9003, reason: 'conflict_cleared' },
+      { type: 'subscribe' },
+      { type: 'uiPing' },
+    ];
+    const types = new Set(msgs.map((m) => m.type));
+    assert.equal(types.size, 14);
+    assert.ok(types.has('clearEstopAll'));
+    assert.ok(types.has('rebootRio'));
+    assert.ok(types.has('stopRobot'));
+    assert.ok(types.has('clearSingleStop'));
+    assert.ok(types.has('resumeAfterYield'));
+    assert.ok(types.has('subscribe'));
   });
 });

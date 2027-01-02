@@ -252,6 +252,8 @@ export interface PerimeterCheckEngineConfig {
   stageOrMap: StageConfig | FieldMap;
   stageZones?: StageZoneConfig;
   footprint?: RobotFootprint;
+  /** 可选按机器人队号注入实测含保险杠外廓尺寸（缺省或未命中队号回退 `footprint` / `DEFAULT_FOOTPRINT`） */
+  footprintsByRobot?: ReadonlyMap<RobotId, RobotFootprint> | Readonly<Record<number, RobotFootprint>>;
   /** 可选指定每台车出发位（例如后台进退场区位置） */
   startPositions?: ReadonlyMap<RobotId, Point2D>;
   /** 巡边航点空间采样步长（米，默认 0.50m，保留全部拐角） */
@@ -375,6 +377,27 @@ function sanitizeThreshold(value: number | undefined, fallback: number, minAllow
   return value;
 }
 
+function sanitizeFootprint(fp: RobotFootprint | null | undefined): RobotFootprint | null {
+  return fp && Number.isFinite(fp.lengthM) && Number.isFinite(fp.widthM) && fp.lengthM > 0 && fp.widthM > 0
+    ? { lengthM: fp.lengthM, widthM: fp.widthM }
+    : null;
+}
+
+function normalizeFootprintsMap(
+  input: ReadonlyMap<RobotId, RobotFootprint> | Readonly<Record<number, RobotFootprint>> | undefined,
+): Map<RobotId, RobotFootprint> {
+  const out = new Map<RobotId, RobotFootprint>();
+  if (!input) return out;
+  const pairs: Iterable<[string | number, RobotFootprint]> =
+    input instanceof Map ? input.entries() : Object.entries(input);
+  for (const [k, fp] of pairs) {
+    const team = Number(k);
+    const clean = sanitizeFootprint(fp);
+    if (Number.isInteger(team) && team > 0 && clean) out.set(team, clean);
+  }
+  return out;
+}
+
 function buildThresholds(
   stageZones: StageZoneConfig,
   overrides?: Partial<PerimeterCheckThresholds>,
@@ -459,6 +482,7 @@ export class PerimeterCheckEngine {
   private readonly stageOrMap: StageConfig | FieldMap;
   private readonly stage: StageConfig;
   private readonly footprint: RobotFootprint;
+  private readonly footprintsByRobot: ReadonlyMap<RobotId, RobotFootprint>;
   private readonly startPositions: ReadonlyMap<RobotId, Point2D> | undefined;
   private readonly sampleStepM: number;
   private readonly clearanceMarginM: number | undefined;
@@ -489,7 +513,8 @@ export class PerimeterCheckEngine {
     this.teams = cleanTeams;
     this.stageOrMap = config.stageOrMap;
     this.stage = resolveStage(config.stageOrMap);
-    this.footprint = config.footprint ?? DEFAULT_FOOTPRINT;
+    this.footprint = sanitizeFootprint(config.footprint) ?? DEFAULT_FOOTPRINT;
+    this.footprintsByRobot = normalizeFootprintsMap(config.footprintsByRobot);
     this.startPositions = config.startPositions;
     this.sampleStepM = config.sampleStepM ?? 0.5;
     this.clearanceMarginM = config.clearanceMarginM;
@@ -518,6 +543,23 @@ export class PerimeterCheckEngine {
     this.initTrackers(this.updatedAtMs);
   }
 
+  private footprintFor(robot: RobotId): RobotFootprint {
+    return this.footprintsByRobot.get(robot) ?? this.footprint;
+  }
+
+  /** 为多机共用巡边环取保守包络尺寸（全队最大长×最大宽），确保最大车型车身也不越入安全区 */
+  private planEnvelopeFootprint(): RobotFootprint {
+    if (this.teams.length === 0) return this.footprint;
+    let maxL = 0;
+    let maxW = 0;
+    for (const robot of this.teams) {
+      const fp = this.footprintFor(robot);
+      if (fp.lengthM > maxL) maxL = fp.lengthM;
+      if (fp.widthM > maxW) maxW = fp.widthM;
+    }
+    return maxL > 0 && maxW > 0 ? { lengthM: maxL, widthM: maxW } : this.footprint;
+  }
+
   private preparePlan(): void {
     this.planResult = null;
     this.planError = null;
@@ -528,7 +570,7 @@ export class PerimeterCheckEngine {
     try {
       this.planResult = generatePerimeterPaths(this.teams, this.stageOrMap, {
         stageZones: this.stageZones,
-        footprint: this.footprint,
+        footprint: this.planEnvelopeFootprint(),
         clearanceMarginM: this.clearanceMarginM,
         maxSpeedMps: this.thresholds.maxSpeedMps,
         sampleStepM: this.sampleStepM,
@@ -934,10 +976,11 @@ export class PerimeterCheckEngine {
         (tr.checkpointIndex <= tr.loopStartIdx || tr.checkpointIndex >= tr.returnStartIdx);
       const evalMode: StageOperationMode = inTransitLeg ? 'entry_exit' : 'perimeter_check';
 
-      // 全车身 OBB 四区安全检查（安全区永远绝对禁入）
+      // 全车身 OBB 四区安全检查（安全区永远绝对禁入；优先采用该机实测保险杠外廓）
+      const robotFootprint = this.footprintFor(robot);
       const zoneEval = evaluateRobotPoseInZones(pose, this.stageZones, {
         stage: this.stage,
-        footprint: this.footprint,
+        footprint: robotFootprint,
         mode: evalMode,
         safetyMarginM: 0,
         ladderLevel: activeLadder,
@@ -1141,10 +1184,12 @@ export class PerimeterCheckEngine {
         const b = activeTrackers[j]!;
         const pa = a.currentPose!;
         const pb = b.currentPose!;
+        const fpA = this.footprintFor(a.robot);
+        const fpB = this.footprintFor(b.robot);
         const dCenter = dist2D(pa, pb);
         const obbHit = obbIntersects(
-          poseToOBB(pa.xM, pa.yM, pa.headingRad, this.footprint.lengthM, this.footprint.widthM),
-          poseToOBB(pb.xM, pb.yM, pb.headingRad, this.footprint.lengthM, this.footprint.widthM),
+          poseToOBB(pa.xM, pa.yM, pa.headingRad, fpA.lengthM, fpA.widthM),
+          poseToOBB(pb.xM, pb.yM, pb.headingRad, fpB.lengthM, fpB.widthM),
         );
 
         a.nearestRobotClearanceM =

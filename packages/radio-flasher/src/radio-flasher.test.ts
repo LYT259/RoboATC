@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -25,7 +25,7 @@ import {
   redactSecrets,
   teamToSubnet,
 } from './networkMath.ts';
-import { startRadioFlasherServer } from './server.ts';
+import { cleanupStagedFirmwareDir, startRadioFlasherServer } from './server.ts';
 import type { RadioFlashJob } from './types.ts';
 
 async function waitJobDone(runner: RadioJobRunner, jobId: string): Promise<RadioFlashJob> {
@@ -759,6 +759,111 @@ describe('@roboatc/radio-flasher — end-to-end 5-variant mock pipeline & HTTP/S
       assert.equal(verJson.rioNtReachable, true);
     } finally {
       await srv.close();
+    }
+  });
+
+  it('2) 暂存固件目录在启动与刷写任务结束时自动清理过期与已完结文件，且绝不误删外部本地文件', async () => {
+    const customStage = mkdtempSync(join(os.tmpdir(), 'roboatc-rf-stage-test-'));
+    const expiredStartup = join(customStage, '1000-old-expired.img.enc');
+    const freshStartup = join(customStage, '2000-fresh-keep.img.enc');
+    writeFileSync(expiredStartup, Buffer.from('stale-fw-data'));
+    writeFileSync(freshStartup, Buffer.from('fresh-fw-data'));
+    const oldTime = new Date(Date.now() - 10_000);
+    utimesSync(expiredStartup, oldTime, oldTime);
+
+    // 单元测试 cleanupStagedFirmwareDir 的 keepPaths 保护
+    assert.equal(
+      cleanupStagedFirmwareDir(customStage, {
+        maxAgeMs: 5_000,
+        keepPaths: new Set([expiredStartup]),
+      }),
+      0,
+    );
+    assert.equal(existsSync(expiredStartup), true);
+
+    const srv = await startRadioFlasherServer({
+      port: 0,
+      mockMode: true,
+      initialMockModel: 'vh109',
+      stagingDir: customStage,
+      stagingMaxAgeMs: 5_000,
+    });
+    try {
+      // 启动清理：过期文件已删，新鲜文件保留
+      assert.equal(existsSync(expiredStartup), false, '启动时应清理过期暂存固件');
+      assert.equal(existsSync(freshStartup), true, '启动时应保留未过期暂存固件');
+
+      // 浏览器端 base64 上传暂存固件 → 刷写完成后该暂存文件与顺带过期的其他暂存文件均被清理
+      const fwBytes = Buffer.from('vh109-staged-firmware-bytes');
+      const fwSha = createHash('sha256').update(fwBytes).digest('hex');
+      const inspectRes = await httpRequest(`${srv.url}/api/firmware/inspect`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          targetModel: 'vh109',
+          fileName: 'VH-109_2.2.1.img.enc',
+          fileBase64: fwBytes.toString('base64'),
+          expectedSha256: fwSha,
+        }),
+      });
+      assert.equal(inspectRes.status, 200);
+      const { inspection } = JSON.parse(inspectRes.body) as {
+        inspection: { filePath: string; modelCompatible: boolean; errors: string[] };
+      };
+      assert.equal(inspection.modelCompatible, true);
+      assert.deepEqual(inspection.errors, []);
+      assert.equal(existsSync(inspection.filePath), true);
+
+      // 让 freshStartup 也变为过期，验证任务结束时一并扫除
+      const expiredLater = new Date(Date.now() - 20_000);
+      utimesSync(freshStartup, expiredLater, expiredLater);
+
+      const jobStart = await httpRequest(`${srv.url}/api/jobs`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: 'vh109',
+          operation: 'firmware',
+          teamNumber: 8810,
+          firmwarePath: inspection.filePath,
+          expectedSha256: fwSha,
+        }),
+      });
+      assert.equal(jobStart.status, 202);
+      const { job } = JSON.parse(jobStart.body) as { job: RadioFlashJob };
+      const sse = await httpRequest(`${srv.url}/api/jobs/${job.id}/events`, { timeoutMs: 8000 });
+      assert.equal(sse.status, 200);
+      const frames = sse.body
+        .split('\n\n')
+        .map((c) => c.replace(/^data:\s*/, '').trim())
+        .filter(Boolean)
+        .map((raw) => JSON.parse(raw) as RadioFlashJob);
+      assert.equal(frames[frames.length - 1]!.state, 'succeeded');
+
+      assert.equal(existsSync(inspection.filePath), false, '任务成功后应删除对应暂存固件');
+      assert.equal(existsSync(freshStartup), false, '任务结束时应顺带清理已过期暂存固件');
+
+      // 外部用户本地文件刷写结束后绝不被误删
+      const externalFw = join(fwDir, 'VH-109_2.2.2_local.img.enc');
+      writeFileSync(externalFw, fwBytes);
+      const extStart = await httpRequest(`${srv.url}/api/jobs`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: 'vh109',
+          operation: 'firmware',
+          teamNumber: 8810,
+          firmwarePath: externalFw,
+          expectedSha256: fwSha,
+        }),
+      });
+      assert.equal(extStart.status, 202);
+      const { job: extJob } = JSON.parse(extStart.body) as { job: RadioFlashJob };
+      await httpRequest(`${srv.url}/api/jobs/${extJob.id}/events`, { timeoutMs: 8000 });
+      assert.equal(existsSync(externalFw), true, '非暂存目录的用户本地固件文件不得被删除');
+    } finally {
+      await srv.close();
+      rmSync(customStage, { recursive: true, force: true });
     }
   });
 });

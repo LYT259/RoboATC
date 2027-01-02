@@ -211,7 +211,13 @@ export type MultiDsControl =
   | { type: 'clearEstop'; team: RobotId }
   | { type: 'enableAll' }
   | { type: 'disableAll' }
-  | { type: 'estopAll' }
+  | { type: 'estopAll'; reason?: string; selectedTeam?: RobotId; team?: RobotId }
+  | { type: 'clearEstopAll'; confirmed: true }
+  | { type: 'rebootRio'; team: RobotId; confirmed: true }
+  | { type: 'stopRobot'; team: RobotId; reason?: string }
+  | { type: 'clearSingleStop'; team: RobotId; confirmed?: true }
+  | { type: 'resumeAfterYield'; team: RobotId; reason?: string }
+  | { type: 'subscribe' }
   | { type: 'uiPing' };
 
 /** multi-DS → UI 状态广播（约 10Hz） */

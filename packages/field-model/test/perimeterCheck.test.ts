@@ -451,4 +451,140 @@ describe('perimeterCheck —— 动态巡边自检闭环纯核心状态机（Sta
     assert.ok(Math.abs(normalizeAngleRad(3 * Math.PI) - Math.PI) < 1e-12);
     assert.ok(Math.abs(normalizeAngleRad(-3 * Math.PI) - Math.PI) < 1e-12);
   });
+
+  it('11. footprintsByRobot 向后兼容：按机队真实保险杠尺寸缩进巡边环，并在安全区与双车 OBB 碰撞校验中生效', () => {
+    const teams = [9001, 9002];
+
+    // 11a. 大车身进入安全区边缘：默认 0.9×0.8m 可通过，但真实 1.5×1.4m 车身必须拦截 safety_zone_intrusion
+    const baseEngine = new PerimeterCheckEngine({
+      showId: 'fp-base',
+      teams: [9001],
+      stageOrMap: stage,
+      stageZones,
+      footprint: DEFAULT_FOOTPRINT,
+      initialNowMs: 1000,
+    });
+    const bigFootprint = { lengthM: 1.5, widthM: 1.4 };
+    const perRobotEngineMap = new PerimeterCheckEngine({
+      showId: 'fp-map',
+      teams: [9001],
+      stageOrMap: stage,
+      stageZones,
+      footprint: DEFAULT_FOOTPRINT,
+      footprintsByRobot: new Map([[9001, bigFootprint]]),
+      initialNowMs: 1000,
+    });
+
+    // 校验计划内缩：大车身中心环更靠内，覆盖面积严格小于默认车身
+    const baseMaxX = Math.max(...baseEngine.getSnapshot().centerlineLoop.map((p) => p.xM));
+    const bigMaxX = Math.max(...perRobotEngineMap.getSnapshot().centerlineLoop.map((p) => p.xM));
+    assert.ok(
+      bigMaxX < baseMaxX - 0.15,
+      `大车身巡边中心环应更向内缩进（baseMaxX=${baseMaxX}, bigMaxX=${bigMaxX}）`,
+    );
+
+    // 将车放在距右侧安全区边界 (x=5.2) 仅 0.62m 处（x=4.58, heading=0）：
+    // 默认车身半长 0.45m → 净距 0.17m（安全）；大车身半长 0.75m → 越入安全区 0.13m（拦截）
+    const edgePose = { xM: 4.58, yM: 0, headingRad: 0 };
+    baseEngine.start(1000);
+    const baseStartWp = baseEngine.getSnapshot().planPaths[0]!.waypoints[0]!;
+    // 用允许起步误差的自定义阈值仅验证实时安全区 OBB 检测
+    const tightBase = new PerimeterCheckEngine({
+      showId: 'fp-edge-base',
+      teams: [9001],
+      stageOrMap: stage,
+      stageZones,
+      footprint: DEFAULT_FOOTPRINT,
+      thresholds: { maxStartPoseErrorM: 10, maxStartHeadingErrorRad: Math.PI },
+    });
+    tightBase.start(1000);
+    const tightBaseStep = tightBase.step(
+      { robots: [{ robot: 9001, connected: true, pose: edgePose, batteryVolts: 12.6 }] },
+      1100,
+    );
+    assert.equal(tightBaseStep.robots[0]!.failureCodes.includes('safety_zone_intrusion'), false);
+
+    const tightBig = new PerimeterCheckEngine({
+      showId: 'fp-edge-big',
+      teams: [9001],
+      stageOrMap: stage,
+      stageZones,
+      footprint: DEFAULT_FOOTPRINT,
+      footprintsByRobot: { 9001: bigFootprint }, // 同时验证 Record 形式入参
+      thresholds: { maxStartPoseErrorM: 10, maxStartHeadingErrorRad: Math.PI },
+    });
+    tightBig.start(1000);
+    const tightBigStep = tightBig.step(
+      { robots: [{ robot: 9001, connected: true, pose: edgePose, batteryVolts: 12.6 }] },
+      1100,
+    );
+    assert.equal(tightBigStep.state, 'failed');
+    assert.ok(tightBigStep.blockingIssues.some((b) => b.code === 'safety_zone_intrusion' && b.robot === 9001));
+    assert.ok(baseStartWp !== undefined);
+
+    // 11b. 两车中心距 1.20m（> 默认 1.05m 最小中心距），但各自真实长度 1.30m 沿 X 轴相向碰撞 → OBB 拦截
+    const obbPairDefault = new PerimeterCheckEngine({
+      showId: 'fp-pair-default',
+      teams,
+      stageOrMap: stage,
+      stageZones,
+      footprint: DEFAULT_FOOTPRINT,
+      thresholds: { maxStartPoseErrorM: 10, maxStartHeadingErrorRad: Math.PI, maxPathDeviationM: 10 },
+    });
+    obbPairDefault.start(2000);
+    const pairDefaultSnap = obbPairDefault.step(
+      {
+        robots: [
+          { robot: 9001, connected: true, pose: { xM: -0.6, yM: 0, headingRad: 0 }, batteryVolts: 12.6 },
+          { robot: 9002, connected: true, pose: { xM: 0.6, yM: 0, headingRad: 0 }, batteryVolts: 12.6 },
+        ],
+      },
+      2100,
+    );
+    assert.equal(pairDefaultSnap.blockingIssues.some((b) => b.code === 'robot_spacing_violation'), false);
+
+    const obbPairCustom = new PerimeterCheckEngine({
+      showId: 'fp-pair-custom',
+      teams,
+      stageOrMap: stage,
+      stageZones,
+      footprint: DEFAULT_FOOTPRINT,
+      footprintsByRobot: new Map([
+        [9001, { lengthM: 1.35, widthM: 0.85 }],
+        [9002, { lengthM: 1.35, widthM: 0.85 }],
+      ]),
+      thresholds: { maxStartPoseErrorM: 10, maxStartHeadingErrorRad: Math.PI, maxPathDeviationM: 10 },
+    });
+    obbPairCustom.start(2000);
+    const pairCustomSnap = obbPairCustom.step(
+      {
+        robots: [
+          { robot: 9001, connected: true, pose: { xM: -0.6, yM: 0, headingRad: 0 }, batteryVolts: 12.6 },
+          { robot: 9002, connected: true, pose: { xM: 0.6, yM: 0, headingRad: 0 }, batteryVolts: 12.6 },
+        ],
+      },
+      2100,
+    );
+    assert.equal(pairCustomSnap.state, 'failed');
+    assert.ok(pairCustomSnap.blockingIssues.some((b) => b.code === 'robot_spacing_violation'));
+
+    // 11c. 混合异构外廓（含非法 NaN 条目自动回退）跑完完整仿真巡边应全部通过
+    const mixedEngine = new PerimeterCheckEngine({
+      showId: 'fp-mixed-pass',
+      teams: [9001, 9002, 9003],
+      stageOrMap: stage,
+      stageZones,
+      footprint: DEFAULT_FOOTPRINT,
+      footprintsByRobot: new Map([
+        [9001, { lengthM: 1.15, widthM: 0.95 }],
+        [9002, { lengthM: 0.72, widthM: 0.68 }],
+        [9003, { lengthM: Number.NaN, widthM: -1 }], // 非法值安全回退 DEFAULT_FOOTPRINT
+      ]),
+      initialNowMs: 5000,
+    });
+    const drv = new PerimeterSimDriver(mixedEngine);
+    const { final } = runSimUntilTerminal(drv, { startMs: 5000, dtS: 0.4, stepMs: 400 });
+    assert.equal(final.state, 'passed');
+    assert.equal(final.readyToStart, true);
+  });
 });

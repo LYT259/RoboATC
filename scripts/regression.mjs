@@ -1,19 +1,21 @@
 /**
- * regression —— 本地一键回归（stable 升级门槛的全套,2026-08-23 曾以九项矩阵人工执行）。
+ * regression —— 本地一键回归（stable/beta 升级门槛全套自动化检查）。
  *
- * 覆盖：全仓 typecheck → console build → 四组单元检查（i18n 键位/fieldmap/glb/队形）
+ * 覆盖：全仓 typecheck → console build → 全量包单测（show-protocol/multi-ds/field-model/
+ *      nt-link/fake-robot/radio-flasher + scripts/prepare-sidecars.test.mjs）与 console 静态/单元检查
  *      → robot gradle test+compile（可用 --no-robot 跳过,需 JAVA_HOME/gradle 环境）
- *      → 五套 GUI 冒烟（自动起 dev+sim+ds 三进程,跑完清理;--no-gui 跳过）。
- * 用法：npm run regression [-- --no-gui|--no-robot|--quick]
+ *      → 全套 GUI 冒烟（自动起停隔离进程组 dev+sim+ds,跑完精确清理;--no-gui 跳过）。
+ * 用法：npm run regression [-- --no-gui|--no-robot|--quick|--gui-filter=name1,name2]
  * 退出码非零 = 有失败;输出逐项 ✓/✗ 与尾部摘要。
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
-const CONSOLE = join(ROOT, '..', 'apps', 'console');
+const REPO_ROOT = resolve(ROOT, '..');
+const CONSOLE = join(REPO_ROOT, 'apps', 'console');
 const args = process.argv.slice(2);
 const quick = args.includes('--quick');
 const skipGui = quick || args.includes('--no-gui');
@@ -372,12 +374,26 @@ async function run(name, fn) {
 }
 
 /** 同步跑 shell 命令;打印尾部;返回是否成功 */
-function sh(name, cmd, { cwd = ROOT, tail = 6 } = {}) {
+function sh(name, cmd, { cwd = REPO_ROOT, tail = 6 } = {}) {
   process.stdout.write(`$ ${cmd}\n`);
   const r = spawnSync(cmd, { shell: true, cwd, encoding: 'utf8', env: process.env });
   const out = (r.stdout + r.stderr).trimEnd().split('\n');
   console.log(out.slice(-tail).join('\n'));
   return r.status === 0;
+}
+
+/** 仅向本次回归拉起的独立进程组发送终止信号，严禁使用全局 pkill 误杀其他工作树/并行进程 */
+function terminateSpawnedProcessGroup(proc, signal = 'SIGTERM') {
+  if (!proc || typeof proc.pid !== 'number' || proc.pid <= 0) return;
+  try {
+    process.kill(-proc.pid, signal);
+  } catch {
+    try {
+      proc.kill(signal);
+    } catch {
+      /* 进程已退出 */
+    }
+  }
 }
 
 async function main() {
@@ -387,10 +403,14 @@ async function main() {
   // ---- 2. console 生产构建 ----
   await run('console build', () => sh('build', 'npm run build', { tail: 2 }));
 
-  // ---- 3. 单元检查（show-protocol + field-model 单测 + console esbuild 单元检查）----
+  // ---- 3. 单元检查（全量包单测 + sidecar 单测 + console 单元/静态检查）----
   await run('单元 show-protocol', () => sh('show-protocol test', 'npm test -w @roboatc/show-protocol', { tail: 6 }));
+  await run('单元 multi-ds', () => sh('multi-ds test', 'npm test -w @roboatc/multi-ds', { tail: 6 }));
   await run('单元 field-model', () => sh('field-model test', 'npm run fieldmap-check -w @roboatc/field-model', { tail: 6 }));
+  await run('单元 nt-link', () => sh('nt-link test', 'npm test -w @roboatc/nt-link', { tail: 6 }));
+  await run('单元 fake-robot', () => sh('fake-robot test', 'npm test -w @roboatc/fake-robot', { tail: 6 }));
   await run('单元 radio-flasher', () => sh('radio-flasher test', 'npm test -w @roboatc/radio-flasher', { tail: 6 }));
+  await run('单元 prepare-sidecars', () => sh('prepare-sidecars test', 'node --test scripts/prepare-sidecars.test.mjs', { tail: 6 }));
   await run('单元 console-slim-check', () => sh('console-slim-check', 'node scripts/console-slim-check.mjs', { cwd: CONSOLE, tail: 6 }));
   await run('单元 link-topic-check', () => sh('link-topic-check', 'node scripts/link-topic-check.mjs', { cwd: CONSOLE, tail: 6 }));
   await run('单元 replay-osc-check', () => sh('replay-osc-check', 'node scripts/replay-osc-check.mjs', { cwd: CONSOLE, tail: 6 }));
@@ -401,8 +421,13 @@ async function main() {
   const unitChecks = ['i18n-check', 'fieldmap-check', 'glb-check', 'formation-check', 'updatechannel-check', 'keypad-check', 'stage3d-zones-check'];
   for (const c of unitChecks) {
     await run(`单元 ${c}`, () => {
-      if (!sh(`${c} bundle`, `npx esbuild scripts/${c}.mjs --bundle --format=esm --platform=node --outfile=scripts/.${c}.bundle.mjs --log-level=error`, { cwd: CONSOLE, tail: 1 })) return false;
-      return sh(`${c} run`, `node scripts/.${c}.bundle.mjs`, { cwd: CONSOLE, tail: 2 });
+      const bundleFile = join(CONSOLE, 'scripts', `.${c}.bundle.mjs`);
+      try {
+        if (!sh(`${c} bundle`, `npx esbuild scripts/${c}.mjs --bundle --format=esm --platform=node --outfile=scripts/.${c}.bundle.mjs --log-level=error`, { cwd: CONSOLE, tail: 1 })) return false;
+        return sh(`${c} run`, `node scripts/.${c}.bundle.mjs`, { cwd: CONSOLE, tail: 2 });
+      } finally {
+        rmSync(bundleFile, { force: true });
+      }
     });
   }
 
@@ -442,50 +467,72 @@ async function main() {
       return false;
     };
     const smokesToRun = guiFilter ? ALL_GUI_SMOKES.filter((s) => guiFilter.has(s)) : ALL_GUI_SMOKES;
-    await run('GUI 冒烟（dev+sim+ds）', async () => {
-      if (smokesToRun.length === 0) {
-        console.log('未匹配任何 GUI 冒烟（请检查 --gui-filter 参数）');
-        return false;
+    const cleanupProcs = () => {
+      for (const p of procs) {
+        terminateSpawnedProcessGroup(p, 'SIGTERM');
       }
-      for (const script of ['dev', 'sim', 'ds']) {
-        procs.push(spawn('npm', ['run', script], { cwd: ROOT, shell: true, stdio: 'ignore', detached: false }));
-      }
-      if (!waitHttp('http://localhost:5173/', 30_000)) {
-        console.log('dev 服务器 30s 未就绪');
-        return false;
-      }
-      // 预热: vite 首次编译由首个请求触发——先打满 3 次 200 再跑首烟,消首烟冷启动超时(2026-08-28 欠账)
-      waitHttp('http://localhost:5173/', 15_000);
-      waitHttp('http://localhost:5173/', 15_000);
-      spawnSync('sleep 6', { shell: true }); // sim/ds 端口就绪余量
-      let allOk = true;
-      for (const s of smokesToRun) {
-        // 每套冒烟启动前复位共享 multi-ds（:5899 / 可选 :5900）的遗留急停锁存态，防止跨套件状态污染（Fixes #53）
-        try {
-          await resetSharedMultiDsEstop();
-        } catch (err) {
-          allOk = false;
-          console.log(`  ✗ ${s}: 共享 multi-ds 急停复位失败: ${err instanceof Error ? err.message : String(err)}`);
-          continue;
+      if (procs.length > 0) {
+        spawnSync('sleep 0.4', { shell: true });
+        for (const p of procs) {
+          if (p.exitCode === null && p.signalCode === null) {
+            terminateSpawnedProcessGroup(p, 'SIGKILL');
+          }
         }
-        const r = spawnSync(`node scripts/${s}.mjs`, {
-          shell: true,
-          cwd: CONSOLE,
-          encoding: 'utf8',
-          env: { ...process.env, E2E_URL: 'http://localhost:5173' },
-        });
-        const out = (r.stdout + r.stderr).trimEnd().split('\n');
-        const summary = out.find((l) => /结果:/.test(l)) ?? out.slice(-1)[0] ?? '(无输出)';
-        console.log(`  ${r.status === 0 ? '✓' : '✗'} ${s}: ${summary}`);
-        if (r.status !== 0) { allOk = false; console.log(out.slice(-8).join('\n')); }
       }
-      return allOk;
-    });
-    // 无论成败都清掉三进程
-    for (const p of procs) {
-      try { p.kill('SIGTERM'); } catch { /* 已退出 */ }
+      procs.length = 0;
+    };
+    const onAbortSignal = () => {
+      cleanupProcs();
+      process.exit(130);
+    };
+    process.once('SIGINT', onAbortSignal);
+    process.once('SIGTERM', onAbortSignal);
+    try {
+      await run('GUI 冒烟（dev+sim+ds）', async () => {
+        if (smokesToRun.length === 0) {
+          console.log('未匹配任何 GUI 冒烟（请检查 --gui-filter 参数）');
+          return false;
+        }
+        for (const script of ['dev', 'sim', 'ds']) {
+          procs.push(spawn('npm', ['run', script], { cwd: REPO_ROOT, shell: true, stdio: 'ignore', detached: true }));
+        }
+        if (!waitHttp('http://localhost:5173/', 30_000)) {
+          console.log('dev 服务器 30s 未就绪');
+          return false;
+        }
+        // 预热: vite 首次编译由首个请求触发——先打满 3 次 200 再跑首烟,消首烟冷启动超时(2026-08-28 欠账)
+        waitHttp('http://localhost:5173/', 15_000);
+        waitHttp('http://localhost:5173/', 15_000);
+        spawnSync('sleep 6', { shell: true }); // sim/ds 端口就绪余量
+        let allOk = true;
+        for (const s of smokesToRun) {
+          // 每套冒烟启动前复位共享 multi-ds（:5899 / 可选 :5900）的遗留急停锁存态，防止跨套件状态污染（Fixes #53）
+          try {
+            await resetSharedMultiDsEstop();
+          } catch (err) {
+            allOk = false;
+            console.log(`  ✗ ${s}: 共享 multi-ds 急停复位失败: ${err instanceof Error ? err.message : String(err)}`);
+            continue;
+          }
+          const r = spawnSync(`node scripts/${s}.mjs`, {
+            shell: true,
+            cwd: CONSOLE,
+            encoding: 'utf8',
+            env: { ...process.env, E2E_URL: 'http://localhost:5173' },
+          });
+          const out = (r.stdout + r.stderr).trimEnd().split('\n');
+          const summary = out.find((l) => /结果:/.test(l)) ?? out.slice(-1)[0] ?? '(无输出)';
+          console.log(`  ${r.status === 0 ? '✓' : '✗'} ${s}: ${summary}`);
+          if (r.status !== 0) { allOk = false; console.log(out.slice(-8).join('\n')); }
+        }
+        return allOk;
+      });
+    } finally {
+      process.off('SIGINT', onAbortSignal);
+      process.off('SIGTERM', onAbortSignal);
+      // 仅终止本次回归拉起的 dev/sim/ds 独立进程组，避免全局 pkill 误杀其他并行工作树进程
+      cleanupProcs();
     }
-    spawnSync(`pkill -f 'node src/main.ts' || true`, { shell: true });
   }
 
   // ---- 摘要 ----

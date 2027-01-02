@@ -43,6 +43,28 @@ export interface Nt4ClientOptions {
   clientName: string;
   onValue: (topic: Nt4TopicInfo, timestampUs: number, value: unknown) => void;
   onStatus?: (status: Nt4Status) => void;
+  /** 可选断线重连间隔（毫秒，默认 1500） */
+  reconnectDelayMs?: number;
+  /** 可选 RTT 心跳间隔（毫秒，默认 2000） */
+  rttIntervalMs?: number;
+  /** 可选活性超时阈值（毫秒，默认 6000） */
+  alivenessTimeoutMs?: number;
+}
+
+export interface Nt4PublishOptions {
+  /**
+   * 是否允许在断线重连后补发该值（默认 false）。
+   * 安全不变量：仅停向/安全约束值（stop / hold / yield_hold / estop_locked / stageZones 等）
+   * 允许跨重连补发；运动使能或时效性指令（arm / start / resume / clock 等）断线期间丢弃，
+   * 严禁重连后延迟重放。
+   */
+  replayOnReconnect?: boolean;
+}
+
+interface PendingValueEntry {
+  typeCode: number;
+  value: string | number;
+  replayOnReconnect: boolean;
 }
 
 /** 本地单调时钟，微秒（RTT 与服务器时基偏移都在同一时钟内计算） */
@@ -67,12 +89,13 @@ export class Nt4Client {
   private readonly publications = new Map<number, { name: string; type: string; wireType?: string }>();
   private readonly pubuidByTopic = new Map<string, number>();
   /**
-   * 待发值（时间同步前 / 断线期间缓存），每个 pubuid 一个 FIFO 队列——
-   * 命令有序（arm→start 不得被合并覆盖）；每队列限长防积压。
+   * 待发值（同连接首次时间同步前 / 断线期间仅缓存安全值），每个 pubuid 一个 FIFO 队列——
+   * 命令有序（arm→start 不得被合并覆盖）；每队列限长防积压；断线时清除非安全缓存。
    */
-  private readonly pendingValues = new Map<number, Array<[number, string | number]>>();
+  private readonly pendingValues = new Map<number, PendingValueEntry[]>();
   private timeSynced = false;
   private controlReplayed = false;
+  private latestRttUs: number | null = null;
   private bestRttUs = Number.POSITIVE_INFINITY;
   private serverOffsetUs = 0;
   private lastReceiveMs = 0;
@@ -84,8 +107,13 @@ export class Nt4Client {
     this.connect();
   }
 
-  /** 最近 RTT 毫秒（-1 = 未测量;§10.6-5 链路质量） */
+  /** 最新一次实测 RTT 毫秒（null = 未测量；链路质量诊断用 §10.6-5，不再误用历史最小值） */
   get lastRttMs(): number | null {
+    return this.latestRttUs !== null ? this.latestRttUs / 1000 : null;
+  }
+
+  /** 当前连接内观测到的最小 RTT 毫秒（Cristian 时钟偏移估计基线） */
+  get bestRttMs(): number | null {
     return this.bestRttUs < Number.MAX_SAFE_INTEGER ? this.bestRttUs / 1000 : null;
   }
 
@@ -101,59 +129,71 @@ export class Nt4Client {
   close(): void {
     this.stopped = true;
     this.clearTimers();
-    this.ws?.close();
+    const ws = this.ws;
+    this.ws = null;
+    this.resetSync();
+    this.pendingValues.clear();
+    ws?.close();
     this.setStatus('disconnected');
   }
 
   subscribe(prefixes: string[], subuid = this.nextSubuid++): void {
     this.subscriptions.set(subuid, prefixes);
-    this.sendJson({
-      method: 'subscribe',
-      params: {
-        topics: prefixes,
-        subuid,
-        options: { prefix: true, periodic: 0.05, all: false, topicsonly: false },
-      },
-    });
+    if (this.status === 'connected' && this.controlReplayed) {
+      this.sendJson({
+        method: 'subscribe',
+        params: {
+          topics: prefixes,
+          subuid,
+          options: { prefix: true, periodic: 0.05, all: false, topicsonly: false },
+        },
+      });
+    }
   }
 
   /**
    * 发布一个 JSON 值（NT4 的 json topic，线路上为字符串）。
-   * 首次调用发出 publish 控制帧；时间同步完成前缓存值帧。
+   * 首次调用注册 publish 控制帧；已连接但尚未完成首个 RTT 同步前缓存值帧，
+   * 断线期间仅缓存 `replayOnReconnect: true` 的安全值，非安全指令直接丢弃。
    */
-  publishJson(topicName: string, jsonString: string): void {
-    const type = 'json';
-    let pubuid = this.pubuidByTopic.get(topicName);
-    if (pubuid === undefined) {
-      pubuid = this.nextPubuid++;
-      this.publications.set(pubuid, { name: topicName, type });
-      this.pubuidByTopic.set(topicName, pubuid);
-      this.sendJson({ method: 'publish', params: { name: topicName, pubuid, type, properties: {} } });
-    }
-    // 类型码以服务端 announce 宣告的实际类型为准（规范 §msg-publish）
-    const effective = this.publications.get(pubuid)?.wireType ?? type;
-    this.sendValue(pubuid, TYPE_CODES[effective] ?? 5, jsonString);
+  publishJson(topicName: string, jsonString: string, opts?: Nt4PublishOptions): void {
+    this.publish(topicName, 'json', 5, jsonString, opts);
   }
 
   /**
    * 发布一个 double 值（§10.21 安全阶梯限幅系数等标量;msgpack 按数值编码）。
    */
-  publishNumber(topicName: string, value: number): void {
+  publishNumber(topicName: string, value: number, opts?: Nt4PublishOptions): void {
+    this.publish(topicName, 'double', 1, value, opts);
+  }
+
+  private publish(
+    topicName: string,
+    type: 'json' | 'double',
+    fallbackCode: number,
+    value: string | number,
+    opts?: Nt4PublishOptions,
+  ): void {
+    const replayOnReconnect = opts?.replayOnReconnect === true;
+    if (this.status !== 'connected' && !replayOnReconnect) return;
     let pubuid = this.pubuidByTopic.get(topicName);
     if (pubuid === undefined) {
       pubuid = this.nextPubuid++;
-      this.publications.set(pubuid, { name: topicName, type: 'double' });
+      this.publications.set(pubuid, { name: topicName, type });
       this.pubuidByTopic.set(topicName, pubuid);
-      this.sendJson({ method: 'publish', params: { name: topicName, pubuid, type: 'double', properties: {} } });
+      if (this.status === 'connected' && this.controlReplayed) {
+        this.sendJson({ method: 'publish', params: { name: topicName, pubuid, type, properties: {} } });
+      }
     }
-    const effective = this.publications.get(pubuid)?.wireType ?? 'double';
-    this.sendValue(pubuid, TYPE_CODES[effective] ?? 1, value);
+    const effective = this.publications.get(pubuid)?.wireType ?? type;
+    this.sendValue(pubuid, TYPE_CODES[effective] ?? fallbackCode, value, replayOnReconnect);
   }
 
-  private sendValue(pubuid: number, typeCode: number, value: string | number): void {
-    if (this.status !== 'connected' || !this.timeSynced) {
+  private sendValue(pubuid: number, typeCode: number, value: string | number, replayOnReconnect: boolean): void {
+    if (this.status !== 'connected' || !this.timeSynced || !this.controlReplayed) {
+      if (this.status !== 'connected' && !replayOnReconnect) return;
       const queue = this.pendingValues.get(pubuid) ?? [];
-      queue.push([typeCode, value]);
+      queue.push({ typeCode, value, replayOnReconnect });
       if (queue.length > 32) queue.shift(); // 防积压：超限丢最旧（命令场景足够）
       this.pendingValues.set(pubuid, queue);
       return;
@@ -162,35 +202,74 @@ export class Nt4Client {
     this.ws?.send(encode([pubuid, Math.round(this.estimatedServerUs), typeCode, value]));
   }
 
+  private resetSync(): void {
+    this.timeSynced = false;
+    this.controlReplayed = false;
+    this.latestRttUs = null;
+    this.bestRttUs = Number.POSITIVE_INFINITY;
+  }
+
+  private purgeNonSafetyPending(): void {
+    for (const [pubuid, queue] of this.pendingValues.entries()) {
+      const safeOnly = queue.filter((item) => item.replayOnReconnect);
+      if (safeOnly.length > 0) this.pendingValues.set(pubuid, safeOnly);
+      else this.pendingValues.delete(pubuid);
+    }
+  }
+
+  private flushPendingValues(): void {
+    if (this.status !== 'connected' || !this.timeSynced || !this.controlReplayed) return;
+    for (const [pubuid, queue] of [...this.pendingValues.entries()]) {
+      const items = queue.splice(0);
+      if (queue.length === 0) this.pendingValues.delete(pubuid);
+      for (const item of items) {
+        this.sendValue(pubuid, item.typeCode, item.value, item.replayOnReconnect);
+      }
+    }
+  }
+
   private connect(): void {
     if (this.stopped) return;
     this.setStatus('connecting');
     const url = `${this.opts.serverUrl.replace(/\/+$/, '')}/nt/${this.opts.clientName}`;
+    const prevWs = this.ws;
     const ws = new WebSocket(url, SUBPROTOCOLS);
     ws.binaryType = 'arraybuffer';
     this.ws = ws;
+    if (prevWs && prevWs !== ws) {
+      try {
+        prevWs.close();
+      } catch {
+        // 旧连接已关闭则忽略
+      }
+    }
+    const rttIntervalMs = this.opts.rttIntervalMs ?? 2000;
+    const alivenessTimeoutMs = this.opts.alivenessTimeoutMs ?? 6000;
+    const reconnectDelayMs = this.opts.reconnectDelayMs ?? 1500;
 
     ws.onopen = () => {
+      if (this.ws !== ws) return; // 防止旧 socket 迟到事件污染新连接
       this.topicsById.clear();
       this.topicsByName.clear();
-      this.bestRttUs = Number.POSITIVE_INFINITY;
-      this.timeSynced = false;
-      this.controlReplayed = false;
+      for (const pub of this.publications.values()) delete pub.wireType;
+      this.resetSync();
       this.lastReceiveMs = performance.now();
       this.setStatus('connected');
       // 规范建议先做 RTT 测量再发其他控制消息（§Client Behavior）；
-      // publish/subscribe 重放推迟到首个 RTT 应答后（见 handleBinary）
+      // publish/subscribe 重放推迟到首个 RTT 应答后，并在任何待发值帧之前发出（见 handleBinary）
       this.sendRtt();
       this.rttTimer = setInterval(() => {
+        if (this.ws !== ws || this.stopped) return;
         this.sendRtt();
         // 活性检查（浏览器无法主动发 WS PING，用 RTT 流量代替；规范 §aliveness）
-        if (performance.now() - this.lastReceiveMs > 6000) {
+        if (performance.now() - this.lastReceiveMs > alivenessTimeoutMs) {
           ws.close();
         }
-      }, 2000);
+      }, rttIntervalMs);
     };
 
     ws.onmessage = (ev: MessageEvent) => {
+      if (this.ws !== ws) return;
       this.lastReceiveMs = performance.now();
       if (typeof ev.data === 'string') {
         this.handleText(ev.data);
@@ -200,10 +279,15 @@ export class Nt4Client {
     };
 
     ws.onclose = () => {
+      if (this.ws !== ws) return;
+      this.ws = null;
       this.clearTimers();
+      this.resetSync();
+      // 断线立即清空未发出的非安全缓存指令，严禁重连后补发过时运动/使能指令
+      this.purgeNonSafetyPending();
       this.setStatus('disconnected');
       if (!this.stopped) {
-        this.reconnectTimer = setTimeout(() => this.connect(), 1500);
+        this.reconnectTimer = setTimeout(() => this.connect(), reconnectDelayMs);
       }
     };
     // onerror 不做额外处理：随后必有 onclose，走统一重连路径
@@ -265,19 +349,19 @@ export class Nt4Client {
       if (id === -1) {
         // RTT 应答：value 为我们发出的本地时间回显（规范 §Timestamps）
         const rtt = localUs() - Number(value);
-        if (rtt >= 0 && rtt < this.bestRttUs) {
-          this.bestRttUs = rtt;
-          this.serverOffsetUs = ts + rtt / 2 - localUs();
-          this.timeSynced = true;
-          for (const [pubuid, queue] of [...this.pendingValues.entries()]) {
-            for (const [typeCode, valueText] of queue.splice(0)) {
-              this.sendValue(pubuid, typeCode, valueText);
-            }
+        if (Number.isFinite(rtt) && rtt >= 0) {
+          this.latestRttUs = rtt;
+          if (rtt < this.bestRttUs) {
+            this.bestRttUs = rtt;
+            this.serverOffsetUs = ts + rtt / 2 - localUs();
           }
+          this.timeSynced = true;
+          // 必须先重放 publish/subscribe 控制帧，再 flush 安全待发值，防止真机 ntcore 拒收未发布 pubuid
           if (!this.controlReplayed) {
             this.controlReplayed = true;
             this.replayControl();
           }
+          this.flushPendingValues();
         }
         continue;
       }
@@ -301,7 +385,7 @@ export class Nt4Client {
     for (const [subuid, prefixes] of this.subscriptions) {
       this.sendJson({
         method: 'subscribe',
-        params: { topics: prefixes, subuid, options: { prefix: true, periodic: 0.05 } },
+        params: { topics: prefixes, subuid, options: { prefix: true, periodic: 0.05, all: false, topicsonly: false } },
       });
     }
   }

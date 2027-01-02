@@ -13,7 +13,22 @@ import { encode, decodeMulti } from '@msgpack/msgpack';
 const SUBPROTO_41 = 'v4.1.networktables.first.wpi.edu';
 const SUBPROTO_40 = 'networktables.first.wpi.edu';
 
-export const TYPE_CODE: Record<string, number> = { double: 1, json: 4, 'double[]': 17 };
+export const TYPE_CODE: Record<string, number> = {
+  boolean: 0,
+  double: 1,
+  int: 2,
+  float: 3,
+  string: 4,
+  json: 4,
+  raw: 5,
+  msgpack: 5,
+  protobuf: 5,
+  'boolean[]': 16,
+  'double[]': 17,
+  'int[]': 18,
+  'float[]': 19,
+  'string[]': 20,
+};
 
 interface TopicEntry {
   id: number;
@@ -119,6 +134,11 @@ export class Nt4ServerCore {
       clientPublisherCount: 0,
     };
     this.topics.set(name, entry);
+    for (const ws of this.openClients()) {
+      if (this.matchesAny(ws, name)) {
+        this.sendAnnounce(ws, name, entry);
+      }
+    }
     return entry;
   }
 
@@ -148,13 +168,21 @@ export class Nt4ServerCore {
     ws.on('message', (data, isBinary) => {
       state.lastReceiveMs = performance.now();
       if (isBinary) {
-        for (const frame of Array.from(decodeMulti(data as Buffer))) {
+        let frames: unknown[];
+        try {
+          frames = Array.from(decodeMulti(data as Buffer));
+        } catch {
+          // 忽略损坏或不合法的 MessagePack 二进制帧，防止单帧异常拖垮服务端
+          return;
+        }
+        for (const frame of frames) {
           if (!Array.isArray(frame) || frame.length !== 4) continue;
-          const [pubuid, ts, dt, value] = frame as [number, number, number, unknown];
+          const [pubuid, ts, dt, value] = frame as [unknown, unknown, unknown, unknown];
+          if (typeof pubuid !== 'number' || typeof ts !== 'number' || typeof dt !== 'number') continue;
           if (pubuid === -1) {
             ws.send(encode([-1, this.serverUs(), dt, value]));
           } else {
-            this.handleClientValue(ws, pubuid, ts, value, data as Buffer);
+            this.handleClientValue(ws, pubuid, ts, dt, value);
           }
         }
         return;
@@ -240,20 +268,26 @@ export class Nt4ServerCore {
     state.pubs.set(pubuid, name);
   }
 
-  private handleClientValue(ws: StatefulSocket, pubuid: number, tsUs: number, value: unknown, raw: Buffer): void {
+  private handleClientValue(ws: StatefulSocket, pubuid: number, tsUs: number, dt: number, value: unknown): void {
     const state = ws.state;
     if (!state) return;
     const name = state.pubs.get(pubuid);
     if (name === undefined) return;
     const topic = this.topics.get(name);
-    if (topic && tsUs >= topic.lastTsUs) {
+    if (!topic) return;
+    if (tsUs >= topic.lastTsUs) {
       topic.lastTsUs = tsUs;
       if (typeof value === 'string') topic.lastValue = value;
       else if (typeof value === 'number') topic.lastValue = value;
       else if (Array.isArray(value)) topic.lastValue = value as number[];
     }
+    // NT4 规范：服务端转发给其他订阅者必须使用服务端 topic.id（绝不透传发送方私有 pubuid），并按订阅匹配过滤
+    const wireDt = TYPE_CODE[topic.type] ?? dt;
+    const reencoded = encode([topic.id, tsUs, wireDt, value]);
     for (const other of this.openClients()) {
-      if (other !== ws) other.send(raw);
+      if (other !== ws && this.matchesAny(other, name)) {
+        other.send(reencoded);
+      }
     }
     this.opts.onClientValue?.(name, value);
     if (typeof value === 'string') this.opts.onClientJson?.(name, value);
