@@ -109,6 +109,14 @@
   cursor: copy;
 }
 
+.editor-canvas-wrap .atc-perimeter-preview {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 0.055;
+  stroke-dasharray: 0.24 0.16;
+  opacity: 0.85;
+}
+
 /* ---- 编排画布内嵌舞台四区浮层容器（限高自滚动，零溢出画布） ---- */
 .editor-zone-overlay {
   max-block-size: calc(100% - 20px);
