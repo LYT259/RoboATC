@@ -4,6 +4,7 @@
  * 轻量订阅:自定义事件广播,useSyncExternalStore 接入 React——切换即时生效。
  */
 import { useSyncExternalStore } from 'react';
+import { persistedSet } from './appStorage';
 
 export type UnitPref = 'm' | 'ft' | 'in';
 
@@ -24,10 +25,10 @@ export function getUnitPref(): UnitPref {
 }
 
 export function setUnitPref(u: UnitPref): void {
-  try {
-    localStorage.setItem(KEY, u);
-  } catch { /* 配额满静默 */ }
-  window.dispatchEvent(new CustomEvent(EVT, { detail: u }));
+  persistedSet(KEY, u);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(EVT, { detail: u }));
+  }
 }
 
 function subscribe(cb: () => void): () => void {

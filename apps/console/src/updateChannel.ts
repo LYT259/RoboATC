@@ -7,17 +7,21 @@
  * 轻量订阅:与 unitPref 同款。
  */
 import { useSyncExternalStore } from 'react';
+import { persistedSet } from './appStorage';
 
 export type UpdateChannel = 'stable' | 'beta';
 
 const KEY = 'roboatc.update.channel';
 const EVT = 'roboatc:update-channel-change';
 
-// 旧版 preview 值一次性迁移为 beta——放在模块加载期,保持 getSnapshot 纯净
-// (useSyncExternalStore 约定 getSnapshot 不得有副作用)
-try {
-  if (localStorage.getItem(KEY) === 'preview') localStorage.setItem(KEY, 'beta');
-} catch { /* 无 localStorage(隐私模式/非浏览器):getter 自会兜底 stable */ }
+/** 旧版 preview 值迁移为 beta（模块加载期与 Tauri 水合后均可安全幂等调用，保持 getSnapshot 纯净） */
+export function migrateLegacyUpdateChannel(): void {
+  try {
+    if (localStorage.getItem(KEY) === 'preview') persistedSet(KEY, 'beta');
+  } catch { /* 无 localStorage(隐私模式/非浏览器):getter 自会兜底 stable */ }
+}
+
+migrateLegacyUpdateChannel();
 
 export function getUpdateChannel(): UpdateChannel {
   try {
@@ -28,10 +32,10 @@ export function getUpdateChannel(): UpdateChannel {
 }
 
 export function setUpdateChannel(c: UpdateChannel): void {
-  try {
-    localStorage.setItem(KEY, c);
-  } catch { /* 配额满静默:事件照发,订阅方重读存储保持与真值一致 */ }
-  window.dispatchEvent(new CustomEvent(EVT, { detail: c }));
+  persistedSet(KEY, c);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(EVT, { detail: c }));
+  }
 }
 
 export function subscribe(cb: () => void): () => void {

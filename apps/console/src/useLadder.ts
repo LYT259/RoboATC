@@ -7,6 +7,7 @@
  */
 import { useSyncExternalStore } from 'react';
 import { LADDER_SCALE, isLadderLevel, type LadderLevel } from '@roboatc/show-protocol';
+import { persistedSet } from './appStorage';
 
 export { LADDER_SCALE, type LadderLevel };
 
@@ -36,16 +37,16 @@ export function auditLadder(event: 'ceremony' | 'up' | 'down' | 'boot', level: L
     const prev = JSON.parse(localStorage.getItem(AUDIT_KEY) ?? '[]') as unknown;
     const list = Array.isArray(prev) ? prev : [];
     list.unshift({ at: new Date().toISOString(), event, level });
-    localStorage.setItem(AUDIT_KEY, JSON.stringify(list.slice(0, AUDIT_MAX)));
+    persistedSet(AUDIT_KEY, JSON.stringify(list.slice(0, AUDIT_MAX)));
   } catch { /* 配额满静默 */ }
 }
 
 export function setLadder(level: LadderLevel, event: LadderAuditEvent): void {
-  try {
-    localStorage.setItem(KEY, level);
-  } catch { /* 配额满静默 */ }
+  persistedSet(KEY, level);
   auditLadder(event, level);
-  window.dispatchEvent(new CustomEvent(EVT, { detail: level }));
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(EVT, { detail: level }));
+  }
 }
 
 function subscribe(cb: () => void): () => void {

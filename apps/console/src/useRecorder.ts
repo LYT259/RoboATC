@@ -45,9 +45,9 @@ export function useRecorder(): Recorder {
     if (!recordingRef.current) return;
     const arr = linesRef.current;
     arr.push(JSON.stringify(line));
-    // 分块淘汰（避免每条 splice 搬移 30 万元素）；lineCount 更新节流
+    // 分块淘汰（避免每条 splice 搬移 30 万元素）；首行与每 64 行节流刷新，end() 补齐精确行数
     if (arr.length > MAX_LINES + 8192) arr.splice(0, 8192);
-    if (arr.length % 64 === 0) setLineCount(arr.length);
+    if (arr.length === 1 || arr.length % 64 === 0) setLineCount(arr.length);
   }, []);
 
   const begin = useCallback((teams: RobotId[], showId: string | null): void => {
@@ -66,6 +66,8 @@ export function useRecorder(): Recorder {
   const end = useCallback((): void => {
     recordingRef.current = false;
     setRecording(false);
+    // 同步刷新精确行数，修复 <64 行短录制结束后 lineCount 仍为 0 导致导出按钮被隐藏的 bug
+    setLineCount(linesRef.current.length);
   }, []);
 
   const pushPose = useCallback(

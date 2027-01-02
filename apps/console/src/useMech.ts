@@ -13,6 +13,34 @@ export interface MechPoint {
 
 const WINDOW_MS = 60_000;
 const CAP = 700; // 每通道点数上限（60s × 10Hz + 余量）
+const POSE_EPS = 1e-6;
+const VALUE_EPS = 1e-6;
+
+/** 比较两组机构组件姿态是否数值等价（无变化时跳过 5Hz 无意义 setVersion 重渲染） */
+export function areComponentPosesEqual(
+  a: readonly MechComponentPose[] | undefined,
+  b: readonly MechComponentPose[] | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const pa = a[i]!;
+    const pb = b[i]!;
+    if (
+      pa.name !== pb.name ||
+      Math.abs(pa.xM - pb.xM) > POSE_EPS ||
+      Math.abs(pa.yM - pb.yM) > POSE_EPS ||
+      Math.abs(pa.zM - pb.zM) > POSE_EPS ||
+      Math.abs(pa.qx - pb.qx) > POSE_EPS ||
+      Math.abs(pa.qy - pb.qy) > POSE_EPS ||
+      Math.abs(pa.qz - pb.qz) > POSE_EPS ||
+      Math.abs(pa.qw - pb.qw) > POSE_EPS
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
 
 export interface MechApi {
   /** 某机器人某通道的窗口内样本 */
@@ -32,31 +60,47 @@ export interface MechApi {
 export function useMech(): MechApi {
   const bufRef = useRef(new Map<RobotId, Map<MechChannel, MechPoint[]>>());
   const compRef = useRef(new Map<RobotId, MechComponentPose[]>());
+  const compMapRef = useRef(new Map<RobotId, MechComponentPose[]>());
   const [version, setVersion] = useState(0);
   const lastFlushRef = useRef(0);
+  const dirtyRef = useRef(false);
 
   const flush = useCallback((): void => {
+    if (!dirtyRef.current) return;
     const now = performance.now();
     if (now - lastFlushRef.current < 200) return;
     lastFlushRef.current = now;
+    dirtyRef.current = false;
     setVersion((v) => v + 1);
   }, []);
 
   const push = useCallback((robot: RobotId, sample: { channel: MechChannel; value: number }): void => {
+    if (!Number.isFinite(sample.value)) return;
+    const now = performance.now();
     let byCh = bufRef.current.get(robot);
     if (!byCh) {
       byCh = new Map();
       bufRef.current.set(robot, byCh);
     }
     const arr = byCh.get(sample.channel) ?? [];
-    arr.push({ tMs: performance.now(), v: sample.value });
-    while (arr.length > CAP || (arr.length > 0 && arr[0]!.tMs < performance.now() - WINDOW_MS)) arr.shift();
+    const prevLen = arr.length;
+    const prevVal = prevLen > 0 ? arr[prevLen - 1]!.v : undefined;
+    arr.push({ tMs: now, v: sample.value });
+    while (arr.length > CAP || (arr.length > 0 && arr[0]!.tMs < now - WINDOW_MS)) arr.shift();
     byCh.set(sample.channel, arr);
-    flush();
+    // 仅在首两点（解锁图表渲染）或采样值实质变化时标脏，空闲常值不触发无意义 5Hz 重渲染
+    if (prevLen < 2 || prevVal === undefined || Math.abs(sample.value - prevVal) > VALUE_EPS) {
+      dirtyRef.current = true;
+      flush();
+    }
   }, [flush]);
 
   const setComponentPoses = useCallback((robot: RobotId, poses: MechComponentPose[]): void => {
+    const prev = compRef.current.get(robot);
+    if (areComponentPosesEqual(prev, poses)) return;
     compRef.current.set(robot, poses);
+    compMapRef.current.set(robot, poses);
+    dirtyRef.current = true;
     flush();
   }, [flush]);
 
@@ -79,15 +123,9 @@ export function useMech(): MechApi {
     return compRef.current.get(robot) ?? null;
   }, []);
 
-  const compMapRef = useRef(new Map<RobotId, MechComponentPose[]>());
   const componentPosesMap = useCallback((): Map<RobotId, MechComponentPose[]> => {
     return compMapRef.current;
   }, []);
-  // setComponentPoses 同步快照引用（flush 之外立即更新,3D 帧循环读取）
-  const setComponentPosesSnap = useCallback((robot: RobotId, poses: MechComponentPose[]): void => {
-    compMapRef.current.set(robot, poses);
-    setComponentPoses(robot, poses);
-  }, [setComponentPoses]);
 
-  return { series, latest, componentPoses, componentPosesMap, push, setComponentPoses: setComponentPosesSnap, version };
+  return { series, latest, componentPoses, componentPosesMap, push, setComponentPoses, version };
 }

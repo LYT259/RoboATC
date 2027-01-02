@@ -142,6 +142,36 @@ export interface MultiDsState {
   hubSnapshot: MultiDsHubSnapshot | null;
 }
 
+/**
+ * 判定指令是否属于「严格停向（fail-closed）」命令，仅允许此类指令在断连/重连窗口缓冲并在重连后补发。
+ * 安全不变量：任何安全放宽/使能类指令（`clearEstop` / `clearEstopAll` / `clearSingleStop` / `enable` / `enableAll`）
+ * 严禁跨重连自动补发，防止断连窗口误触解除急停后在新会话自动松闸。
+ */
+export function isStopDirectedMultiDsCommand(cmd: MultiDsCommand): boolean {
+  return (
+    cmd.type === 'estop' ||
+    cmd.type === 'estopAll' ||
+    cmd.type === 'disable' ||
+    cmd.type === 'disableAll' ||
+    cmd.type === 'stopRobot'
+  );
+}
+
+/** 将断连期间发出的停向指令按 `(type, team)` 去重入队，非停向/安全放宽指令直接丢弃 */
+export function enqueueDisconnectedMultiDsCommand(
+  queue: readonly MultiDsCommand[],
+  cmd: MultiDsCommand,
+  maxLen = 32,
+): MultiDsCommand[] {
+  if (!isStopDirectedMultiDsCommand(cmd)) return [...queue];
+  const next = queue.filter(
+    (c) => c.type !== cmd.type || ('team' in c && 'team' in cmd && c.team !== cmd.team),
+  );
+  next.push(cmd);
+  if (next.length > maxLen) next.splice(0, next.length - maxLen);
+  return next;
+}
+
 export function useMultiDs(opts?: {
   enabled?: boolean;
   port?: number;
@@ -232,22 +262,10 @@ export function useMultiDs(opts?: {
       ws.send(JSON.stringify(cmd));
       return;
     }
-    // 未连接（含重连窗口）：只有停向命令值得缓存补发；使能类缓存补发会造成
-    // "multi-DS 晚启动 → 已装填的机器人无人操作突然开动"的反安全延迟自启动，直接丢弃
-    const stopDirected =
-      cmd.type === 'estop' ||
-      cmd.type === 'estopAll' ||
-      cmd.type === 'disable' ||
-      cmd.type === 'disableAll' ||
-      cmd.type === 'clearEstop' ||
-      cmd.type === 'clearEstopAll' ||
-      cmd.type === 'stopRobot';
-    if (!stopDirected) return;
-    pendingRef.current = pendingRef.current.filter(
-      (c) => c.type !== cmd.type || ('team' in c && 'team' in cmd && c.team !== cmd.team),
-    );
-    pendingRef.current.push(cmd);
-    if (pendingRef.current.length > 32) pendingRef.current.shift();
+    // 未连接（含重连窗口）：仅停向命令可缓冲补发；使能与安全放宽类（clearEstop / clearEstopAll / clearSingleStop）
+    // 严禁跨重连自动补发，避免重连后向新会话自动松闸或自启动
+    if (!isStopDirectedMultiDsCommand(cmd)) return;
+    pendingRef.current = enqueueDisconnectedMultiDsCommand(pendingRef.current, cmd, 32);
   }, []);
 
   return { connected, robots, hubSnapshot, send };
