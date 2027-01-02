@@ -21,43 +21,33 @@ function varintLen(n: number): number {
   return len;
 }
 
-function writeVarint(n: number, len: number): Uint8Array {
-  const buf = new Uint8Array(len);
+function writeVarintAt(buf: Uint8Array, off: number, n: number, len: number): number {
   let v = n;
   for (let i = 0; i < len; i++) {
-    buf[i] = v & 0xff;
+    buf[off + i] = v & 0xff;
     v = Math.floor(v / 256);
   }
-  return buf;
+  return off + len;
 }
 
 /** 一条 WPILOG 记录（控制或数据） */
 function record(entry: number, timestampUs: number, payload: Uint8Array): Uint8Array {
-  const entryLen = varintLen(entry);
-  const sizeLen = varintLen(payload.length);
-  // 时间戳按无符号变长写（μs 值域内 6 字节足够;readVarInt 两侧一致）
-  const tsLen = Math.min(Math.max(varintLen(timestampUs), 1), 8);
-  const headerFirst =
-    (entryLen - 1) | ((sizeLen - 1) << 2) | ((tsLen - 1) << 4);
-  const parts: Uint8Array[] = [
-    new Uint8Array([headerFirst]),
-    writeVarint(entry, entryLen),
-    writeVarint(payload.length, sizeLen),
-    writeVarint(timestampUs, tsLen),
-    payload,
-  ];
-  const total = parts.reduce((s, p) => s + p.length, 0);
-  const out = new Uint8Array(total);
-  let off = 0;
-  for (const p of parts) {
-    out.set(p, off);
-    off += p.length;
-  }
+  const eLen = varintLen(entry);
+  const sLen = varintLen(payload.length);
+  const tLen = Math.min(Math.max(varintLen(timestampUs), 1), 8);
+  const out = new Uint8Array(1 + eLen + sLen + tLen + payload.length);
+  out[0] = (eLen - 1) | ((sLen - 1) << 2) | ((tLen - 1) << 4);
+  let off = writeVarintAt(out, 1, entry, eLen);
+  off = writeVarintAt(out, off, payload.length, sLen);
+  off = writeVarintAt(out, off, timestampUs, tLen);
+  out.set(payload, off);
   return out;
 }
 
+const UTF8 = new TextEncoder();
+
 function encString(s: string): Uint8Array {
-  const bytes = new TextEncoder().encode(s);
+  const bytes = UTF8.encode(s);
   const out = new Uint8Array(4 + bytes.length);
   new DataView(out.buffer).setUint32(0, bytes.length, true);
   out.set(bytes, 4);
@@ -77,9 +67,9 @@ export class WpilogWriter {
   private nextId = 1;
 
   constructor(extraHeader = '') {
-    const extra = new TextEncoder().encode(extraHeader);
+    const extra = UTF8.encode(extraHeader);
     const header = new Uint8Array(12 + extra.length);
-    header.set(new TextEncoder().encode('WPILOG'), 0);
+    header.set(UTF8.encode('WPILOG'), 0);
     new DataView(header.buffer).setUint16(6, 0x0100, true);
     new DataView(header.buffer).setUint32(8, extra.length, true);
     header.set(extra, 12);
@@ -108,7 +98,7 @@ export class WpilogWriter {
    *  与 WPILib StructBufferUtil 同约定;AdvantageScope/wpilog-parser 按 'structschema' 识别） */
   addSchema(typeName: string, schema: string): number {
     const id = this.addEntry(`/.schema/${typeName}`, 'structschema');
-    this.chunks.push(record(id, 0, new TextEncoder().encode(schema)));
+    this.chunks.push(record(id, 0, UTF8.encode(schema)));
     return id;
   }
 
@@ -129,8 +119,10 @@ export class WpilogWriter {
     this.chunks.push(record(id, timestampUs, new Uint8Array([value ? 1 : 0])));
   }
 
+  /** 字符串数据记录（WPILOG v1.0 DataLog::AppendString：裸 UTF-8 字节，无 4 字节长度前缀；
+   *  记录头已携带 payload 长度，4 字节长度前缀仅用于 Start 控制记录中的拼接字段） */
   appendString(id: number, timestampUs: number, value: string): void {
-    this.chunks.push(record(id, timestampUs, encString(value)));
+    this.chunks.push(record(id, timestampUs, UTF8.encode(value)));
   }
 
   /** Pose2d 原生结构（x,y,rotationRad 三个 double;Translation2d/Rotation2d schema 见调用侧） */

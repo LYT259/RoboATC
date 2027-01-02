@@ -8,19 +8,20 @@
  *  - 动态巡边路径（虚线/实线）+ 巡边完成进度高亮（0.024 / 0.028 m）
  *  - 冲突预测点告警光环与双车连线（0.033 / 0.036 m）
  *  - 处于 yield_hold / single_stop_locked / estop_locked 的机器人 3D 状态光环（0.040 / 0.043 m）
- *  - 机器人 = Swerve 占位底盘 + 炮塔组件跟随 + 轨迹尾巴（0.020 m）
+ *  - 机器人 = 按真实含保险杠外廓缩放的 Swerve 占位底盘 + turret/shooter/intake/arm 机构联动 + 轨迹尾巴（0.020 m）
  *
- * 坐标系：field-model 世界坐标（+x 右/+y 向观众/原点场地中心）→ three.js x→x、y→z。
+ * 坐标系：field-model 世界坐标（+x 右/+y 向观众/原点场地中心）→ three.js x→x、y→z；
+ * 机器人局部机构姿态遵循 WPILib / AdvantageScope Z-up 右手系（+x 前/+y 左/+z 上）→ three.js 局部（x→x、z→y、-y→z）。
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, useThree, useFrame } from '@react-three/fiber';
 import { OrbitControls as ThreeOrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import * as THREE from 'three';
 import {
   DEFAULT_FIELD_MAP,
   stageGeofence,
   DEFAULT_FOOTPRINT,
+  yawFromQuat,
   type FieldMap,
   type RobotFootprint,
 } from '@roboatc/field-model';
@@ -65,7 +66,7 @@ export interface Robot3DData {
   yieldMode?: RobotYieldMode | null;
   /** 可选：显式指定 3D 状态光环类型（高优先级） */
   statusHalo?: Robot3DStatusHaloKind | null;
-  /** 可选：含保险杠真实外廓尺寸（米），用于按精确外接圆绘制状态光环 */
+  /** 可选：含保险杠真实外廓尺寸（米），用于按精确底盘与外接圆绘制机身与状态光环 */
   footprint?: RobotFootprint;
 }
 
@@ -74,7 +75,7 @@ export type CameraPreset = 'overview' | 'side' | 'follow';
 export interface Stage3DProps {
   robots: Robot3DData[];
   map?: FieldMap;
-  /** 各机组件姿态（mech 遥测;炮塔跟随渲染） */
+  /** 各机组件姿态（mech 遥测;turret/shooter/intake/arm 联动渲染） */
   componentPoses?: Map<number, MechComponentPose[]>;
   cameraPreset?: CameraPreset;
   /** 跟踪机位的目标机器人（cameraPreset='follow' 时生效） */
@@ -97,26 +98,53 @@ const ROBOT_COLORS = ['#ff7b72', '#ffa657', '#f2cc60', '#7ee787', '#79c0ff', '#d
 const ROBOT_COLORS_LIGHT = ['#c9372c', '#a05e14', '#8f7500', '#1c7a33', '#1059b8', '#6b3fc4'] as const;
 
 /**
- * .glb 模型管线（ADR-0006 Phase 3）：占位模型 public/models/robot-placeholder.glb
- * （scripts/gen-robot-glb.mjs 生成）;真机 CAD→Blender 产物按同名替换即可。
- * 材质命名约定：RobotBody = 运行时按机器人色着色的锚点。加载失败回退几何盒。
+ * WPILib / AdvantageScope Z-up 四元数 → 绕竖轴偏航角（弧度，逆时针为正）。
+ * 复用 `@roboatc/field-model` 的 `yawFromQuat` 约定：对 `quatFromYawZ(θ)` 精确还原 `θ`，
+ * 修正旧版 `yawFromQuatY` 在 Z-up 四元数下分子恒为 0 导致炮塔不转的缺陷。
  */
-const MODEL_URL = '/models/robot-placeholder.glb';
-let modelPromise: Promise<THREE.Group> | null = null;
-function loadRobotModel(): Promise<THREE.Group> {
-  if (!modelPromise) {
-    modelPromise = new Promise((resolve, reject) => {
-      new GLTFLoader().load(MODEL_URL, (gltf) => resolve(gltf.scene), undefined, reject);
-    });
-    modelPromise.catch(() => { modelPromise = null; }); // 失败可重试
+export function yawFromQuatZ(c: Pick<MechComponentPose, 'qx' | 'qy' | 'qz' | 'qw'>): number {
+  const { qx, qy, qz, qw } = c;
+  if (!Number.isFinite(qx) || !Number.isFinite(qy) || !Number.isFinite(qz) || !Number.isFinite(qw)) {
+    return 0;
   }
-  return modelPromise;
+  const norm = Math.hypot(qx, qy, qz, qw);
+  if (norm < 1e-9) return 0;
+  return yawFromQuat(qx / norm, qy / norm, qz / norm, qw / norm);
 }
-void loadRobotModel;
 
 /**
- * FRC SDS Swerve MK5 式底盘占位模型（§10.12 v1.12 用户指令）。
- * 结构:框架(底盘梁) + 4 个 swerve 模块(各含转向圆柱+驱动轮) + 上层板 + 区分色。
+ * 将 WPILib / AdvantageScope Z-up 右手系（+x 前/+y 左/+z 上）四元数精确映射至
+ * Three.js 局部右手系（+X=x, +Y=z, +Z=-y，行列式 +1 的正交基变换）：
+ * `(qx, qy, qz, qw) -> (qx, qz, -qy, qw)`（归一化并容错非有限值）。
+ */
+export function wpilibQuatToThreeQuat(
+  c: Pick<MechComponentPose, 'qx' | 'qy' | 'qz' | 'qw'>,
+): [number, number, number, number] {
+  const { qx, qy, qz, qw } = c;
+  if (!Number.isFinite(qx) || !Number.isFinite(qy) || !Number.isFinite(qz) || !Number.isFinite(qw)) {
+    return [0, 0, 0, 1];
+  }
+  const norm = Math.hypot(qx, qy, qz, qw);
+  if (norm < 1e-9) return [0, 0, 0, 1];
+  return [qx / norm, qz / norm, -qy / norm, qw / norm];
+}
+
+/** 解析机器人真实含保险杠外廓尺寸（米），无效或缺失时安全回退 DEFAULT_FOOTPRINT */
+export function resolveRobotDimensions(footprint?: RobotFootprint | null): { lengthM: number; widthM: number } {
+  const lengthM =
+    footprint && Number.isFinite(footprint.lengthM) && footprint.lengthM >= 0.25 && footprint.lengthM <= 3.0
+      ? footprint.lengthM
+      : DEFAULT_FOOTPRINT.lengthM;
+  const widthM =
+    footprint && Number.isFinite(footprint.widthM) && footprint.widthM >= 0.25 && footprint.widthM <= 3.0
+      ? footprint.widthM
+      : DEFAULT_FOOTPRINT.widthM;
+  return { lengthM, widthM };
+}
+
+/**
+ * FRC SDS Swerve MK5 式底盘占位模型（按真实外廓缩放）+ 4 组机构占位网格联动。
+ * 结构:框架(底盘梁) + 4 个 swerve 模块 + 上层板 + 保险杠色带 + turret / shooter / intake / arm。
  */
 function RobotBox({ data, comps, color }: {
   data: Robot3DData;
@@ -126,27 +154,105 @@ function RobotBox({ data, comps, color }: {
   color?: string;
 }): JSX.Element {
   const rotY = -data.headingRad;
+  const { lengthM: L, widthM: W } = resolveRobotDimensions(data.footprint);
+  const fw = W / 2;
+  const fl = L / 2;
+  const wheelR = 0.055;
+  const swerveX = Math.max(0.06, fl - 0.12);
+  const swerveZ = Math.max(0.06, fw - 0.10);
 
-  // 炮塔组件(componentPoses)
+  // 机构组件姿态（componentPoses: turret / shooter / intake / arm）
   const turret = comps?.find((c) => c.name === 'turret');
+  const shooter = comps?.find((c) => c.name === 'shooter');
+  const intake = comps?.find((c) => c.name === 'intake');
+  const arm = comps?.find((c) => c.name === 'arm');
+
   const turretNode = turret ? (
-    <group position={[turret.xM, turret.zM, -turret.yM]} rotation={[0, yawFromQuatY(turret), 0]}>
-      <mesh position={[0, 0.12, 0]}>
-        <cylinderGeometry args={[0.06, 0.08, 0.20, 8]} />
-        <meshStandardMaterial color="#888888" />
+    <group
+      name="mech-turret"
+      position={[turret.xM, turret.zM, -turret.yM]}
+      rotation={[0, yawFromQuatZ(turret), 0]}
+    >
+      <mesh position={[0, 0.08, 0]}>
+        <cylinderGeometry args={[0.065, 0.085, 0.16, 12]} />
+        <meshStandardMaterial color="#8a8a90" metalness={0.35} roughness={0.5} />
       </mesh>
-      <mesh position={[0.14, 0.18, 0]} rotation={[0, 0, -Math.PI / 2]}>
-        <cylinderGeometry args={[0.03, 0.03, 0.28, 8]} />
-        <meshStandardMaterial color="#999999" />
+      <mesh position={[0.13, 0.13, 0]} rotation={[0, 0, -Math.PI / 2]}>
+        <cylinderGeometry args={[0.028, 0.028, 0.26, 10]} />
+        <meshStandardMaterial color="#b0b0b6" metalness={0.45} roughness={0.4} />
+      </mesh>
+      <mesh position={[0.16, 0.17, 0]}>
+        <boxGeometry args={[0.10, 0.02, 0.035]} />
+        <meshStandardMaterial color={color ?? '#79c0ff'} roughness={0.45} />
       </mesh>
     </group>
   ) : null;
 
-  const L = 0.9;  // 底盘长
-  const W = 0.8;  // 底盘宽
-  const fw = W / 2;
-  const fl = L / 2;
-  const wheelR = 0.055;
+  const shooterNode = shooter ? (
+    <group
+      name="mech-shooter"
+      position={[shooter.xM, shooter.zM, -shooter.yM]}
+      quaternion={wpilibQuatToThreeQuat(shooter)}
+    >
+      {/* 发射机构壳体 + 仰角导轨 + 双飞轮占位 */}
+      <mesh position={[0.06, 0, 0]}>
+        <boxGeometry args={[0.24, 0.08, 0.16]} />
+        <meshStandardMaterial color="#686870" metalness={0.5} roughness={0.4} />
+      </mesh>
+      <mesh position={[0.16, 0.02, 0]}>
+        <boxGeometry args={[0.12, 0.03, 0.11]} />
+        <meshStandardMaterial color={color ?? '#ffa657'} roughness={0.45} />
+      </mesh>
+      {([-0.065, 0.065] as const).map((zOff, i) => (
+        <mesh key={`fw-${i}`} position={[0.08, 0.01, zOff]} rotation={[Math.PI / 2, 0, 0]}>
+          <cylinderGeometry args={[0.042, 0.042, 0.024, 12]} />
+          <meshStandardMaterial color="#3c3c42" metalness={0.6} roughness={0.35} />
+        </mesh>
+      ))}
+    </group>
+  ) : null;
+
+  const intakeNode = intake ? (
+    <group
+      name="mech-intake"
+      position={[intake.xM, intake.zM, -intake.yM]}
+      quaternion={wpilibQuatToThreeQuat(intake)}
+    >
+      {/* 吸球展开双侧臂 + 横向滚筒 */}
+      {([-W * 0.30, W * 0.30] as const).map((zOff, i) => (
+        <mesh key={`intake-arm-${i}`} position={[0.09, 0, zOff]}>
+          <boxGeometry args={[0.22, 0.03, 0.026]} />
+          <meshStandardMaterial color="#7a7a82" metalness={0.45} roughness={0.5} />
+        </mesh>
+      ))}
+      <mesh position={[0.18, 0, 0]} rotation={[Math.PI / 2, 0, 0]}>
+        <cylinderGeometry args={[0.034, 0.034, W * 0.64, 12]} />
+        <meshStandardMaterial color={color ?? '#7ee787'} roughness={0.55} />
+      </mesh>
+    </group>
+  ) : null;
+
+  const armNode = arm ? (
+    <group
+      name="mech-arm"
+      position={[arm.xM, arm.zM, -arm.yM]}
+      quaternion={wpilibQuatToThreeQuat(arm)}
+    >
+      {/* 机械臂肩关节 + 主臂杆 + 末端执行器占位 */}
+      <mesh rotation={[Math.PI / 2, 0, 0]}>
+        <cylinderGeometry args={[0.042, 0.042, 0.09, 10]} />
+        <meshStandardMaterial color="#5c5c64" metalness={0.5} roughness={0.45} />
+      </mesh>
+      <mesh position={[0.21, 0, 0]}>
+        <boxGeometry args={[0.42, 0.044, 0.044]} />
+        <meshStandardMaterial color="#a4a4ac" metalness={0.45} roughness={0.4} />
+      </mesh>
+      <mesh position={[0.42, 0, 0]}>
+        <boxGeometry args={[0.075, 0.068, 0.09]} />
+        <meshStandardMaterial color={color ?? '#d2a8ff'} roughness={0.45} />
+      </mesh>
+    </group>
+  ) : null;
 
   return (
     <group position={[data.xM, 0, data.yM]} rotation={[0, rotY, 0]}>
@@ -155,26 +261,26 @@ function RobotBox({ data, comps, color }: {
         <boxGeometry args={[L * 0.85, 0.02, W * 0.85]} />
         <meshStandardMaterial color={color ?? '#7a7a7a'} roughness={0.5} metalness={0.3} />
       </mesh>
-      {/* 保险杠色带（上层板四周薄沿——远距离可辨识的"机器人轮廓"） */}
+      {/* 保险杠色带（上层板四周薄沿——按真实 footprint 长度与宽度缩放） */}
       <mesh position={[0, 0.105, 0]}>
         <boxGeometry args={[L * 0.98, 0.045, W * 0.98]} />
         <meshStandardMaterial color={color ?? '#7a7a7a'} roughness={0.6} />
       </mesh>
-      {/* 底盘框架梁（4 根纵梁 + 2 根横梁,暴露式结构） */}
-      {[fw * 0.7, -fw * 0.7].map((y, i) => (
-        <mesh key={`rail-${i}`} position={[0, 0.05, y]}>
+      {/* 底盘框架梁（2 根纵梁 + 2 根横梁,暴露式结构） */}
+      {[fw * 0.7, -fw * 0.7].map((zOff, i) => (
+        <mesh key={`rail-${i}`} position={[0, 0.05, zOff]}>
           <boxGeometry args={[L, 0.03, 0.04]} />
           <meshStandardMaterial color="#6a6a6a" metalness={0.5} roughness={0.5} />
         </mesh>
       ))}
-      {[fl * 0.6, -fl * 0.6].map((x, i) => (
-        <mesh key={`cross-${i}`} position={[x, 0.05, 0]}>
+      {[fl * 0.6, -fl * 0.6].map((xOff, i) => (
+        <mesh key={`cross-${i}`} position={[xOff, 0.05, 0]}>
           <boxGeometry args={[0.04, 0.03, W * 0.7]} />
           <meshStandardMaterial color="#6a6a6a" metalness={0.5} roughness={0.5} />
         </mesh>
       ))}
       {/* 4 个 Swerve 模块（角上;各含转向圆柱 + 驱动轮） */}
-      {([[fl - 0.12, fw - 0.10], [fl - 0.12, -fw + 0.10], [-fl + 0.12, fw - 0.10], [-fl + 0.12, -fw + 0.10]] as Array<[number, number]>).map(([mx, mz], i) => (
+      {([[swerveX, swerveZ], [swerveX, -swerveZ], [-swerveX, swerveZ], [-swerveX, -swerveZ]] as Array<[number, number]>).map(([mx, mz], i) => (
         <group key={`swerve-${i}`} position={[mx, 0, mz]}>
           {/* 模块转向体 */}
           <mesh position={[0, 0.04, 0]}>
@@ -189,13 +295,11 @@ function RobotBox({ data, comps, color }: {
         </group>
       ))}
       {turretNode}
+      {shooterNode}
+      {intakeNode}
+      {armNode}
     </group>
   );
-}
-
-/** 四元数（仅绕 Y 的 yaw 分量）→ 绕 Y 角 */
-function yawFromQuatY(c: MechComponentPose): number {
-  return -Math.atan2(2 * (c.qw * c.qy + c.qx * c.qz), 1 - 2 * (c.qy * c.qy + c.qz * c.qz));
 }
 
 function TrailLine({ points, color }: { points: Array<{ x: number; y: number }>; color: string }): JSX.Element | null {
@@ -751,9 +855,143 @@ function TagMarker({ x, y, id, dark: darkTag = true }: { x: number; y: number; i
   );
 }
 
-/** 相机装配:预设/follow 时把相机位置与朝向向目标收敛（用户可随时拖走——OrbitControls 优先） */
-function OrbitControls({ targetRef }: { targetRef: React.MutableRefObject<THREE.Vector3> }): null {
+/** 相机过渡状态（一次性预设过渡 + 用户拖拽让权，彻底消除 OrbitControls 弹回） */
+export interface CameraTransitionState {
+  /** 是否正处于一次性预设过渡动画中（仅在切换预设时置 true；收敛或用户拖拽即置 false） */
+  transitionActive: boolean;
+  /** 用户当前是否正在拖动/缩放/平移 OrbitControls */
+  userDragging: boolean;
+  /** 预设目标相机位置 */
+  desiredPos: [number, number, number];
+  /** 预设目标观察点 */
+  desiredTarget: [number, number, number];
+  /** 跟踪模式下相对目标机器人的视角偏移（用户拖动后自动记忆新视角偏移） */
+  followOffset: [number, number, number];
+}
+
+export const DEFAULT_FOLLOW_OFFSET: [number, number, number] = [2.5, 2.8, 2.5];
+const CAMERA_CONVERGE_EPS = 0.02;
+
+/** 纯状态步进函数（供 CameraRig 与单测共用）：一次性收敛预设并严格在用户介入时让权 */
+export function stepCameraTransition(
+  state: CameraTransitionState,
+  camPos: [number, number, number],
+  targetPos: [number, number, number],
+  preset: CameraPreset,
+  followTargetPos: [number, number, number] | null,
+  alpha = 0.12,
+): {
+  nextCamPos: [number, number, number];
+  nextTargetPos: [number, number, number];
+  moved: boolean;
+} {
+  if (state.userDragging) {
+    return { nextCamPos: camPos, nextTargetPos: targetPos, moved: false };
+  }
+
+  if (preset === 'follow' && followTargetPos) {
+    const goalTarget: [number, number, number] = [
+      followTargetPos[0],
+      followTargetPos[1],
+      followTargetPos[2],
+    ];
+    const goalCam: [number, number, number] = [
+      followTargetPos[0] + state.followOffset[0],
+      followTargetPos[1] + state.followOffset[1],
+      followTargetPos[2] + state.followOffset[2],
+    ];
+    const nextCamPos: [number, number, number] = [
+      camPos[0] + (goalCam[0] - camPos[0]) * alpha,
+      camPos[1] + (goalCam[1] - camPos[1]) * alpha,
+      camPos[2] + (goalCam[2] - camPos[2]) * alpha,
+    ];
+    const nextTargetPos: [number, number, number] = [
+      targetPos[0] + (goalTarget[0] - targetPos[0]) * alpha,
+      targetPos[1] + (goalTarget[1] - targetPos[1]) * alpha,
+      targetPos[2] + (goalTarget[2] - targetPos[2]) * alpha,
+    ];
+    return { nextCamPos, nextTargetPos, moved: true };
+  }
+
+  if (!state.transitionActive) {
+    return { nextCamPos: camPos, nextTargetPos: targetPos, moved: false };
+  }
+
+  const nextCamPos: [number, number, number] = [
+    camPos[0] + (state.desiredPos[0] - camPos[0]) * alpha,
+    camPos[1] + (state.desiredPos[1] - camPos[1]) * alpha,
+    camPos[2] + (state.desiredPos[2] - camPos[2]) * alpha,
+  ];
+  const nextTargetPos: [number, number, number] = [
+    targetPos[0] + (state.desiredTarget[0] - targetPos[0]) * alpha,
+    targetPos[1] + (state.desiredTarget[1] - targetPos[1]) * alpha,
+    targetPos[2] + (state.desiredTarget[2] - targetPos[2]) * alpha,
+  ];
+
+  const camDist = Math.hypot(
+    state.desiredPos[0] - nextCamPos[0],
+    state.desiredPos[1] - nextCamPos[1],
+    state.desiredPos[2] - nextCamPos[2],
+  );
+  const tgtDist = Math.hypot(
+    state.desiredTarget[0] - nextTargetPos[0],
+    state.desiredTarget[1] - nextTargetPos[1],
+    state.desiredTarget[2] - nextTargetPos[2],
+  );
+
+  if (camDist < CAMERA_CONVERGE_EPS && tgtDist < CAMERA_CONVERGE_EPS) {
+    state.transitionActive = false;
+    return {
+      nextCamPos: [...state.desiredPos],
+      nextTargetPos: [...state.desiredTarget],
+      moved: true,
+    };
+  }
+  return { nextCamPos, nextTargetPos, moved: true };
+}
+
+/** 用户开始操作 OrbitControls 时立即中止预设过渡并交出控制权 */
+export function onUserCameraDragStart(state: CameraTransitionState): void {
+  state.transitionActive = false;
+  state.userDragging = true;
+}
+
+/** 用户结束操作 OrbitControls 时记录自定义视角偏移（跟踪模式下延续用户视角） */
+export function onUserCameraDragEnd(
+  state: CameraTransitionState,
+  camPos: [number, number, number],
+  targetPos: [number, number, number],
+  preset: CameraPreset,
+): void {
+  state.userDragging = false;
+  if (preset === 'follow') {
+    state.followOffset = [
+      camPos[0] - targetPos[0],
+      camPos[1] - targetPos[1],
+      camPos[2] - targetPos[2],
+    ];
+  }
+}
+
+/**
+ * 相机装配（OrbitControls + 一次性预设过渡）：
+ *  - 切换俯瞰/侧幕时平滑过渡一次，收敛后停止接管；
+ *  - 用户开始拖拽/缩放/平移即刻让权（`transitionActive = false`），绝不弹回；
+ *  - 跟踪模式下支持用户自由调整跟随角度与距离，松手后按新偏移继续平滑跟踪目标机。
+ */
+function CameraRig({
+  camStateRef,
+  preset,
+  followTargetPos,
+}: {
+  camStateRef: React.MutableRefObject<CameraTransitionState>;
+  preset: CameraPreset;
+  followTargetPos: [number, number, number] | null;
+}): null {
   const { camera, gl } = useThree();
+  const presetRef = useRef<CameraPreset>(preset);
+  presetRef.current = preset;
+
   const controls = useMemo(() => {
     const c = new ThreeOrbitControls(camera, gl.domElement);
     c.maxPolarAngle = Math.PI / 2.1;
@@ -765,43 +1003,52 @@ function OrbitControls({ targetRef }: { targetRef: React.MutableRefObject<THREE.
   }, [camera, gl]);
 
   useEffect(() => {
+    const handleStart = (): void => {
+      onUserCameraDragStart(camStateRef.current);
+    };
+    const handleChange = (): void => {
+      if (camStateRef.current.userDragging && presetRef.current === 'follow') {
+        camStateRef.current.followOffset = [
+          camera.position.x - controls.target.x,
+          camera.position.y - controls.target.y,
+          camera.position.z - controls.target.z,
+        ];
+      }
+    };
+    const handleEnd = (): void => {
+      onUserCameraDragEnd(
+        camStateRef.current,
+        [camera.position.x, camera.position.y, camera.position.z],
+        [controls.target.x, controls.target.y, controls.target.z],
+        presetRef.current,
+      );
+    };
+    controls.addEventListener('start', handleStart);
+    controls.addEventListener('change', handleChange);
+    controls.addEventListener('end', handleEnd);
     return () => {
+      controls.removeEventListener('start', handleStart);
+      controls.removeEventListener('change', handleChange);
+      controls.removeEventListener('end', handleEnd);
       controls.dispose();
     };
-  }, [controls]);
+  }, [camera, controls, camStateRef]);
 
   useFrame(() => {
-    controls.target.lerp(targetRef.current, 0.12);
-    controls.update();
-  });
-  return null;
-}
-
-function CameraRig({
-  targetRef,
-  camPosRef,
-  preset,
-  followPosRef,
-  followTargetPos,
-}: {
-  targetRef: React.MutableRefObject<THREE.Vector3>;
-  camPosRef: React.MutableRefObject<[number, number, number]>;
-  preset: CameraPreset;
-  followPosRef: React.MutableRefObject<THREE.Vector3>;
-  followTargetPos: [number, number, number] | null;
-}): null {
-  const { camera } = useThree();
-  const desiredVecRef = useRef(new THREE.Vector3());
-  useFrame(() => {
-    if (preset === 'follow' && followTargetPos) {
-      followPosRef.current.set(followTargetPos[0], followTargetPos[1], followTargetPos[2]);
-      targetRef.current.copy(followPosRef.current);
-      desiredVecRef.current.set(followPosRef.current.x + 2.5, 2.8, followPosRef.current.z + 2.5);
-      camera.position.lerp(desiredVecRef.current, 0.06);
-    } else {
-      desiredVecRef.current.set(camPosRef.current[0], camPosRef.current[1], camPosRef.current[2]);
-      camera.position.lerp(desiredVecRef.current, 0.06);
+    const st = camStateRef.current;
+    const step = stepCameraTransition(
+      st,
+      [camera.position.x, camera.position.y, camera.position.z],
+      [controls.target.x, controls.target.y, controls.target.z],
+      preset,
+      followTargetPos,
+      preset === 'follow' ? 0.08 : 0.12,
+    );
+    if (step.moved) {
+      camera.position.set(step.nextCamPos[0], step.nextCamPos[1], step.nextCamPos[2]);
+      controls.target.set(step.nextTargetPos[0], step.nextTargetPos[1], step.nextTargetPos[2]);
     }
+    controls.update();
   });
   return null;
 }
@@ -823,38 +1070,47 @@ export function Stage3D({
   const fence = map.geofence ?? stageGeofence(map.sizeM, DEFAULT_FOOTPRINT);
   const resolvedStageZones = stageZones === undefined ? (map.stageZones ?? null) : stageZones;
 
-  // 相机预设:俯瞰（中心上方）/侧幕（观众侧低角）/跟踪（目标机器人上方,每帧收敛）
-  const targetRef = useRef(new THREE.Vector3(0, 0, 0));
-  const camPosRef = useRef<[number, number, number]>([0, Math.max(12, d * 1.4), d * 0.9]);
-  const followPosRef = useRef(new THREE.Vector3());
+  // 相机预设:俯瞰（中心上方）/侧幕（观众侧低角）/跟踪（目标机器人上方）
+  const initialPos: [number, number, number] = [0, Math.max(12, d * 1.4), d * 0.9];
+  const camStateRef = useRef<CameraTransitionState>({
+    transitionActive: false,
+    userDragging: false,
+    desiredPos: initialPos,
+    desiredTarget: [0, 0, 0],
+    followOffset: [...DEFAULT_FOLLOW_OFFSET],
+  });
+  const firstPresetMountRef = useRef(true);
   const followTarget = followRobot != null ? robots.find((r) => r.robot === followRobot) : undefined;
 
   useEffect(() => {
+    const st = camStateRef.current;
     if (cameraPreset === 'overview') {
-      targetRef.current.set(0, 0, 0);
-      camPosRef.current = [0, Math.max(12, d * 1.4), d * 0.9];
+      st.desiredTarget = [0, 0, 0];
+      st.desiredPos = [0, Math.max(12, d * 1.4), d * 0.9];
+      st.transitionActive = !firstPresetMountRef.current;
     } else if (cameraPreset === 'side') {
-      targetRef.current.set(0, 0, 0);
-      camPosRef.current = [-w * 0.85, 2.2, 0]; // 左侧幕机位（面向 +x）
+      st.desiredTarget = [0, 0, 0];
+      st.desiredPos = [-w * 0.85, 2.2, 0]; // 左侧幕机位（面向 +x）
+      st.transitionActive = true;
+    } else if (cameraPreset === 'follow') {
+      st.followOffset = [...DEFAULT_FOLLOW_OFFSET];
+      st.transitionActive = false;
     }
-    // follow 的 target 每帧由 Rig 更新
-  }, [cameraPreset, w, d]);
+    firstPresetMountRef.current = false;
+  }, [cameraPreset, followRobot, w, d]);
 
   return (
     <div className="stage3d-wrap">
       <Canvas
-        camera={{ position: [0, Math.max(12, d * 1.4), d * 0.9], fov: 50, near: 0.1, far: 200 }}
+        camera={{ position: initialPos, fov: 50, near: 0.1, far: 200 }}
         shadows
         className="stage3d"
       >
         <CameraRig
-          targetRef={targetRef}
-          camPosRef={camPosRef}
+          camStateRef={camStateRef}
           preset={cameraPreset}
-          followPosRef={followPosRef}
           followTargetPos={followTarget ? [followTarget.xM, 0, followTarget.yM] : null}
         />
-        <OrbitControls targetRef={targetRef} />
         <ambientLight intensity={0.6} />
         <directionalLight position={[5, 15, 5]} castShadow intensity={0.8} />
         {/* 场地地板（FieldMap 尺寸/底图;ADR-0008） */}

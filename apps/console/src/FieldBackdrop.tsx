@@ -42,21 +42,61 @@ export function FieldBackdrop({ map }: { map: FieldMap }): JSX.Element | null {
   );
 }
 
-/** 方格纸网格（§3c 2026-08-27;2026-08-30 进 2D 演出视图+英寸单位）：格距 1m/1ft/1in,
- *  主线每 5 格(英寸 = 每 12 格即 1ft,避免刻度海) + 边缘刻度 + 角标注。
- *  纯展示层（pointer-events:none）不挡航点/拖柄。 */
-export function FieldGrid({ w, d, unit }: { w: number; d: number; unit: UnitPref }): JSX.Element {
+export interface FieldGridProps {
+  w: number;
+  d: number;
+  unit: UnitPref;
+  /** 可选网格比例尺文案（默认中性格式如 `1 grid = 1 m`，供上层按语言传入 `S.*`） */
+  gridScaleLabel?: string;
+}
+
+export interface FieldGridLayout {
+  vLines: Array<{ x: number; major: boolean; n: number }>;
+  hLines: Array<{ y: number; major: boolean; n: number }>;
+  bottomTicks: Array<{ n: number; x: number; y: number; text: string }>;
+  leftTicks: Array<{ n: number; x: number; y: number; text: string }>;
+  scaleNote: { x: number; y: number; text: string };
+}
+
+function gridAxis(half: number, stepM: number, majorEvery: number): Array<{ v: number; major: boolean; n: number }> {
+  const out: Array<{ v: number; major: boolean; n: number }> = [];
+  for (let v = Math.ceil(-half / stepM) * stepM, n = Math.round(v / stepM); v <= half + 1e-9; v += stepM, n++) {
+    out.push({ v, major: n % majorEvery === 0, n });
+  }
+  return out;
+}
+
+/** 计算网格线、边缘主刻度与比例尺角注的世界坐标布局（比例尺位于右上外缘，与底边主刻度零重叠） */
+export function computeFieldGridLayout(
+  w: number,
+  d: number,
+  unit: UnitPref,
+  gridScaleLabel?: string,
+): FieldGridLayout {
   const { stepM, label } = gridStep(unit);
   const majorEvery = unit === 'in' ? 12 : 5;
   const tick = (n: number): string => (unit === 'ft' ? `${n}′` : unit === 'in' ? `${n}″` : `${n}m`);
-  const vLines: Array<{ x: number; major: boolean; n: number }> = [];
-  const hLines: Array<{ y: number; major: boolean; n: number }> = [];
-  for (let x = Math.ceil(-w / 2 / stepM) * stepM, n = Math.round(x / stepM); x <= w / 2 + 1e-9; x += stepM, n++) {
-    vLines.push({ x, major: n % majorEvery === 0, n });
-  }
-  for (let y = Math.ceil(-d / 2 / stepM) * stepM, n = Math.round(y / stepM); y <= d / 2 + 1e-9; y += stepM, n++) {
-    hLines.push({ y, major: n % majorEvery === 0, n });
-  }
+  const vLines = gridAxis(w / 2, stepM, majorEvery).map(({ v, major, n }) => ({ x: v, major, n }));
+  const hLines = gridAxis(d / 2, stepM, majorEvery).map(({ v, major, n }) => ({ y: v, major, n }));
+  return {
+    vLines,
+    hLines,
+    bottomTicks: vLines.filter((l) => l.major && l.n !== 0).map((l) => ({ n: l.n, x: l.x, y: d / 2 + 0.38, text: tick(l.n) })),
+    leftTicks: hLines.filter((l) => l.major && l.n !== 0).map((l) => ({ n: l.n, x: -w / 2 - 0.12, y: -l.y + 0.08, text: tick(l.n) })),
+    scaleNote: { x: w / 2 - 0.1, y: -d / 2 - 0.22, text: gridScaleLabel ?? `1 grid = ${label}` },
+  };
+}
+
+/** 方格纸网格（§3c 2026-08-27;2026-08-30 进 2D 演出视图+英寸单位）：格距 1m/1ft/1in,
+ *  主线每 5 格(英寸 = 每 12 格即 1ft,避免刻度海) + 边缘刻度 + 右上外缘比例尺角注。
+ *  纯展示层（pointer-events:none）不挡航点/拖柄。 */
+export function FieldGrid({ w, d, unit, gridScaleLabel }: FieldGridProps): JSX.Element {
+  const { vLines, hLines, bottomTicks, leftTicks, scaleNote } = computeFieldGridLayout(
+    w,
+    d,
+    unit,
+    gridScaleLabel,
+  );
   return (
     <g className="field-grid" aria-hidden="true">
       {hLines.map((l) => (
@@ -66,19 +106,19 @@ export function FieldGrid({ w, d, unit }: { w: number; d: number; unit: UnitPref
         <line key={`v${l.n}`} x1={l.x} y1={-d / 2} x2={l.x} y2={d / 2} className={l.major ? 'grid-major' : 'grid-minor'} />
       ))}
       {/* 底边刻度:每 majorEvery 格标一次 */}
-      {vLines.filter((l) => l.major && l.n !== 0).map((l) => (
-        <text key={`vt${l.n}`} x={l.x} y={d / 2 + 0.38} textAnchor="middle" className="grid-label">
-          {tick(l.n)}
+      {bottomTicks.map((t) => (
+        <text key={`vt${t.n}`} x={t.x} y={t.y} textAnchor="middle" className="grid-label">
+          {t.text}
         </text>
       ))}
-      {hLines.filter((l) => l.major && l.n !== 0).map((l) => (
-        <text key={`ht${l.n}`} x={-w / 2 - 0.12} y={-l.y + 0.08} textAnchor="end" className="grid-label">
-          {tick(l.n)}
+      {leftTicks.map((t) => (
+        <text key={`ht${t.n}`} x={t.x} y={t.y} textAnchor="end" className="grid-label">
+          {t.text}
         </text>
       ))}
-      {/* 角注:1 格 = 当前单位 */}
-      <text x={w / 2 - 0.1} y={d / 2 + 0.38} textAnchor="end" className="grid-note">
-        1 格 = {label}
+      {/* 右上外缘比例尺角注：与底边 5m 等主刻度零撞字，且无硬编码中文 */}
+      <text x={scaleNote.x} y={scaleNote.y} textAnchor="end" className="grid-note">
+        {scaleNote.text}
       </text>
     </g>
   );
