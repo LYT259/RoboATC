@@ -1,427 +1,650 @@
 /**
  * usePathEditor —— 多机路径编辑器状态（Phase 3 第一块：编辑画布与数据模型闭环）。
  *
- * 编辑模型：
- *  - 选中机器人（一次编辑一台）;选中航点（可拖动/插入/删除）
- *  - 拖动航点 → 实时更新 field-model 路径;时间由相邻航点等比重分配（简化时间模型,
- *    手动时间轴微调属后续）
- *  - 命名航点间的直线段是轨迹的**编辑视图**;机器人实际轨迹生成（PathPlanner 平滑）
- *    属 Phase 3 后续——编辑器先保证几何正确与碰撞检测
- *
- * 持久化：JSON 下载/加载（Show 格式 = field-model 的 Show,单一来源）。
+ * - 拖拽期间 300ms debounce 持久化、100ms 节流碰撞检测；
+ * - 全部状态与撤销/重做历史由纯 `pathEditorReducer` 原子更新，StrictMode 下 100% 准确；
+ * - 支持可选真实含保险杠外廓 `footprintsByRobot`（向后兼容旧签名）；
+ * - 提供 `buildGoHomePaths(...)` 纯函数生成安全低速回位轨迹。
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import {
+  DEFAULT_FOOTPRINT,
   createDemoShow,
   createFormationShow,
   standbyFormation,
   distToObstacle,
   minObstacleClearanceM,
-  obbPathsCollide,
+  obbIntersects,
+  poseOnPathAt,
+  poseToOBB,
   smoothPath,
-  type StageObstacle,
   minSeparationM,
   SAFETY_MIN_SEPARATION_M,
   type FormationKind,
+  type RobotFootprint,
   type RobotShowPath,
   type Show,
+  type StageObstacle,
   type Waypoint,
+  type WaypointEvent,
 } from '@roboatc/field-model';
 import { simTopology, type RobotId } from '@roboatc/show-protocol';
+
+export type FootprintsLookup =
+  | ReadonlyMap<RobotId, RobotFootprint>
+  | Readonly<Record<number, RobotFootprint>>
+  | null
+  | undefined;
+
+export interface PathEditorOptions {
+  footprintsByRobot?: FootprintsLookup;
+}
 
 export interface EditorState {
   show: Show;
   selectedRobot: RobotId;
   selectedWaypoint: number | null;
-  /** 编辑过程中的最小间距违规（相邻对列表,实时碰撞检测） */
   violations: Array<{ a: RobotId; b: RobotId; minSepM: number }>;
-  /** 静态障碍（§9.3 舞台布景;碰撞检测联动） */
   obstacles: StageObstacle[];
-  /** 路径 vs 障碍的违规（距障碍 < 足迹外接圆半径） */
   obstacleViolations: Array<{ robot: RobotId; obstacle: string; clearanceM: number }>;
 }
 
 export interface PathEditor extends EditorState {
   selectRobot: (robot: RobotId) => void;
   selectWaypoint: (index: number | null) => void;
-  /** 画布拖动：把选中机器人的选中航点移到世界坐标（保留时间戳） */
   moveWaypoint: (xM: number, yM: number) => void;
-  /** 在段 t∈[0,1) 处插入航点（时间线性内插） */
   insertWaypoint: (afterIndex: number) => void;
   deleteWaypoint: (index: number) => void;
-  /** 时间轴编辑：直接设置航点的 tShowUs（调用方保证单调性钳制） */
   updateWaypointTime: (robot: RobotId, index: number, tShowUs: number) => void;
-  /** 停姿朝向编辑（首末航点的 headingRad——就位/结束停姿,机器人侧消费） */
   updateWaypointHeading: (robot: RobotId, index: number, headingRad: number) => void;
-  /** 航点事件设置（§9.2 到达触发:炮塔/停顿;null = 清除） */
-  setWaypointEvent: (robot: RobotId, index: number, event: import('@roboatc/field-model').WaypointEvent | null) => void;
-  /** 拖动结束（画布/时间轴 pointerup 调用——用于快照合并;连续拖动只记一次历史） */
+  setWaypointEvent: (robot: RobotId, index: number, event: WaypointEvent | null) => void;
   endDrag: () => void;
-  /** 撤销/重做（Show 快照历史,容量 50;拖动类操作合并为一次） */
   undo: () => void;
   redo: () => void;
   canUndo: boolean;
   canRedo: boolean;
-  /** 应用队形模板（整场替换;入撤销历史;durationS 缩放时长,默认 60） */
   applyFormation: (kind: FormationKind, durationS?: number) => void;
-  /** 平滑全部路径（Catmull-Rom 加密;锚点时刻不变,入撤销历史） */
   smoothAll: () => void;
-  /** 障碍操作（§9.3:放置=无碰撞处;移除=点击已有障碍） */
   toggleObstacle: (xM: number, yM: number) => void;
   loadDemo: () => void;
-  /** 机队增删联动:补新增机的待命车道、剔除移除机的路径(结构性变更,清撤销历史) */
   syncRobots: (teams: RobotId[]) => void;
-  /** 外部路径导入（§10.9）：替换或新增单机路径并入撤销历史 */
   importRobotPath: (path: RobotShowPath) => void;
   exportJson: () => string;
   loadJson: (json: string) => string | null;
 }
 
-const HISTORY_CAP = 50;
+export const HISTORY_CAP = 50;
+export const AUTOSAVE_KEY = 'roboatc.show.autosave';
+export const AUTOSAVE_DEBOUNCE_MS = 300;
+export const COLLISION_DRAG_THROTTLE_MS = 100;
 
-const AUTOSAVE_KEY = 'roboatc.show.autosave';
+export function resolveRobotFootprint(
+  robot: RobotId,
+  footprintsByRobot?: FootprintsLookup,
+): RobotFootprint {
+  if (!footprintsByRobot) return DEFAULT_FOOTPRINT;
+  const raw =
+    footprintsByRobot instanceof Map
+      ? footprintsByRobot.get(robot)
+      : (footprintsByRobot as Record<number, RobotFootprint>)[robot];
+  return raw && raw.lengthM > 0.1 && raw.widthM > 0.1 ? raw : DEFAULT_FOOTPRINT;
+}
 
-/** 空白初始 Show：每机静止在待命位（standbyFormation 单一来源,sim 出生位同源），
- *  起点=终点、无预绘路径;编排从插入航点、拖拽或队形库开始。 */
-function emptyShow(teams: RobotId[]): Show {
-  const DUR = 60_000_000;
+export function obbPathsCollideWithFootprints(
+  a: RobotShowPath,
+  b: RobotShowPath,
+  fpA: RobotFootprint = DEFAULT_FOOTPRINT,
+  fpB: RobotFootprint = DEFAULT_FOOTPRINT,
+  sampleIntervalS = 0.04,
+): boolean {
+  const t0 = Math.max(a.waypoints[0]?.tShowUs ?? 0, b.waypoints[0]?.tShowUs ?? 0);
+  const t1 = Math.max(
+    a.waypoints[a.waypoints.length - 1]?.tShowUs ?? 0,
+    b.waypoints[b.waypoints.length - 1]?.tShowUs ?? 0,
+  );
+  const stepUs = Math.max(10_000, Math.round(sampleIntervalS * 1e6));
+  const hitAt = (t: number): boolean => {
+    const pa = poseOnPathAt(a, t);
+    const pb = poseOnPathAt(b, t);
+    return Boolean(
+      pa && pb && obbIntersects(
+        poseToOBB(pa.x, pa.y, pa.heading, fpA.lengthM, fpA.widthM),
+        poseToOBB(pb.x, pb.y, pb.heading, fpB.lengthM, fpB.widthM),
+      ),
+    );
+  };
+  for (let t = t0; t <= t1; t += stepUs) {
+    if (hitAt(t)) return true;
+  }
+  return hitAt(t1);
+}
+
+export function computePathViolations(
+  show: Show,
+  footprintsByRobot?: FootprintsLookup,
+): Array<{ a: RobotId; b: RobotId; minSepM: number }> {
+  const out: Array<{ a: RobotId; b: RobotId; minSepM: number }> = [];
+  for (let i = 0; i < show.paths.length; i++) {
+    const pa = show.paths[i]!;
+    const fpA = resolveRobotFootprint(pa.robot, footprintsByRobot);
+    for (let j = i + 1; j < show.paths.length; j++) {
+      const pb = show.paths[j]!;
+      const fpB = resolveRobotFootprint(pb.robot, footprintsByRobot);
+      const sep = minSeparationM(pa, pb);
+      if (sep < SAFETY_MIN_SEPARATION_M || obbPathsCollideWithFootprints(pa, pb, fpA, fpB)) {
+        out.push({ a: pa.robot, b: pb.robot, minSepM: sep });
+      }
+    }
+  }
+  return out;
+}
+
+export function computeObstacleViolations(
+  show: Show,
+  obstacles: readonly StageObstacle[],
+  footprintsByRobot?: FootprintsLookup,
+): Array<{ robot: RobotId; obstacle: string; clearanceM: number }> {
+  if (obstacles.length === 0) return [];
+  const out: Array<{ robot: RobotId; obstacle: string; clearanceM: number }> = [];
+  for (const path of show.paths) {
+    const fp = resolveRobotFootprint(path.robot, footprintsByRobot);
+    const radius = Math.hypot(fp.lengthM, fp.widthM) / 2;
+    for (const ob of obstacles) {
+      const c = minObstacleClearanceM(path, ob);
+      if (c < radius) out.push({ robot: path.robot, obstacle: ob.label ?? ob.id, clearanceM: c });
+    }
+  }
+  return out;
+}
+
+export interface GoHomeRobotPose {
+  robot: RobotId;
+  xM: number;
+  yM: number;
+  headingRad: number;
+}
+
+export interface GoHomeOptions {
+  speedMps?: number;
+  turnRateRadPerS?: number;
+  minDurationS?: number;
+  syncArrival?: boolean;
+  geofence?: { widthM: number; depthM: number } | null;
+  obstacles?: readonly StageObstacle[];
+  footprintsByRobot?: FootprintsLookup;
+  arrivalToleranceM?: number;
+  headingToleranceRad?: number;
+  showId?: string;
+}
+
+export interface GoHomePlan {
+  show: Show;
+  safe: boolean;
+  durationS: number;
+  distancesByRobot: Map<RobotId, number>;
+  violations: Array<{ a: RobotId; b: RobotId; minSepM: number }>;
+  obstacleViolations: Array<{ robot: RobotId; obstacle: string; clearanceM: number }>;
+  geofenceViolations: Array<{ robot: RobotId; xM: number; yM: number }>;
+}
+
+const clampF = (v: number | undefined, fb: number, lo: number, hi: number): number =>
+  typeof v === 'number' && Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : fb;
+
+/** 基于目标 Show 起点与当前位姿生成低速安全回位轨迹（含双机/障碍/围栏 fail-closed 校验） */
+export function buildGoHomePaths(
+  targetShow: Show,
+  currentPoses:
+    | ReadonlyMap<RobotId, { xM: number; yM: number; headingRad: number }>
+    | readonly GoHomeRobotPose[],
+  options: GoHomeOptions = {},
+): GoHomePlan {
+  const speed = clampF(options.speedMps, 0.5, 0.1, 1.5);
+  const turnRate = clampF(options.turnRateRadPerS, 0.8, 0.2, 2.0);
+  const minDur = clampF(options.minDurationS, 2.0, 0.5, 60);
+  const sync = options.syncArrival ?? true;
+  const tolM = clampF(options.arrivalToleranceM, 0.05, 0, 1);
+  const tolRad = clampF(options.headingToleranceRad, 0.08, 0, Math.PI);
+
+  const poseMap = new Map<RobotId, { xM: number; yM: number; headingRad: number }>();
+  if (Array.isArray(currentPoses)) {
+    for (const p of currentPoses) {
+      if (Number.isFinite(p.xM) && Number.isFinite(p.yM) && Number.isFinite(p.headingRad)) {
+        poseMap.set(p.robot, { xM: p.xM, yM: p.yM, headingRad: p.headingRad });
+      }
+    }
+  } else {
+    for (const [r, p] of (currentPoses as ReadonlyMap<RobotId, { xM: number; yM: number; headingRad: number }>).entries()) {
+      if (Number.isFinite(p.xM) && Number.isFinite(p.yM) && Number.isFinite(p.headingRad)) {
+        poseMap.set(r, p);
+      }
+    }
+  }
+
+  const distancesByRobot = new Map<RobotId, number>();
+  const items = targetShow.paths.flatMap((path) => {
+    const h = path.waypoints[0];
+    if (!h) return [];
+    const cur = poseMap.get(path.robot) ?? h;
+    const distM = Math.hypot(h.xM - cur.xM, h.yM - cur.yM);
+    let dh = (h.headingRad - cur.headingRad) % (Math.PI * 2);
+    if (dh > Math.PI) dh -= Math.PI * 2;
+    if (dh < -Math.PI) dh += Math.PI * 2;
+    const atHome = distM <= tolM && Math.abs(dh) <= tolRad;
+    const travelS = atHome ? 0 : Math.max(minDur, distM / speed, Math.abs(dh) / turnRate);
+    distancesByRobot.set(path.robot, distM);
+    return [{ robot: path.robot, cur, home: h, travelS, atHome }];
+  });
+
+  const durUs = Math.round(items.reduce((m, e) => Math.max(m, e.travelS), minDur) * 1e6);
+  const paths: RobotShowPath[] = items.map(({ robot, cur, home, travelS, atHome }) => {
+    const w0: Waypoint = { xM: cur.xM, yM: cur.yM, headingRad: cur.headingRad, tShowUs: 0 };
+    if (atHome) {
+      return { robot, waypoints: [w0, { xM: home.xM, yM: home.yM, headingRad: home.headingRad, tShowUs: durUs }] };
+    }
+    const arriveUs = sync ? durUs : Math.min(durUs, Math.max(100_000, Math.round(travelS * 1e6)));
+    const wps: Waypoint[] = [w0, { xM: home.xM, yM: home.yM, headingRad: home.headingRad, tShowUs: arriveUs }];
+    if (!sync && arriveUs < durUs) {
+      wps.push({ xM: home.xM, yM: home.yM, headingRad: home.headingRad, tShowUs: durUs });
+    }
+    return { robot, waypoints: wps };
+  });
+
+  const show: Show = {
+    id: options.showId ?? 'go-home',
+    paths,
+    durationShowUs: durUs,
+    ...(targetShow.stageZones ? { stageZones: targetShow.stageZones } : {}),
+  };
+  const violations = computePathViolations(show, options.footprintsByRobot);
+  const obstacleViolations = options.obstacles?.length
+    ? computeObstacleViolations(show, options.obstacles, options.footprintsByRobot)
+    : [];
+  const geofenceViolations: Array<{ robot: RobotId; xM: number; yM: number }> = [];
+  const gf = options.geofence;
+  if (gf && gf.widthM > 0 && gf.depthM > 0) {
+    const hw = gf.widthM / 2 + 1e-6;
+    const hd = gf.depthM / 2 + 1e-6;
+    for (const p of paths) {
+      const bad = p.waypoints.find((w) => Math.abs(w.xM) > hw || Math.abs(w.yM) > hd);
+      if (bad) geofenceViolations.push({ robot: p.robot, xM: bad.xM, yM: bad.yM });
+    }
+  }
   return {
-    id: 'empty',
-    paths: standbyFormation(teams).map((s) => ({
-      robot: s.robot,
-      waypoints: [
-        { xM: s.xM, yM: s.yM, headingRad: s.headingRad, tShowUs: 0 },
-        { xM: s.xM, yM: s.yM, headingRad: s.headingRad, tShowUs: DUR },
-      ],
-    })),
-    durationShowUs: DUR,
+    show,
+    safe: violations.length === 0 && obstacleViolations.length === 0 && geofenceViolations.length === 0,
+    durationS: durUs / 1e6,
+    distancesByRobot,
+    violations,
+    obstacleViolations,
+    geofenceViolations,
   };
 }
 
-/** 恢复自动保存的编排（无/坏数据 → null,调用方退回空白） */
+function standbyPath(
+  s: { robot: RobotId; xM: number; yM: number; headingRad: number },
+  durUs: number,
+): RobotShowPath {
+  return {
+    robot: s.robot,
+    waypoints: [
+      { xM: s.xM, yM: s.yM, headingRad: s.headingRad, tShowUs: 0 },
+      { xM: s.xM, yM: s.yM, headingRad: s.headingRad, tShowUs: durUs },
+    ],
+  };
+}
+
+function emptyShow(teams: RobotId[]): Show {
+  const DUR = 60_000_000;
+  return { id: 'empty', paths: standbyFormation(teams).map((s) => standbyPath(s, DUR)), durationShowUs: DUR };
+}
+
 function loadAutosave(): Show | null {
   try {
-    const raw = localStorage.getItem(AUTOSAVE_KEY);
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(AUTOSAVE_KEY) : null;
     if (!raw) return null;
     const v = JSON.parse(raw) as Show;
     if (!Array.isArray(v.paths) || v.paths.length === 0) return null;
-    for (const p of v.paths) {
-      if (!Array.isArray(p.waypoints) || p.waypoints.length < 2) return null;
-    }
-    return v;
+    return v.paths.every((p) => Array.isArray(p.waypoints) && p.waypoints.length >= 2) ? v : null;
   } catch {
     return null;
   }
 }
 
-export function usePathEditor(activeTeams: RobotId[]): PathEditor {
-  const initial = useMemo(() => loadAutosave() ?? emptyShow(activeTeams), [activeTeams]);
-  const [show, setShow] = useState<Show>(initial);
-  const [selectedRobot, setSelectedRobot] = useState<RobotId>(activeTeams[0] ?? simTopology.teams()[0]!);
-  const [selectedWaypoint, setSelectedWaypoint] = useState<number | null>(null);
-  /** 拖动节流标记 */
-  const dirtyRef = useRef(0);
-  /** 快照历史（Show 整体快照;undo/redo 需触发重渲,故用 state） */
-  const [undoStack, setUndoStack] = useState<Show[]>([]);
-  const [redoStack, setRedoStack] = useState<Show[]>([]);
-  /** 拖动快照合并:一次拖动（pointerdown→up）只入栈一张快照 */
-  const dragOpenRef = useRef(false);
+export function scaleShowToDuration(show: Show, durationS: number): Show {
+  const targetUs = Math.round((Number.isFinite(durationS) && durationS > 0 ? durationS : 60) * 1e6);
+  const actualUs =
+    show.durationShowUs > 0
+      ? show.durationShowUs
+      : Math.max(1, ...show.paths.map((p) => p.waypoints[p.waypoints.length - 1]?.tShowUs ?? 0));
+  if (actualUs === targetUs) return show;
+  const k = targetUs / actualUs;
+  return {
+    ...show,
+    paths: show.paths.map((p) => ({
+      ...p,
+      waypoints: p.waypoints.map((w) => ({ ...w, tShowUs: Math.round(w.tShowUs * k) })),
+    })),
+    durationShowUs: targetUs,
+  };
+}
 
-  /** 变更前入栈快照;redo 分支作废（任何新编辑使重做历史失效——线性历史语义） */
-  const pushSnapshot = useCallback(
-    (prev: Show): void => {
-      setUndoStack((s) => [...s.slice(-(HISTORY_CAP - 1)), prev]);
-      setRedoStack([]);
-    },
-    [],
-  );
+export interface PathEditorCoreState {
+  show: Show;
+  selectedRobot: RobotId;
+  selectedWaypoint: number | null;
+  undoStack: Show[];
+  redoStack: Show[];
+  dragOpen: boolean;
+  obstacles: StageObstacle[];
+  persistMode: 'idle' | 'debounced' | 'immediate';
+  revision: number;
+}
 
-  const [obstacles, setObstacles] = useState<StageObstacle[]>([]);
-  const obstacleViolations = useMemo(() => {
-    const RADIUS = Math.hypot(0.9, 0.8) / 2; // 足迹外接圆（DEFAULT_FOOTPRINT 硬编码同步）
-    const out: Array<{ robot: RobotId; obstacle: string; clearanceM: number }> = [];
-    for (const path of show.paths) {
-      for (const ob of obstacles) {
-        const c = minObstacleClearanceM(path, ob);
-        if (c < RADIUS) out.push({ robot: path.robot, obstacle: ob.label ?? ob.id, clearanceM: c });
-      }
-    }
-    return out;
-  }, [show, obstacles]);
+export type PathEditorAction =
+  | { type: 'SELECT_ROBOT'; robot: RobotId }
+  | { type: 'SELECT_WAYPOINT'; index: number | null }
+  | { type: 'MOVE_WAYPOINT'; xM: number; yM: number }
+  | { type: 'INSERT_WAYPOINT'; afterIndex: number }
+  | { type: 'DELETE_WAYPOINT'; index: number }
+  | { type: 'UPDATE_WAYPOINT_TIME'; robot: RobotId; index: number; tShowUs: number }
+  | { type: 'UPDATE_WAYPOINT_HEADING'; robot: RobotId; index: number; headingRad: number }
+  | { type: 'SET_WAYPOINT_EVENT'; robot: RobotId; index: number; event: WaypointEvent | null }
+  | { type: 'END_DRAG' }
+  | { type: 'UNDO' }
+  | { type: 'REDO' }
+  | { type: 'APPLY_FORMATION'; kind: FormationKind; durationS: number }
+  | { type: 'SMOOTH_ALL' }
+  | { type: 'TOGGLE_OBSTACLE'; xM: number; yM: number }
+  | { type: 'LOAD_DEMO' }
+  | { type: 'SYNC_ROBOTS'; teams: RobotId[] }
+  | { type: 'IMPORT_ROBOT_PATH'; path: RobotShowPath }
+  | { type: 'LOAD_SHOW'; show: Show };
 
-  const toggleObstacle = useCallback((xM: number, yM: number): void => {
-    setObstacles((prev) => {
-      const hit = prev.find((o) => distToObstacle(o, xM, yM) === 0);
-      if (hit) return prev.filter((o) => o !== hit);
-      return [...prev, { id: `ob-${Date.now()}`, xM, yM, widthM: 1, depthM: 1 }];
-    });
-  }, []);
+const pushSnap = (stack: Show[], prev: Show): Show[] => [...stack.slice(-(HISTORY_CAP - 1)), prev];
 
-  const violations = useMemo(() => {
-    const out: Array<{ a: RobotId; b: RobotId; minSepM: number }> = [];
-    for (let i = 0; i < show.paths.length; i++) {
-      for (let j = i + 1; j < show.paths.length; j++) {
-        const sep = minSeparationM(show.paths[i]!, show.paths[j]!);
-        // OBB-SAT（§10.9 规格）:有向包围盒实际相交 = 确定碰撞,minSep 降为参考值
-        if (sep < SAFETY_MIN_SEPARATION_M || obbPathsCollide(show.paths[i]!, show.paths[j]!)) {
-          out.push({ a: show.paths[i]!.robot, b: show.paths[j]!.robot, minSepM: sep });
-        }
-      }
-    }
-    return out;
-  }, [show]);
+const mapWps = (show: Show, robot: RobotId, fn: (wps: Waypoint[]) => Waypoint[]): Show => ({
+  ...show,
+  paths: show.paths.map((p) => (p.robot === robot ? { ...p, waypoints: fn(p.waypoints) } : p)),
+});
 
-  // 编辑自动保存（演出配置文件的第一半:路径层;刷新/崩溃不丢编排）
-  useEffect(() => {
-    try {
-      localStorage.setItem(AUTOSAVE_KEY, JSON.stringify(show));
-    } catch { /* 配额满:静默——手动导出仍是兜底 */ }
-  }, [show]);
+const resetUndoMeta = {
+  selectedWaypoint: null as number | null,
+  dragOpen: false,
+  persistMode: 'immediate' as const,
+};
 
-  const updatePath = useCallback(
-    (robot: RobotId, fn: (wps: Waypoint[]) => Waypoint[]): void => {
-      setShow((prev) => ({
-        ...prev,
-        paths: prev.paths.map((p) => (p.robot === robot ? { ...p, waypoints: fn(p.waypoints) } : p)),
-      }));
-    },
-    [],
-  );
+const commitShow = (
+  s: PathEditorCoreState,
+  show: Show,
+  patch?: Partial<PathEditorCoreState>,
+): PathEditorCoreState => ({
+  ...s,
+  show,
+  undoStack: pushSnap(s.undoStack, s.show),
+  redoStack: [],
+  dragOpen: false,
+  persistMode: 'immediate',
+  revision: s.revision + 1,
+  ...patch,
+});
 
-  const moveWaypoint = useCallback(
-    (xM: number, yM: number): void => {
-      if (selectedWaypoint === null) return;
-      dirtyRef.current++;
-      // 拖动首拍入快照,后续 move 合并（endDrag 关闸）
-      if (!dragOpenRef.current) {
-        pushSnapshot(show);
-        dragOpenRef.current = true;
-      }
-      const idx = selectedWaypoint;
-      updatePath(selectedRobot, (wps) =>
-        wps.map((wp, i) => (i === idx ? { ...wp, xM, yM } : wp)),
-      );
-    },
-    [selectedWaypoint, selectedRobot, updatePath, pushSnapshot, show],
-  );
+const dragShow = (s: PathEditorCoreState, show: Show): PathEditorCoreState => ({
+  ...s,
+  show,
+  undoStack: s.dragOpen ? s.undoStack : pushSnap(s.undoStack, s.show),
+  redoStack: s.dragOpen ? s.redoStack : [],
+  dragOpen: true,
+  persistMode: 'debounced',
+  revision: s.revision + 1,
+});
 
-  const insertWaypoint = useCallback(
-    (afterIndex: number): void => {
-      pushSnapshot(show);
-      updatePath(selectedRobot, (wps) => {
-        if (afterIndex < 0 || afterIndex >= wps.length - 1) return wps;
-        const a = wps[afterIndex]!;
-        const b = wps[afterIndex + 1]!;
+export function createInitialEditorState(activeTeams: RobotId[], initialShow?: Show | null): PathEditorCoreState {
+  const show = (initialShow !== undefined ? initialShow : loadAutosave()) ?? emptyShow(activeTeams);
+  return {
+    show,
+    selectedRobot: activeTeams[0] ?? show.paths[0]?.robot ?? simTopology.teams()[0]!,
+    selectedWaypoint: null,
+    undoStack: [],
+    redoStack: [],
+    dragOpen: false,
+    obstacles: [],
+    persistMode: 'idle',
+    revision: 0,
+  };
+}
+
+const setWpAt = (show: Show, robot: RobotId, idx: number, patch: Partial<Waypoint>): Show =>
+  mapWps(show, robot, (wps) => wps.map((wp, i) => (i === idx ? { ...wp, ...patch } : wp)));
+
+export function pathEditorReducer(state: PathEditorCoreState, action: PathEditorAction): PathEditorCoreState {
+  switch (action.type) {
+    case 'SELECT_ROBOT':
+      return state.selectedRobot === action.robot ? state : { ...state, selectedRobot: action.robot };
+    case 'SELECT_WAYPOINT':
+      return state.selectedWaypoint === action.index ? state : { ...state, selectedWaypoint: action.index };
+    case 'MOVE_WAYPOINT':
+      return state.selectedWaypoint === null
+        ? state
+        : dragShow(state, setWpAt(state.show, state.selectedRobot, state.selectedWaypoint, { xM: action.xM, yM: action.yM }));
+    case 'INSERT_WAYPOINT': {
+      const p = state.show.paths.find((x) => x.robot === state.selectedRobot);
+      if (!p || action.afterIndex < 0 || action.afterIndex >= p.waypoints.length - 1) return state;
+      const next = mapWps(state.show, state.selectedRobot, (wps) => {
+        const a = wps[action.afterIndex]!;
+        const b = wps[action.afterIndex + 1]!;
         const mid: Waypoint = {
           xM: (a.xM + b.xM) / 2,
           yM: (a.yM + b.yM) / 2,
           headingRad: a.headingRad,
           tShowUs: Math.round((a.tShowUs + b.tShowUs) / 2),
         };
-        return [...wps.slice(0, afterIndex + 1), mid, ...wps.slice(afterIndex + 1)];
+        return [...wps.slice(0, action.afterIndex + 1), mid, ...wps.slice(action.afterIndex + 1)];
       });
-      setSelectedWaypoint(afterIndex + 1);
-    },
-    [selectedRobot, updatePath, pushSnapshot, show],
-  );
-
-  const updateWaypointTime = useCallback(
-    (robot: RobotId, index: number, tShowUs: number): void => {
-      // 时间轴拖动与画布拖动同款合并:首拍入快照
-      if (!dragOpenRef.current) {
-        pushSnapshot(show);
-        dragOpenRef.current = true;
-      }
-      updatePath(robot, (wps) =>
-        wps.map((wp, i) => (i === index ? { ...wp, tShowUs } : wp)),
-      );
-    },
-    [updatePath, pushSnapshot, show],
-  );
-
-  const setWaypointEvent = useCallback(
-    (robot: RobotId, index: number, event: import('@roboatc/field-model').WaypointEvent | null): void => {
-      pushSnapshot(show);
-      updatePath(robot, (wps) =>
-        wps.map((wp, i) => (i === index ? { ...wp, event: event ?? undefined } : wp)),
-      );
-    },
-    [updatePath, pushSnapshot, show],
-  );
-
-  const updateWaypointHeading = useCallback(
-    (robot: RobotId, index: number, headingRad: number): void => {
-      if (!dragOpenRef.current) {
-        pushSnapshot(show);
-        dragOpenRef.current = true;
-      }
-      updatePath(robot, (wps) =>
-        wps.map((wp, i) => (i === index ? { ...wp, headingRad } : wp)),
-      );
-    },
-    [updatePath, pushSnapshot, show],
-  );
-
-  const endDrag = useCallback((): void => {
-    dragOpenRef.current = false;
-  }, []);
-
-  const deleteWaypoint = useCallback(
-    (index: number): void => {
-      pushSnapshot(show);
-      updatePath(selectedRobot, (wps) =>
-        wps.length <= 2 ? wps : wps.filter((_, i) => i !== index),
-      );
-      setSelectedWaypoint(null);
-    },
-    [selectedRobot, updatePath, pushSnapshot, show],
-  );
-
-  const exportJson = useCallback((): string => JSON.stringify(show, null, 2), [show]);
-
-  const loadJson = useCallback((json: string): string | null => {
-    try {
-      const parsed = JSON.parse(json) as Show;
-      if (!Array.isArray(parsed.paths) || parsed.paths.length === 0) return '无路径数据';
-      for (const p of parsed.paths) {
-        if (!Array.isArray(p.waypoints) || p.waypoints.length < 2) {
-          return `机器人 ${p.robot} 航点不足`;
-        }
-      }
-      pushSnapshot(show);
-      setShow(parsed);
-      setSelectedWaypoint(null);
-      return null;
-    } catch {
-      return 'JSON 解析失败';
+      return commitShow(state, next, { selectedWaypoint: action.afterIndex + 1 });
     }
-  }, [pushSnapshot, show]);
-
-  const smoothAll = useCallback((): void => {
-    pushSnapshot(show);
-    setShow({
-      ...show,
-      paths: show.paths.map((p) => smoothPath(p)),
-    });
-    setSelectedWaypoint(null);
-  }, [pushSnapshot, show]);
-
-  const applyFormation = useCallback((kind: FormationKind, durationS = 60): void => {
-    pushSnapshot(show);
-    let next = createFormationShow(kind, show.paths.map((p) => p.robot));
-    if (durationS !== 60) {
-      // 时长缩放:波浪(演示)模板硬编码 60s,其余生成器直收 durationS——统一事后缩放兜底
-      const k = durationS / 60;
-      next = {
-        ...next,
-        paths: next.paths.map((p) => ({
-          ...p,
-          waypoints: p.waypoints.map((w) => ({ ...w, tShowUs: Math.round(w.tShowUs * k) })),
-        })),
-        durationShowUs: Math.round(next.durationShowUs * k),
+    case 'DELETE_WAYPOINT':
+      return commitShow(
+        state,
+        mapWps(state.show, state.selectedRobot, (wps) => (wps.length <= 2 ? wps : wps.filter((_, i) => i !== action.index))),
+        { selectedWaypoint: null },
+      );
+    case 'UPDATE_WAYPOINT_TIME':
+      return dragShow(state, setWpAt(state.show, action.robot, action.index, { tShowUs: action.tShowUs }));
+    case 'UPDATE_WAYPOINT_HEADING':
+      return dragShow(state, setWpAt(state.show, action.robot, action.index, { headingRad: action.headingRad }));
+    case 'SET_WAYPOINT_EVENT':
+      return commitShow(state, setWpAt(state.show, action.robot, action.index, { event: action.event ?? undefined }));
+    case 'END_DRAG':
+      return state.dragOpen ? { ...state, dragOpen: false, persistMode: 'immediate', revision: state.revision + 1 } : state;
+    case 'UNDO':
+    case 'REDO': {
+      const isU = action.type === 'UNDO';
+      const src = isU ? state.undoStack : state.redoStack;
+      if (!src.length) return state;
+      const nextSrc = src.slice(0, -1);
+      const nextDst = pushSnap(isU ? state.redoStack : state.undoStack, state.show);
+      return {
+        ...state,
+        ...resetUndoMeta,
+        show: src[src.length - 1]!,
+        undoStack: isU ? nextSrc : nextDst,
+        redoStack: isU ? nextDst : nextSrc,
+        revision: state.revision + 1,
       };
     }
-    setShow(next);
-    setSelectedWaypoint(null);
-  }, [pushSnapshot, show]);
-
-  const loadDemo = useCallback((): void => {
-    const teams = show.paths.map((p) => p.robot);
-    if (teams.length > 7) return; // 演示最多 7 机(1.05m 安全车距);入口按钮已禁用,此处兜底
-    pushSnapshot(show);
-    setShow(createDemoShow(teams));
-    setSelectedWaypoint(null);
-  }, [pushSnapshot, show]);
-
-  /** 机队增删联动(§机器管理):补新增机待命车道、剔除移除机;结构性变更清历史 */
-  const syncRobots = useCallback((teams: RobotId[]): void => {
-    setShow((prev) => {
+    case 'APPLY_FORMATION': {
+      const dur = Number.isFinite(action.durationS) && action.durationS > 0 ? action.durationS : 60;
+      const raw = createFormationShow(action.kind, state.show.paths.map((p) => p.robot), dur);
+      return commitShow(state, scaleShowToDuration(raw, dur), { selectedWaypoint: null });
+    }
+    case 'SMOOTH_ALL':
+      return commitShow(state, { ...state.show, paths: state.show.paths.map((p) => smoothPath(p)) }, { selectedWaypoint: null });
+    case 'TOGGLE_OBSTACLE': {
+      const hit = state.obstacles.find((o) => distToObstacle(o, action.xM, action.yM) === 0);
+      return {
+        ...state,
+        obstacles: hit
+          ? state.obstacles.filter((o) => o !== hit)
+          : [...state.obstacles, { id: `ob-${Date.now()}`, xM: action.xM, yM: action.yM, widthM: 1, depthM: 1 }],
+      };
+    }
+    case 'LOAD_DEMO': {
+      const teams = state.show.paths.map((p) => p.robot);
+      return teams.length > 7 ? state : commitShow(state, createDemoShow(teams), { selectedWaypoint: null });
+    }
+    case 'SYNC_ROBOTS': {
+      const { teams } = action;
+      const prev = state.show;
       const kept = prev.paths.filter((p) => teams.includes(p.robot));
       const have = new Set(kept.map((p) => p.robot));
       const added = standbyFormation(teams)
         .filter((s) => !have.has(s.robot))
-        .map((s) => ({
-          robot: s.robot,
-          waypoints: [
-            { xM: s.xM, yM: s.yM, headingRad: s.headingRad, tShowUs: 0 },
-            { xM: s.xM, yM: s.yM, headingRad: s.headingRad, tShowUs: prev.durationShowUs },
-          ],
-        }));
+        .map((s) => standbyPath(s, prev.durationShowUs));
       const paths = [...kept, ...added].sort((a, b) => a.robot - b.robot);
-      const structChanged = paths.length !== prev.paths.length || paths.some((p, i) => p.robot !== prev.paths[i]?.robot);
-      if (!structChanged) return prev;
-      setUndoStack([]);
-      setRedoStack([]);
-      setSelectedWaypoint(null);
-      setSelectedRobot((sel) => (teams.includes(sel) ? sel : (teams[0] ?? sel)));
-      return { ...prev, paths };
-    });
-  }, []);
+      if (paths.length === prev.paths.length && paths.every((p, i) => p.robot === prev.paths[i]?.robot)) return state;
+      return {
+        ...state,
+        ...resetUndoMeta,
+        show: { ...prev, paths },
+        undoStack: [],
+        redoStack: [],
+        selectedRobot: teams.includes(state.selectedRobot) ? state.selectedRobot : (teams[0] ?? state.selectedRobot),
+        revision: state.revision + 1,
+      };
+    }
+    case 'IMPORT_ROBOT_PATH': {
+      const inc = action.path;
+      if (!inc || !Array.isArray(inc.waypoints) || inc.waypoints.length < 2) return state;
+      const lastT = inc.waypoints[inc.waypoints.length - 1]?.tShowUs ?? 0;
+      const paths = [...state.show.paths.filter((p) => p.robot !== inc.robot), inc].sort((a, b) => a.robot - b.robot);
+      return commitShow(
+        state,
+        { ...state.show, paths, durationShowUs: Math.max(state.show.durationShowUs, lastT) },
+        { selectedRobot: inc.robot, selectedWaypoint: null },
+      );
+    }
+    case 'LOAD_SHOW':
+      return commitShow(state, action.show, { selectedWaypoint: null });
+  }
+}
 
-  const importRobotPath = useCallback(
-    (incoming: RobotShowPath): void => {
-      if (!incoming || !Array.isArray(incoming.waypoints) || incoming.waypoints.length < 2) return;
-      pushSnapshot(show);
-      const lastT = incoming.waypoints[incoming.waypoints.length - 1]?.tShowUs ?? 0;
-      const others = show.paths.filter((p) => p.robot !== incoming.robot);
-      const paths = [...others, incoming].sort((a, b) => a.robot - b.robot);
-      const durationShowUs = Math.max(show.durationShowUs, lastT);
-      setShow({ ...show, paths, durationShowUs });
-      setSelectedRobot(incoming.robot);
-      setSelectedWaypoint(null);
-    },
-    [pushSnapshot, show],
+export function usePathEditor(
+  activeTeams: RobotId[],
+  optionsOrFootprints?: PathEditorOptions | FootprintsLookup,
+): PathEditor {
+  const [state, dispatch] = useReducer(pathEditorReducer, activeTeams, (t) => createInitialEditorState(t));
+  const footprintsByRobot: FootprintsLookup =
+    optionsOrFootprints &&
+    typeof optionsOrFootprints === 'object' &&
+    !(optionsOrFootprints instanceof Map) &&
+    'footprintsByRobot' in optionsOrFootprints
+      ? (optionsOrFootprints as PathEditorOptions).footprintsByRobot
+      : (optionsOrFootprints as FootprintsLookup);
+
+  const showRef = useRef<Show>(state.show);
+  showRef.current = state.show;
+
+  // 拖拽期 100ms 节流碰撞检测；非拖拽态立即精确计算
+  const [throttledShow, setThrottledShow] = useState<Show>(state.show);
+  const lastColRef = useRef(0);
+  useEffect(() => {
+    const syncCol = (): void => { setThrottledShow(showRef.current); lastColRef.current = performance.now(); };
+    const wait = state.dragOpen ? COLLISION_DRAG_THROTTLE_MS - (performance.now() - lastColRef.current) : 0;
+    if (wait <= 0) { syncCol(); return; }
+    const id = setTimeout(syncCol, wait);
+    return () => clearTimeout(id);
+  }, [state.show, state.dragOpen]);
+
+  const checkShow = state.dragOpen ? throttledShow : state.show;
+  const obstacleViolations = useMemo(
+    () => computeObstacleViolations(checkShow, state.obstacles, footprintsByRobot),
+    [checkShow, state.obstacles, footprintsByRobot],
+  );
+  const violations = useMemo(
+    () => computePathViolations(checkShow, footprintsByRobot),
+    [checkShow, footprintsByRobot],
   );
 
-  const undo = useCallback((): void => {
-    setUndoStack((stack) => {
-      if (stack.length === 0) return stack;
-      const prev = stack[stack.length - 1]!;
-      setRedoStack((r) => [...r.slice(-(HISTORY_CAP - 1)), show]);
-      setShow(prev);
-      setSelectedWaypoint(null);
-      return stack.slice(0, -1);
-    });
-  }, [show]);
+  // 高频拖拽 300ms debounce 写 localStorage；离散提交/松手/卸载立即落盘
+  const pendingRef = useRef(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearSaveTimer = (): void => {
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  };
+  const saveNow = useCallback((target: Show): void => {
+    pendingRef.current = false;
+    try { localStorage.setItem(AUTOSAVE_KEY, JSON.stringify(target)); } catch { /* quota */ }
+  }, []);
 
-  const redo = useCallback((): void => {
-    setRedoStack((stack) => {
-      if (stack.length === 0) return stack;
-      const next = stack[stack.length - 1]!;
-      setUndoStack((s) => [...s.slice(-(HISTORY_CAP - 1)), show]);
-      setShow(next);
-      setSelectedWaypoint(null);
-      return stack.slice(0, -1);
-    });
-  }, [show]);
+  useEffect(() => {
+    if (state.persistMode === 'idle') {
+      try { if (!localStorage.getItem(AUTOSAVE_KEY)) saveNow(state.show); } catch { /* ignore */ }
+      return;
+    }
+    clearSaveTimer();
+    if (state.persistMode === 'immediate') {
+      saveNow(state.show);
+      return;
+    }
+    pendingRef.current = true;
+    timerRef.current = setTimeout(() => { timerRef.current = null; saveNow(showRef.current); }, AUTOSAVE_DEBOUNCE_MS);
+  }, [state.show, state.persistMode, state.revision, saveNow]);
+
+  useEffect(() => {
+    const flush = (): void => { clearSaveTimer(); if (pendingRef.current) saveNow(showRef.current); };
+    window.addEventListener('beforeunload', flush);
+    return () => { window.removeEventListener('beforeunload', flush); flush(); };
+  }, [saveNow]);
+
+  const actions = useMemo(() => {
+    const fire = (type: 'END_DRAG' | 'UNDO' | 'REDO' | 'SMOOTH_ALL' | 'LOAD_DEMO') => () => dispatch({ type });
+    return {
+      selectRobot: (robot: RobotId) => dispatch({ type: 'SELECT_ROBOT', robot }),
+      selectWaypoint: (index: number | null) => dispatch({ type: 'SELECT_WAYPOINT', index }),
+      moveWaypoint: (xM: number, yM: number) => dispatch({ type: 'MOVE_WAYPOINT', xM, yM }),
+      insertWaypoint: (afterIndex: number) => dispatch({ type: 'INSERT_WAYPOINT', afterIndex }),
+      deleteWaypoint: (index: number) => dispatch({ type: 'DELETE_WAYPOINT', index }),
+      updateWaypointTime: (robot: RobotId, index: number, tShowUs: number) => dispatch({ type: 'UPDATE_WAYPOINT_TIME', robot, index, tShowUs }),
+      updateWaypointHeading: (robot: RobotId, index: number, headingRad: number) => dispatch({ type: 'UPDATE_WAYPOINT_HEADING', robot, index, headingRad }),
+      setWaypointEvent: (robot: RobotId, index: number, event: WaypointEvent | null) => dispatch({ type: 'SET_WAYPOINT_EVENT', robot, index, event }),
+      endDrag: fire('END_DRAG'),
+      undo: fire('UNDO'),
+      redo: fire('REDO'),
+      applyFormation: (kind: FormationKind, durationS = 60) => dispatch({ type: 'APPLY_FORMATION', kind, durationS }),
+      smoothAll: fire('SMOOTH_ALL'),
+      toggleObstacle: (xM: number, yM: number) => dispatch({ type: 'TOGGLE_OBSTACLE', xM, yM }),
+      loadDemo: fire('LOAD_DEMO'),
+      syncRobots: (teams: RobotId[]) => dispatch({ type: 'SYNC_ROBOTS', teams }),
+      importRobotPath: (path: RobotShowPath) => dispatch({ type: 'IMPORT_ROBOT_PATH', path }),
+      exportJson: () => JSON.stringify(showRef.current, null, 2),
+      loadJson: (json: string): string | null => {
+        try {
+          const parsed = JSON.parse(json) as Show;
+          if (!Array.isArray(parsed.paths) || parsed.paths.length === 0) return '无路径数据';
+          for (const p of parsed.paths) {
+            if (!Array.isArray(p.waypoints) || p.waypoints.length < 2) return `机器人 ${p.robot} 航点不足`;
+          }
+          dispatch({ type: 'LOAD_SHOW', show: parsed });
+          return null;
+        } catch {
+          return 'JSON 解析失败';
+        }
+      },
+    };
+  }, []);
 
   return {
-    show,
-    selectedRobot,
-    selectedWaypoint,
+    show: state.show,
+    selectedRobot: state.selectedRobot,
+    selectedWaypoint: state.selectedWaypoint,
     violations,
-    obstacles,
+    obstacles: state.obstacles,
     obstacleViolations,
-    toggleObstacle,
-    selectRobot: setSelectedRobot,
-    selectWaypoint: setSelectedWaypoint,
-    moveWaypoint,
-    insertWaypoint,
-    deleteWaypoint,
-    updateWaypointTime,
-    updateWaypointHeading,
-    setWaypointEvent,
-    endDrag,
-    undo,
-    redo,
-    applyFormation,
-    smoothAll,
-    canUndo: undoStack.length > 0,
-    canRedo: redoStack.length > 0,
-    loadDemo,
-    syncRobots,
-    importRobotPath,
-    exportJson,
-    loadJson,
+    canUndo: state.undoStack.length > 0,
+    canRedo: state.redoStack.length > 0,
+    ...actions,
   };
 }

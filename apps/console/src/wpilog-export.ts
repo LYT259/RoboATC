@@ -1,30 +1,22 @@
 /**
  * JSONL → WPILOG 转换器（ADR-0006 决策 3:浏览器阶段做转换导出）。
- *
- * 输入:useRecorder.exportText() 的 ShowLogRecord v1 文本。
- * 输出:WPILOG Blob——AdvantageScope 直接打开（2D 场地 = 每机 struct:Pose2d entry;
- * 曲线 = 位姿/电池/时钟/状态的数值 entry）。时间戳用录制时钟（tRecMs×1000）,
- * AS 多文件对齐按此时间轴。
+ * 支持 pose / health / ds / show / mech / note / ladder，并锚定单一参考机去重 showClock/s。
  */
-import type { RobotHealth, RobotId, ShowLogRecord } from '@roboatc/show-protocol';
-import {
-  WpilogWriter,
-  POSE2D_SCHEMA,
-  TRANSLATION2D_SCHEMA,
-  ROTATION2D_SCHEMA,
-} from './wpilog.ts';
+import { LADDER_SCALE, type RobotHealth, type RobotId, type ShowLogRecord } from '@roboatc/show-protocol';
+import { WpilogWriter, POSE2D_SCHEMA, TRANSLATION2D_SCHEMA, ROTATION2D_SCHEMA } from './wpilog.ts';
 
 interface HealthCache {
   dsLinked?: boolean;
   enabled?: boolean;
+  estopped?: boolean;
   clockLinked?: boolean;
   showState?: string;
 }
 
+const SHOW_CLOCK_FAILOVER_MS = 500;
+
 export function jsonlToWpilog(jsonl: string): Blob | null {
   const writer = new WpilogWriter('RoboATC show log');
-
-  // schema 登记（嵌套结构一并注册,与 NT4 惯例一致）
   writer.addSchema('Pose2d', POSE2D_SCHEMA);
   writer.addSchema('Translation2d', TRANSLATION2D_SCHEMA);
   writer.addSchema('Rotation2d', ROTATION2D_SCHEMA);
@@ -32,61 +24,48 @@ export function jsonlToWpilog(jsonl: string): Blob | null {
   const entryIds = new Map<string, number>();
   const id = (name: string, type: string): number => {
     let v = entryIds.get(name);
-    if (v === undefined) {
-      v = writer.addEntry(name, type);
-      entryIds.set(name, v);
-    }
+    if (v === undefined) entryIds.set(name, (v = writer.addEntry(name, type)));
     return v;
   };
 
   const healthCache = new Map<RobotId, HealthCache>();
-  let showClockWritten = false;
+  let clockRobot: RobotId | null = null;
+  let lastClockRecMs = -Infinity;
+  let lastClockShowUs = -Infinity;
 
   for (const line of jsonl.split('\n')) {
     const s = line.trim();
-    if (s === '') continue;
+    if (!s) continue;
     let rec: ShowLogRecord;
     try {
       rec = JSON.parse(s) as ShowLogRecord;
     } catch {
-      continue; // 容忍坏行
+      continue;
     }
-    const tsUs = Math.round((rec as { tRecMs?: number }).tRecMs! * 1000);
+    if (rec.type === 'meta') continue;
+    const tRecMs = (rec as { tRecMs?: number }).tRecMs;
+    if (typeof tRecMs !== 'number' || !Number.isFinite(tRecMs)) continue;
+    const tsUs = Math.max(0, Math.round(tRecMs * 1000));
 
     if (rec.type === 'pose') {
-      // AS 2D 场地用 Pose2d 原生结构
-      writer.appendPose2d(
-        id(`${rec.robot}/Pose2d`, 'struct:Pose2d'),
-        tsUs,
-        rec.xM,
-        rec.yM,
-        rec.headingRad,
-      );
-      // 原始 4 元数组（含演出时钟）——曲线与回放对齐用
-      writer.appendDoubleArray(
-        id(`${rec.robot}/pose`, 'double[]'),
-        tsUs,
-        [rec.tShowUs / 1e6, rec.xM, rec.yM, rec.headingRad],
-      );
-      // 演出时钟：取首台机器人的 tShow 作全局时间轴（各机时钟一致,单条足够）
-      if (!showClockWritten) {
+      writer.appendPose2d(id(`${rec.robot}/Pose2d`, 'struct:Pose2d'), tsUs, rec.xM, rec.yM, rec.headingRad);
+      writer.appendDoubleArray(id(`${rec.robot}/pose`, 'double[]'), tsUs, [rec.tShowUs / 1e6, rec.xM, rec.yM, rec.headingRad]);
+      if (clockRobot === null || (rec.robot !== clockRobot && tRecMs - lastClockRecMs > SHOW_CLOCK_FAILOVER_MS)) {
+        clockRobot = rec.robot;
+      }
+      if (rec.robot === clockRobot && rec.tShowUs !== lastClockShowUs) {
         writer.appendDouble(id('showClock/s', 'double'), tsUs, rec.tShowUs / 1e6);
+        lastClockRecMs = tRecMs;
+        lastClockShowUs = rec.tShowUs;
       }
     } else if (rec.type === 'health') {
       const h: RobotHealth = rec.health;
       const c = healthCache.get(rec.robot) ?? {};
-      // 布尔/字符串仅在变化时落盘（WPILOG 惯例:变化驱动）
-      if (c.dsLinked !== h.dsLinked) {
-        writer.appendBoolean(id(`${rec.robot}/dsLinked`, 'boolean'), tsUs, h.dsLinked);
-        c.dsLinked = h.dsLinked;
-      }
-      if (c.enabled !== h.enabled) {
-        writer.appendBoolean(id(`${rec.robot}/enabled`, 'boolean'), tsUs, h.enabled);
-        c.enabled = h.enabled;
-      }
-      if (c.clockLinked !== h.clockLinked) {
-        writer.appendBoolean(id(`${rec.robot}/clockLinked`, 'boolean'), tsUs, h.clockLinked);
-        c.clockLinked = h.clockLinked;
+      for (const k of ['dsLinked', 'enabled', 'estopped', 'clockLinked'] as const) {
+        if (c[k] !== h[k]) {
+          writer.appendBoolean(id(`${rec.robot}/${k}`, 'boolean'), tsUs, h[k]);
+          c[k] = h[k];
+        }
       }
       if (c.showState !== h.showState) {
         writer.appendString(id(`${rec.robot}/showState`, 'string'), tsUs, h.showState);
@@ -94,15 +73,19 @@ export function jsonlToWpilog(jsonl: string): Blob | null {
       }
       healthCache.set(rec.robot, c);
     } else if (rec.type === 'ds') {
-      writer.appendDouble(
-        id(`${rec.team}/batteryVolts`, 'double'),
-        tsUs,
-        rec.batteryVolts,
-      );
+      writer.appendDouble(id(`${rec.team}/batteryVolts`, 'double'), tsUs, rec.batteryVolts);
     } else if (rec.type === 'show') {
       writer.appendString(id('show/events', 'string'), tsUs, rec.event);
+    } else if (rec.type === 'mech' && rec.channel && Number.isFinite(rec.value)) {
+      writer.appendDouble(id(`${rec.robot}/mech/${rec.channel}`, 'double'), tsUs, rec.value);
+    } else if (rec.type === 'note' && typeof rec.text === 'string') {
+      writer.appendString(id('show/notes', 'string'), tsUs, rec.text);
+    } else if (rec.type === 'ladder') {
+      writer.appendString(id('safety/ladderLevel', 'string'), tsUs, rec.level);
+      writer.appendString(id('safety/ladderEvent', 'string'), tsUs, rec.event);
+      const scale = LADDER_SCALE[rec.level];
+      if (Number.isFinite(scale)) writer.appendDouble(id('safety/ladderScale', 'double'), tsUs, scale);
     }
   }
-  showClockWritten = true;
   return writer.finish();
 }

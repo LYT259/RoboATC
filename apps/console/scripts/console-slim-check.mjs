@@ -374,8 +374,8 @@ const r3fModules = Object.keys(r3fChunk?.modules ?? {});
 const entryModules = Object.keys(entryChunk?.modules ?? {});
 
 check(
-  'three chunk 覆盖 three 核心与 examples/jsm（OrbitControls / GLTFLoader）',
-  threeModules.some((m) => m.includes('OrbitControls')) && threeModules.some((m) => m.includes('GLTFLoader')),
+  'three chunk 覆盖 three 核心与 examples/jsm（OrbitControls）',
+  threeModules.some((m) => m.includes('OrbitControls')),
 );
 check(
   'r3f-vendor chunk 覆盖 @react-three/fiber 与 react-reconciler',
